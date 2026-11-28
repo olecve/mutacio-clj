@@ -1,7 +1,7 @@
 ---
 id: MC-0037
 title: "Keep the order of the test namespaces in the cache key"
-status: Idea
+status: Review
 labels: ["cache", "bug"]
 priority: medium
 created_date: "2026-11-28"
