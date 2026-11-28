@@ -92,8 +92,10 @@ every test, and the plan check for a function's selected tests. The baseline its
 
 If a mutant's tests still run half a second after the timeout, the run stops, since a looping thread would disturb every
 later run. That counts a thread the tests or the target started during the run, such as a `future`, while it still runs
-their code. The report names the definitions whose mutants it did not reach, with how many. Run those with `-d` to get
-past it.
+their code when the half second ends. The runner finds such a thread by the code on its stack, so it misses a thread
+that runs only code of another namespace, and a thread that ran the tests' or the target's code before the tests
+started. The report names the definitions whose mutants it did not reach, with how many. Run those with `-d` to get past
+it.
 
 ## Outcomes
 

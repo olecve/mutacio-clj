@@ -43,19 +43,25 @@
         :unviable
         :failed))))
 
-(defn- class-prefixes
-  "Return the prefix of the class names that the functions of each namespace in `nss` compile to."
-  [nss]
-  (map #(str (munge (name %)) "$") nss))
+(defn of-namespace?
+  "True when the class named `class-name` holds code of the namespace whose munged name is `munged-ns`.
+
+  A function compiles to `my.ns$f`, and a `deftype` or `defrecord` to `my.ns.Runner`."
+  [class-name munged-ns]
+  (and (str/starts-with? class-name munged-ns)
+       (let [after (subs class-name (count munged-ns))]
+         (or (str/starts-with? after "$")
+             (and (str/starts-with? after ".")
+                  (not (str/includes? (subs after 1) ".")))))))
 
 (defn- busy-threads
-  "Return the threads, other than this one, that run code whose class name starts with one of `prefixes`."
-  [prefixes]
+  "Return the threads, other than this one, that run code of a namespace whose munged name is in `watched`."
+  [watched]
   (let [current (Thread/currentThread)]
     (set (for [[^Thread thread frames] (Thread/getAllStackTraces)
                :when (and (not= current thread)
                           (some (fn [^StackTraceElement frame]
-                                  (some #(str/starts-with? (.getClassName frame) %) prefixes))
+                                  (some #(of-namespace? (.getClassName frame) %) watched))
                                 frames))]
            thread))))
 
@@ -67,13 +73,13 @@
   recorded before the run is cut short, so an assertion that catches exceptions, such as
   `thrown?`, cannot hide it, and a run that failed before it timed out counts as failed. A
   timed-out thread is interrupted, but a loop that never checks for it keeps running. A
-  timed-out run also returns :watched, the class prefixes of the test namespaces and of
+  timed-out run also returns :watched, the munged names of the test namespaces and of
   `target`, and :busy-before, the threads that already ran their code before the tests, so
   [[stuck?]] can find a thread the tests started, such as a `future`."
   ([test-nss timeout-ms] (run-tests test-nss timeout-ms nil))
   ([test-nss timeout-ms test-vars] (run-tests test-nss timeout-ms test-vars nil))
   ([test-nss timeout-ms test-vars target]
-   (let [watched (class-prefixes (cond-> (vec test-nss) target (conj target)))
+   (let [watched (map #(munge (name %)) (cond-> (vec test-nss) target (conj target)))
          busy-before (busy-threads watched)
          failed (atom false)
          killed-by (atom nil)
@@ -198,17 +204,19 @@
 (defn- stuck?
   "True when a timed-out run still runs code of its tests or target after a short grace.
 
-  That is its test thread, or a thread that started to run that code during the run, such as
-  a `future` that a test derefs. The interrupt ends the deref, but not the `future`."
+  That is its test thread, or a thread that did not run that code before the tests, such as a
+  `future` that a test derefs. The interrupt ends the deref, but not the `future`. Such a
+  thread is looked at when the grace ends, since a pool thread stays alive after its task, and
+  a queued task may start late."
   [{:keys [^Thread thread watched busy-before]}]
   (boolean (when thread
-             (let [deadline (+ (System/currentTimeMillis) stuck-grace-ms)
-                   wait (fn [^Thread t]
-                          ; mutate: skip 1: a join with 0 waits forever, so a test of it would hang
-                          (.join t (max 1 (- deadline (System/currentTimeMillis))))
-                          (.isAlive t))]
-               (or (wait thread)
-                   (some wait (remove (set busy-before) (busy-threads watched))))))))
+             (let [deadline (+ (System/currentTimeMillis) stuck-grace-ms)]
+               (.join thread (long stuck-grace-ms))
+               (or (.isAlive thread)
+                   (let [left (- deadline (System/currentTimeMillis))]
+                     (when (pos? left)
+                       (Thread/sleep left))
+                     (seq (remove (set busy-before) (busy-threads watched)))))))))
 
 (defn test-plan
   "Decide which tests the mutants of `def-name` run, and their timeout, before any of them is loaded.
