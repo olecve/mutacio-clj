@@ -43,6 +43,47 @@
         :unviable
         :failed))))
 
+(defn namespace-code
+  "Return what the classes of the namespace `ns-sym` are named: {:fn-prefix … :types …}.
+
+  A function compiles to `my.ns$f`. A `deftype` or `defrecord` compiles to `my.ns.Runner`, and
+  the namespace imports it. A function of a child namespace, `my.ns.inner$f`, looks the same
+  as a function in a type's method, `my.ns.Runner$fn__12`, so the imports tell them apart."
+  [ns-sym]
+  (let [munged (munge (name ns-sym))]
+    {:fn-prefix (str munged "$")
+     :types (set (for [[_ ^Class c] (ns-imports ns-sym)
+                       :when (= munged (.getPackageName c))]
+                   (.getName c)))}))
+
+(defn of-namespace?
+  "True when the class named `class-name` holds code of a namespace, given its [[namespace-code]]."
+  [class-name {:keys [fn-prefix types]}]
+  (or (str/starts-with? class-name fn-prefix)
+      (some #(or (= class-name %) (str/starts-with? class-name (str % "$"))) types)))
+
+(defn- task-loop?
+  "True when `frame` is the loop of a pool thread that takes one task after another."
+  [^StackTraceElement frame]
+  (and (= "runWorker" (.getMethodName frame))
+       (contains? #{"java.util.concurrent.ThreadPoolExecutor" "java.util.concurrent.ForkJoinPool"}
+                  (.getClassName frame))))
+
+(defn- busy-threads
+  "Return the threads, other than this one, that run code of a namespace in `nss`.
+
+  Only the frames above a pool thread's task loop count, so the function a thread factory
+  wraps around the loop does not make an idle pool thread busy."
+  [nss]
+  (let [watched (map namespace-code nss)
+        current (Thread/currentThread)]
+    (set (for [[^Thread thread frames] (Thread/getAllStackTraces)
+               :when (and (not= current thread)
+                          (some (fn [^StackTraceElement frame]
+                                  (some #(of-namespace? (.getClassName frame) %) watched))
+                                (take-while (complement task-loop?) frames)))]
+           thread))))
+
 (defn run-tests
   "Run the test namespaces quietly in a thread of their own, and return {:outcome … :killed-by … :output … :thread …}.
 
@@ -50,10 +91,15 @@
   :passed, :failed or :timeout, and :killed-by is the test that failed first. A failure is
   recorded before the run is cut short, so an assertion that catches exceptions, such as
   `thrown?`, cannot hide it, and a run that failed before it timed out counts as failed. A
-  timed-out thread is interrupted, but a loop that never checks for it keeps running."
+  timed-out thread is interrupted, but a loop that never checks for it keeps running. A
+  timed-out run also returns :watched, the test namespaces and `target`, and :busy-before, the threads that already ran their code before the tests, so
+  [[stuck?]] can find a thread the tests started, such as a `future`."
   ([test-nss timeout-ms] (run-tests test-nss timeout-ms nil))
-  ([test-nss timeout-ms test-vars]
-   (let [failed (atom false)
+  ([test-nss timeout-ms test-vars] (run-tests test-nss timeout-ms test-vars nil))
+  ([test-nss timeout-ms test-vars target]
+   (let [watched (cond-> (vec test-nss) target (conj target))
+         busy-before (busy-threads watched)
+         failed (atom false)
          killed-by (atom nil)
          output (java.io.StringWriter.)
          default-report (.getRawRoot #'t/report)
@@ -86,7 +132,9 @@
        (do (.interrupt thread)
            {:outcome (if @failed :failed :timeout)
             :killed-by @killed-by
-            :thread thread})))))
+            :thread thread
+            :watched watched
+            :busy-before busy-before})))))
 
 (defn wrappable?
   "True when the var holds a plain function whose calls a wrapper can record.
@@ -143,7 +191,7 @@
         (alter-var-root v (constantly (fn [& args]
                                         (record def-name)
                                         (apply original args)))))
-      (assoc (run-tests test-nss timeout-ms)
+      (assoc (run-tests test-nss timeout-ms nil target)
              :tests @calls
              :recorded (set (map first vars))
              :reached-outside @reached-outside
@@ -168,15 +216,26 @@
     (assoc run :ms (/ (- (System/nanoTime) started) 1e6))))
 
 (def ^:private stuck-grace-ms
-  "How long an interrupted test thread may take to end before the run counts it as stuck."
+  "How long the threads of a timed-out run may take to end before the run counts as stuck."
   500)
 
 (defn- stuck?
-  "True when a timed-out test thread still runs after a short grace, and would disturb every later run."
-  [^Thread thread]
+  "True when a timed-out run still runs code of its tests or target after a short grace.
+
+  That is its test thread, or a thread that did not run that code before the tests, such as a
+  `future` that a test derefs. The interrupt ends the deref, but not the `future`. Such a
+  thread is looked at when the grace ends, since a pool thread stays alive after its task, and
+  a queued task may start late. The namespaces' imports are read again then, since a test may
+  define a type."
+  [{:keys [^Thread thread watched busy-before]}]
   (boolean (when thread
-             (.join thread (long stuck-grace-ms))
-             (.isAlive thread))))
+             (let [deadline (+ (System/currentTimeMillis) stuck-grace-ms)]
+               (.join thread (long stuck-grace-ms))
+               (or (.isAlive thread)
+                   (let [left (- deadline (System/currentTimeMillis))]
+                     (when (pos? left)
+                       (Thread/sleep left))
+                     (seq (remove (set busy-before) (busy-threads watched)))))))))
 
 (defn test-plan
   "Decide which tests the mutants of `def-name` run, and their timeout, before any of them is loaded.
@@ -190,7 +249,7 @@
   tests fail on their own, since one may rely on what an earlier test left behind. That last
   check runs once for each definition, on the unmutated namespace, and its time sets the
   subset's timeout unless one was given."
-  [{:keys [test-nss timeout-ms fixed-timeout? select? covered plans]} def-name]
+  [{:keys [target test-nss timeout-ms fixed-timeout? select? covered plans]} def-name]
   (let [{:keys [tests recorded reached-outside hooked? test-count]} covered
         def-tests (get tests def-name)
         decide (fn []
@@ -198,9 +257,10 @@
                    (or (not (contains? recorded def-name)) (contains? reached-outside def-name)) {:kind :every}
                    (empty? def-tests) {:kind :uncovered}
                    (or hooked? (not select?) (= test-count (count def-tests))) {:kind :every}
-                   :else (let [{:keys [outcome thread ms]} (timed #(run-tests test-nss timeout-ms def-tests))]
+                   :else (let [{:keys [outcome ms]
+                                :as run} (timed #(run-tests test-nss timeout-ms def-tests target))]
                            (cond
-                             (stuck? thread) {:kind :stuck}
+                             (stuck? run) {:kind :stuck}
                              (= :passed outcome) {:kind :subset
                                                   :tests def-tests
                                                   :timeout-ms (if fixed-timeout? timeout-ms (default-timeout-ms ms))}
@@ -272,11 +332,12 @@
                      (assoc mutant
                             :outcome load-result
                             :at-load? true)
-                     (let [{:keys [outcome thread killed-by]} (run-tests test-nss (:timeout-ms plan timeout-ms) tests)]
+                     (let [{:keys [outcome killed-by]
+                            :as run} (run-tests test-nss (:timeout-ms plan timeout-ms) tests target)]
                        (assoc mutant
                               :outcome (if (and (= :passed outcome) (= :uncovered kind)) :no-coverage outcome)
                               :killed-by killed-by
-                              :stuck? (stuck? thread))))]
+                              :stuck? (stuck? run))))]
         (try
           (load-text target (in-wrapper original) {:file file
                                                    :line line})
@@ -298,13 +359,13 @@
   [target def-names test-nss timeout-ms]
   (let [limit (or timeout-ms baseline-limit-ms)
         too-slow #(error/setup-error (str "The tests ran past " limit " ms before any mutation. Raise --timeout."))
-        {:keys [outcome thread]
+        {:keys [outcome]
          :as recorded-run} (timed #(coverage target def-names test-nss limit))]
     (cond
       (= :passed outcome) {:ms (:ms recorded-run)
                            :covered (select-keys recorded-run [:tests :recorded :reached-outside :hooked? :test-count])}
-      (or (stuck? thread) (and (= :timeout outcome) (not timeout-ms))) (throw (too-slow))
-      :else (let [plain-run (timed #(run-tests test-nss limit))]
+      (or (stuck? recorded-run) (and (= :timeout outcome) (not timeout-ms))) (throw (too-slow))
+      :else (let [plain-run (timed #(run-tests test-nss limit nil target))]
               (case (:outcome plain-run)
                 :passed {:ms (:ms plain-run)
                          :covered {:recorded #{}}
