@@ -69,7 +69,8 @@ With `-t` set to each namespace's own test file:
 | `forms`   | 177 of 182, 1 survived, 4 unviable  | 178 of 182, 4 unviable | `forms_test.clj`: `false` swaps to `true` |
 | `html`    | 176 of 176                          | 176 of 176             | none needed                               |
 
-The 4 unviable mutants of `forms` make a map with a repeated key, such as `{0 1, 1 0}` to `{0 1, 0 0}`, which does not
-compile.
+The 4 unviable mutants of `forms` do not compile. Two make a repeated map key in `swaps`, such as
+`{true false, false true}` to `{false false, false true}`. Two make a repeated `case` constant in `number-replacement`,
+such as `0 1, 1 0` to `1 1, 1 0`.
 
 <!-- SECTION:DESCRIPTION:END -->
