@@ -1,12 +1,13 @@
 ---
 id: MC-0034
 title: "Keep a file's permissions on --apply and --restore"
-status: Review
+status: Done
 labels: ["code", "bug"]
 priority: medium
 created_date: "2026-11-28"
 updated_date: "2026-11-28"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/10
 ---
 
 ## Description
