@@ -1,0 +1,34 @@
+---
+id: MC-0010
+title: "Run a mutant's tests in a worker JVM that can be stopped after a hang"
+status: Idea
+labels: ["run"]
+created_date: "2026-11-28"
+updated_date: "2026-11-28"
+references: []
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+
+### Problem
+
+When a mutant's tests still run after the timeout, the run stops, and the mutants after it are not reached.
+
+### Why
+
+Heretic runs tests in worker JVMs and replaces a worker after a hang
+([runner_process.clj](https://github.com/parenstech/heretic/blob/45ed7c7deffd5fee1b3050efa7396d0113b30a4f/src/heretic/runner_process.clj)).
+The run could then go on.
+
+### Fix
+
+Keep one warm JVM for the normal path. Start a worker only to replace a JVM that a stuck mutant disturbed, or run each
+target in a worker that the main process can stop.
+
+### Notes
+
+This changes the one-JVM decision of ADR 0001. Record it in a new ADR.
+
+<!-- SECTION:DESCRIPTION:END -->
