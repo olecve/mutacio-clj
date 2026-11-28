@@ -5,7 +5,10 @@
    [clojure.java.io :as io]
    [clojure.string :as str]
    [mutacio.error :as error]
-   [mutacio.forms :as forms]))
+   [mutacio.forms :as forms])
+  (:import
+   (java.nio.file CopyOption Files LinkOption StandardCopyOption)
+   (java.nio.file.attribute FileAttribute PosixFileAttributeView)))
 
 (defn relative-path
   "Return the path of `file` from the working directory, or the whole path when it lies outside it."
@@ -34,19 +37,38 @@
         value
         (throw (error/setup-error (str kept " does not hold what --apply keeps. If no mutant is applied, delete it.")))))))
 
+(defn posix-permissions?
+  "Return true when the disk that holds `path` has POSIX permissions.
+
+  Windows has none, and neither has a FAT32 disk on macOS or Linux. Asks the disk, not the file
+  system, since the JDK on macOS and Linux says every disk has them. `path` must exist."
+  [path]
+  (.supportsFileAttributeView (Files/getFileStore path) PosixFileAttributeView))
+
+(defn- copy-permissions
+  "Give `temp` the permissions of `path`, when `path` exists and its file system has POSIX permissions."
+  [path temp]
+  (let [no-options (make-array LinkOption 0)]
+    (when (and (Files/exists path no-options)
+               (posix-permissions? path))
+      (Files/setPosixFilePermissions temp (Files/getPosixFilePermissions path no-options)))))
+
 (defn write-whole
-  "Write `text` to `file` atomically: the file holds its old text or all of the new."
+  "Write `text` to `file` atomically: the file holds its old text or all of the new.
+
+  The file keeps its permissions. The temporary file that replaces it starts with only the owner's."
   [file text]
   (let [path (.toPath (.getCanonicalFile (io/file file)))
-        temp (java.nio.file.Files/createTempFile (.getParent path) ".mutate" ".tmp"
-                                                 (make-array java.nio.file.attribute.FileAttribute 0))]
+        temp (Files/createTempFile (.getParent path) ".mutate" ".tmp"
+                                   (make-array FileAttribute 0))]
     (try
       (spit (.toFile temp) text)
-      (java.nio.file.Files/move temp path (into-array java.nio.file.CopyOption
-                                                      [java.nio.file.StandardCopyOption/REPLACE_EXISTING
-                                                       java.nio.file.StandardCopyOption/ATOMIC_MOVE]))
+      (copy-permissions path temp)
+      (Files/move temp path (into-array CopyOption
+                                        [StandardCopyOption/REPLACE_EXISTING
+                                         StandardCopyOption/ATOMIC_MOVE]))
       (finally
-        (java.nio.file.Files/deleteIfExists temp)))))
+        (Files/deleteIfExists temp)))))
 
 (defn apply-mutant
   "Write the mutant at `position`, written ROW:COL:OPERATOR, into `file`, keep its text in `kept`, and return a message.

@@ -172,8 +172,8 @@ after it in its form, prints a warning.
 
 `--apply 'ROW:COL:OPERATOR'` writes that one mutant into the file and runs nothing. It keeps the replaced text in
 `.mutate-applied.edn`, and `--restore` puts it back. Neither takes the options of a run, and a second `--apply` or a run
-waits for `--restore`. The operator picks the mutant when two share a place: in `(defn width [] 80)`, `'2:16:body'` and
-`'2:16:80'` name one each.
+waits for `--restore`. Both replace the file whole and keep its permissions. The operator picks the mutant when two
+share a place: in `(defn width [] 80)`, `'2:16:body'` and `'2:16:80'` name one each.
 
 ## Cache
 
