@@ -63,8 +63,10 @@ Idea, Next, Review and Done and a `priority` for bugs. Edit task files by hand: 
 finding becomes one task with the level, a failure scenario, evidence, a fix, and how it was verified. A finding from a
 review after a PR opens becomes a task, unless the change in that PR caused it.
 
-The definition of done in `backlog/config.yml`: after merge, delete the branch locally and on GitHub, and remove its
-worktree when the work used one.
+The definition of done is in `backlog/config.yml`: new logic has tests, a bug fix has a regression test that fails
+without the fix, the runner kills every mutant of the new code, the checks pass, and the docs say what changed. After
+merge, mark the task Done with the PR link, delete the branch locally and on GitHub, and remove its worktree when the
+work used one.
 
 ## Decision records
 

@@ -14,4 +14,11 @@ filesystem_only: true
 check_active_branches: false
 task_prefix: "mc"
 zero_padded_ids: 4
-definition_of_done: ["After merge, delete the branch locally and on GitHub, and remove its worktree when the work used one"]
+definition_of_done:
+  - "New logic has tests"
+  - "A bug fix has a regression test that fails without the fix"
+  - "The runner kills every mutant of the new code, or each one is skipped with a reason"
+  - "The tests, cljfmt, clj-kondo and prettier pass"
+  - "The docs say what changed for users"
+  - "After merge, mark the task Done with the PR link"
+  - "After merge, delete the branch locally and on GitHub, and remove its worktree when the work used one"
