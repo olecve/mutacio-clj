@@ -9,12 +9,16 @@
    [mutacio.guard :as guard]
    [mutacio.main :as mutate]
    [mutacio.report :as report]
-   [mutacio.run :as run]))
+   [mutacio.run :as run])
+  (:import
+   (java.io File IOException StringWriter)
+   (java.nio.file Files)
+   (java.nio.file.attribute FileAttribute)))
 
 (defn- run-target
   ([options] (run-target fixtures/target-source options))
   ([source options]
-   (binding [*out* (java.io.StringWriter.)]
+   (binding [*out* (StringWriter.)]
      (mutate/mutate-source 'mutacio.fixtures.target "target.clj" source
                            ['mutacio.fixtures.target-test] options))))
 
@@ -87,7 +91,7 @@
 (deftest run-writes-the-html-report
   (fixtures/with-target fixtures/target-tests
     (fn []
-      (let [file (java.io.File/createTempFile "mutate" ".html")]
+      (let [file (File/createTempFile "mutate" ".html")]
         (try
           (run-target {:html (str file)})
           (is (re-find #"<h1>The tests caught 4 of 8 planted bugs \(50%\)</h1>" (slurp file)))
@@ -139,7 +143,19 @@
   (is (= [] (mutate/usage-errors {:restore true} nil))
       "restore needs no target")
   (is (= ["Name the target namespace."] (mutate/usage-errors {:test ['a-test]} nil)))
-  (is (= ["Name a test namespace with -t."] (mutate/usage-errors {} 'a)))
+  (is (= [] (mutate/usage-errors {} 'a))
+      "no -t searches the test folder")
+  (is (= [] (mutate/usage-errors {:test-dir ["spec"]
+                                  :test-regex "-spec$"}
+                                 'a)))
+  (is (= ["Give -t, or --test-dir and --test-regex, not both."]
+         (mutate/usage-errors {:test ['a-test]
+                               :test-dir ["spec"]}
+                              'a)))
+  (is (= ["Give -t, or --test-dir and --test-regex, not both."]
+         (mutate/usage-errors {:test ['a-test]
+                               :test-regex "-spec$"}
+                              'a)))
   (is (= ["Give --apply or --restore, not both."] (mutate/usage-errors {:apply "3:8:>"
                                                                         :restore true}
                                                                        'a)))
@@ -147,18 +163,95 @@
                                                                         :fresh true
                                                                         :iterate true}
                                                                        'a)))
-  (doseq [[option value] [[:test ['a-test]] [:def ["f"]] [:since "main"] [:timeout 10] [:report "r.edn"]
+  (doseq [[option value] [[:test ['a-test]] [:test-dir ["spec"]] [:test-regex "-spec$"] [:def ["f"]] [:since "main"] [:timeout 10] [:report "r.edn"]
                           [:html "r.html"] [:all-tests true] [:fresh true] [:iterate true]]]
-    (is (= ["--apply and --restore run no tests, so they take no -t, -d, -s, --timeout, -r, --html, -a, --fresh or --iterate."]
+    (is (= [(str "--apply and --restore run no tests, so they take no -t, --test-dir, --test-regex, -d, -s, --timeout,"
+                 " -r, --html, -a, --fresh or --iterate.")]
            (mutate/usage-errors {:apply "3:8:>"
                                  option value}
                                 'a))
         (str option))
-    (is (= ["--apply and --restore run no tests, so they take no -t, -d, -s, --timeout, -r, --html, -a, --fresh or --iterate."]
+    (is (= [(str "--apply and --restore run no tests, so they take no -t, --test-dir, --test-regex, -d, -s, --timeout,"
+                 " -r, --html, -a, --fresh or --iterate.")]
            (mutate/usage-errors {:restore true
                                  option value}
                                 nil))
         (str option))))
+
+(deftest test-namespaces-names-matching-files-by-path
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (doseq [path ["a/b_test.clj" "a/c.clj" "a/d_test.cljc" "a/e_test.cljs" "a/f_test.txt" "a/h_test" "g_test.clj"]]
+        (io/make-parents (io/file dir path))
+        (spit (io/file dir path) ""))
+      (.mkdirs (io/file dir "a/i_test.clj"))
+      (is (= '[a.b-test a.d-test g-test] (mutate/test-namespaces [(str dir)] "-test$"))
+          "only .clj and .cljc files")
+      (is (= '[a.b-test] (mutate/test-namespaces [(str dir)] "^a\\.b"))
+          "regex picks by name")
+      (is (= '[a.b-test a.d-test g-test] (mutate/test-namespaces [(str dir) (str dir)] "-test$"))
+          "folder given twice names each once")
+      (is (= [] (mutate/test-namespaces [(str (io/file dir "missing"))] "-test$"))
+          "missing folder"))))
+
+(defn- link! [link target]
+  (try
+    (Files/createSymbolicLink (.toPath (io/file link))
+                              (.toPath (io/file target))
+                              (make-array FileAttribute 0))
+    true
+    (catch UnsupportedOperationException _ false)
+    (catch IOException _ false)))
+
+(deftest test-namespaces-skips-hidden-paths
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (doseq [path ["my/app_test.clj" ".backup/my/app_test.clj" "my/.old_test.clj"]]
+        (io/make-parents (io/file dir path))
+        (spit (io/file dir path) ""))
+      (is (= '[my.app-test] (mutate/test-namespaces [(str dir)] "-test$"))))))
+
+(deftest test-namespaces-follows-links-out-of-test-folder-once
+  (fixtures/with-temp-dir
+    (fn [base]
+      (let [dir (io/file base "test")
+            outside (io/file base "shared")]
+        (doseq [path ["test/my/app_test.clj" "shared/lib_test.clj"]]
+          (io/make-parents (io/file base path))
+          (spit (io/file base path) ""))
+        (is (every? true? [(link! (io/file dir "loop") dir)
+                           (link! (io/file dir "alias") (io/file dir "my"))
+                           (link! (io/file dir "ext") outside)
+                           (link! (io/file outside "back") outside)])
+            "file system makes links")
+        (is (= '[ext.lib-test my.app-test] (mutate/test-namespaces [(str dir)] "-test$"))
+            "loop and alias inside test folder skipped, link out followed until it loops")))))
+
+(defn- setup-locked-folder
+  "Make a test folder with `ok_test.clj` and `locked/hidden_test.clj`, and return the `locked` folder."
+  [dir]
+  (doseq [path ["ok_test.clj" "locked/hidden_test.clj"]]
+    (io/make-parents (io/file dir path))
+    (spit (io/file dir path) ""))
+  (io/file dir "locked"))
+
+(deftest test-namespaces-stops-on-folder-it-cannot-read
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [locked (setup-locked-folder dir)]
+        (fixtures/with-unreadable locked
+          #(is (thrown-with-msg? clojure.lang.ExceptionInfo
+                                 (re-pattern (str "^Could not read the folder " locked "\\.$"))
+                                 (mutate/test-namespaces [(str dir)] "-test$"))))))))
+
+(deftest test-namespaces-stops-on-folder-it-cannot-enter
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [locked (setup-locked-folder dir)]
+        (fixtures/with-unsearchable locked
+          #(is (thrown-with-msg? clojure.lang.ExceptionInfo
+                                 (re-pattern (str "^Could not read the folder " locked "\\.$"))
+                                 (mutate/test-namespaces [(str dir)] "-test$"))))))))
 
 (deftest run-cli-applies-restores-and-refuses-run-while-applied
   (fixtures/with-temp-dir
@@ -175,9 +268,18 @@
         (let [[code output] (run "app.core" "app.other" "-t" "app.core-test")]
           (is (= 2 code))
           (is (str/starts-with? output "Give one target namespace, not app.core app.other.")))
-        (let [[code output] (run "app.core")]
+        (let [[code output] (run "app.core" "--test-dir" (str dir))]
           (is (= 2 code))
-          (is (str/starts-with? output "Name a test namespace with -t.")))
+          (is (= (str "No test namespace under " dir " matches -test$. Name one with -t, or use --test-dir and"
+                      " --test-regex.\n")
+                 output)))
+        (let [[code output] (run "app.core" "--test-dir" (str dir) "--test-regex" "-spec$")]
+          (is (= 2 code))
+          (is (str/starts-with? output (str "No test namespace under " dir " matches -spec$."))
+              "valid regex passes the check"))
+        (let [[code output] (run "app.core" "--test-regex" "(")]
+          (is (= 2 code))
+          (is (str/includes? output "Must be a regular expression")))
         (spit kept (pr-str {:file (str (io/file dir "core.clj"))
                             :original "a"
                             :applied "b"}))
@@ -475,7 +577,7 @@
       (fixtures/with-target fixtures/target-tests
         (fn []
           (let [file (io/file dir "target.edn")]
-            (is (thrown? java.io.IOException (run-cached file fixtures/target-tests {:html (str dir)})))
+            (is (thrown? IOException (run-cached file fixtures/target-tests {:html (str dir)})))
             (is (= 8 (count (:last-run (edn/read-string (slurp file))))))))))))
 
 (deftest run-keeps-progress-tags-of-untouched-definitions-after-edit

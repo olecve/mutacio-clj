@@ -8,28 +8,36 @@ The examples come from [cljs-patrol](https://github.com/olecve/cljs-patrol), the
 ## Command
 
 ```bash
-clojure -M:test:mutate TARGET-NS -t TEST-NS [-t TEST-NS …] [options]
+clojure -M:test:mutate TARGET-NS [options]
 clojure -M:test:mutate TARGET-NS --apply 'ROW:COL:OPERATOR'
 clojure -M:test:mutate --restore
 ```
 
-Pass every test namespace that exercises the target with `-t`: the run knows only those.
+The run knows only the test namespaces it loads. With no `-t`, it loads every namespace under `--test-dir` whose name
+matches `--test-regex`: by default every namespace under `test/` whose name ends in `-test`. The name comes from the
+file's path, as `require` finds it, so `test/my/app_test.clj` holds `my.app-test`. Hidden files and folders are skipped.
+A link to a folder outside the test folder is followed, but not one to a folder inside it, and a loop of links ends. A
+folder that cannot be read or entered stops the run with exit 2, so it does not run part of the tests. Give `-t` to name
+the test namespaces instead, for example to make the baseline shorter.
 
-| Option                       | What it does                                                                         |
-| ---------------------------- | ------------------------------------------------------------------------------------ |
-| `-t`, `--test NS`            | A test namespace to run. Give it once per namespace.                                 |
-| `-d`, `--def NAME`           | Mutate only inside this top-level definition. Give it once per name.                 |
-| `-s`, `--since REF`          | Mutate only the lines the branch changed since it left this git ref, such as `main`. |
-| `--timeout MS`               | The time limit of one test run. See [Timeouts](#timeouts) for the defaults.          |
-| `-r`, `--report FILE`        | Write every mutant and its outcome to this EDN file.                                 |
-| `--html FILE`                | Write the report as an HTML page that leads with the test gaps.                      |
-| `-a`, `--all-tests`          | Run every test for each mutant, not only the tests that call the mutated function.   |
-| `--fresh`                    | Run every mutant again, and replace the cached outcomes.                             |
-| `--iterate`                  | Reuse the caught and unviable outcomes after a change. See [Iterate](#iterate).      |
-| `--apply 'ROW:COL:OPERATOR'` | Write the mutant at this place into the file, and run nothing. Needs no `-t`.        |
-| `--restore`                  | Put back the code that `--apply` replaced. Needs no target.                          |
+| Option                       | What it does                                                                                |
+| ---------------------------- | ------------------------------------------------------------------------------------------- |
+| `-t`, `--test NS`            | A test namespace to run. Give it once per namespace.                                        |
+| `--test-dir DIR`             | With no `-t`, a folder that holds test namespaces. Give it once per folder. Default `test`. |
+| `--test-regex REGEX`         | With no `-t`, run only the test namespaces whose names match. Default `-test$`.             |
+| `-d`, `--def NAME`           | Mutate only inside this top-level definition. Give it once per name.                        |
+| `-s`, `--since REF`          | Mutate only the lines the branch changed since it left this git ref, such as `main`.        |
+| `--timeout MS`               | The time limit of one test run. See [Timeouts](#timeouts) for the defaults.                 |
+| `-r`, `--report FILE`        | Write every mutant and its outcome to this EDN file.                                        |
+| `--html FILE`                | Write the report as an HTML page that leads with the test gaps.                             |
+| `-a`, `--all-tests`          | Run every test for each mutant, not only the tests that call the mutated function.          |
+| `--fresh`                    | Run every mutant again, and replace the cached outcomes.                                    |
+| `--iterate`                  | Reuse the caught and unviable outcomes after a change. See [Iterate](#iterate).             |
+| `--apply 'ROW:COL:OPERATOR'` | Write the mutant at this place into the file, and run nothing. Needs no `-t`.               |
+| `--restore`                  | Put back the code that `--apply` replaced. Needs no target.                                 |
 
-`--fresh` and `--iterate` cannot be given together, and neither can `--apply` and `--restore`.
+`--fresh` and `--iterate` cannot be given together, and neither can `--apply` and `--restore`, or `-t` and the two test
+search options.
 
 ## What it mutates
 
@@ -249,7 +257,7 @@ under `test/mutacio/`:
 - `parser` holds the few helpers over rewrite-clj that the others use.
 
 The end-to-end tests in `test/mutacio/main_test.clj` and `html_test.clj` also exercise every job, so to mutate a runner
-namespace, pass all of its test namespaces with `-t`: `mutacio.main-test`, `mutacio.html-test` and the other
-`mutacio.*-test` ones. `fixtures.clj` holds the helpers they share. The tests take their temporary folders from
-`mutacio.temp-dir`, which asks the JDK for a new one each call, so a mutant cannot change where they are: `create-dir`
-with `delete-dir!`, `with-dir`, or `file-path` with the fixture `delete-created`.
+namespace, run it with all of its test namespaces, which is what a run with no `-t` does. `fixtures.clj` holds the
+helpers they share. The tests take their temporary folders from `mutacio.temp-dir`, which asks the JDK for a new one
+each call, so a mutant cannot change where they are: `create-dir` with `delete-dir!`, `with-dir`, or `file-path` with
+the fixture `delete-created`.

@@ -68,3 +68,25 @@
         run-git git/git]
     (with-redefs [git/git (fn [dir & args] (apply run-git dir (concat args [:env env])))]
       (f))))
+
+(defn with-unreadable
+  "Make `file` unreadable, call `f` when the JVM then cannot read it, and make it readable again.
+
+  A JVM that runs as root can still read the file, so `f` does not run there."
+  [^java.io.File file f]
+  (.setReadable file false false)
+  (try
+    (when-not (.canRead file)
+      (f))
+    (finally (.setReadable file true false))))
+
+(defn with-unsearchable
+  "Make the folder `dir` one that cannot be entered, call `f` when the JVM then cannot enter it, and undo that.
+
+  A JVM that runs as root can still enter the folder, so `f` does not run there."
+  [^java.io.File dir f]
+  (.setExecutable dir false false)
+  (try
+    (when-not (.canExecute dir)
+      (f))
+    (finally (.setExecutable dir true false))))

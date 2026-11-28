@@ -10,17 +10,6 @@
 
 (defn- set-time! [dir path millis] (.setLastModified (io/file dir path) millis))
 
-(defn- with-unreadable
-  "Make `file` unreadable, call `f` when the JVM then cannot read it, and make it readable again.
-
-  A JVM that runs as root can still read the file, so `f` does not run there."
-  [^java.io.File file f]
-  (.setReadable file false false)
-  (try
-    (when-not (.canRead file)
-      (f))
-    (finally (.setReadable file true false))))
-
 (def ^:private editor-folders
   #{".lsp" ".clj-kondo/.cache" ".clj-kondo/imports" ".clj-kondo/inline-configs" ".idea" ".calva"})
 
@@ -68,7 +57,7 @@
   (fixtures/with-temp-dir
     (fn [dir]
       (fixtures/write! dir "locked/a.txt" "x")
-      (with-unreadable (io/file dir "locked")
+      (fixtures/with-unreadable (io/file dir "locked")
         #(is (= {"locked/" :unreadable} (guard/snapshot dir #{})))))))
 
 (deftest file-attributes-of-missing-file-are-nil
@@ -182,7 +171,7 @@
     (fn [dir]
       (fixtures/write! dir "locked/a.txt" "x")
       (let [before (guard/snapshot dir #{})]
-        (with-unreadable (io/file dir "locked")
+        (fixtures/with-unreadable (io/file dir "locked")
           #(is (= [["locked/" :changed] ["locked/a.txt" :deleted]]
                   (guard/changes dir before (guard/snapshot dir #{}) {"locked/" "hash"}))))))))
 
@@ -193,7 +182,7 @@
       (set-time! dir "log.txt" 1000000)
       (let [before (guard/snapshot dir #{})
             hashes (:hashes (guard/start dir #{} {} before false))]
-        (with-unreadable (io/file dir "log.txt")
+        (fixtures/with-unreadable (io/file dir "log.txt")
           (fn []
             (set-time! dir "log.txt" 2000000)
             (is (= [["log.txt" :changed]] (guard/changes dir before (guard/snapshot dir #{}) hashes)))

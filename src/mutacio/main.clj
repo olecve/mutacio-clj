@@ -15,6 +15,9 @@
    [mutacio.guard :as guard]
    [mutacio.report :as report]
    [mutacio.run :as run])
+  (:import
+   (java.io File)
+   (java.nio.file LinkOption))
   (:gen-class))
 
 (defn- source-file [ns-sym]
@@ -159,12 +162,85 @@
                           :cache (cache/project-cache cache-dir "." target test-nss options)
                           :guard-root "."))))
 
+(def ^:private default-test-dirs ["test"])
+
+(def ^:private default-test-regex "-test$")
+
+(defn- real-path
+  "Return the path of `file` with every link resolved, on every system."
+  [^File file]
+  (.toRealPath (.toPath file) (make-array LinkOption 0)))
+
+(defn- clojure-file-paths
+  "Find the `.clj` and `.cljc` files under the folder `root`, each as the vector of its path parts below `root`.
+
+  Hidden files and folders are skipped. A link to a folder is followed, but not one to a folder
+  inside `root`, whose files have their own path there, nor one to a folder the walk is already
+  in, so a loop of links ends. A folder that cannot be read or entered stops the run, so it does
+  not run part of the tests."
+  [root]
+  (let [root-file (io/file root)]
+    (if-not (.isDirectory root-file)
+      []
+      (let [root-real (real-path root-file)]
+        (letfn [(walk [^File dir parts entered]
+                  (let [dir-real (real-path dir)
+                        files (or (when (and (.canRead dir) (.canExecute dir)) (.listFiles dir))
+                                  (throw (error/setup-error (str "Could not read the folder " dir "."))))]
+                    (->> (sort files)
+                         (remove #(str/starts-with? (.getName ^File %) "."))
+                         (mapcat (fn [^File file]
+                                   (let [file-parts (conj parts (.getName file))]
+                                     (cond
+                                       (.isDirectory file)
+                                       (let [real (real-path file)
+                                             linked? (not= real (.resolve dir-real (.getName file)))]
+                                         (if (or (contains? entered real) (and linked? (.startsWith real root-real)))
+                                           []
+                                           (walk file file-parts (conj entered real))))
+
+                                       (and (.isFile file) (re-find #"\.cljc?$" (.getName file)))
+                                       [file-parts]
+
+                                       :else
+                                       [])))))))]
+          (vec (walk root-file [] #{root-real})))))))
+
+(defn test-namespaces
+  "Find the namespaces of the `.clj` and `.cljc` files under `dirs` whose names match `regex`, sorted.
+
+  The name comes from the file's path, as `require` finds it: `test/my/app_test.clj` holds
+  `my.app-test`. A folder that is not there gives none."
+  [dirs regex]
+  (let [pattern (re-pattern regex)]
+    (->> dirs
+         (mapcat clojure-file-paths)
+         (map #(-> (str/join "." %)
+                   (str/replace #"\.cljc?$" "")
+                   (str/replace "_" "-")
+                   symbol))
+         (filter #(re-find pattern (str %)))
+         distinct
+         sort
+         vec)))
+
+(defn- regex? [text]
+  (try
+    (some? (re-pattern text))
+    (catch Exception _ false)))
+
 (def ^:private cli-options
-  [["-t" "--test NS" "A test namespace to run, given once per namespace"
+  [["-t" "--test NS" "A test namespace to run, given once per namespace; by default every one --test-dir holds"
     :multi true
     :default []
     :update-fn conj
     :parse-fn symbol]
+   [nil "--test-dir DIR" "With no -t, the folder that holds the test namespaces, given once per folder; test by default"
+    :multi true
+    :default []
+    :update-fn conj]
+   [nil "--test-regex REGEX" "With no -t, run only the test namespaces whose names match; -test$ by default"
+    :validate [#(regex? %) "Must be a regular expression"]]
    ["-d" "--def NAME" "Mutate only inside this top-level definition, given once per name"
     :multi true
     :default []
@@ -182,7 +258,8 @@
    [nil "--restore" "Put back the code that --apply replaced; needs no target"]])
 
 (def ^:private usage
-  (str "Usage: clojure -M:test:mutate TARGET-NS -t TEST-NS [-t TEST-NS …] [-d DEF …] [-s REF] [--timeout MS]"
+  (str "Usage: clojure -M:test:mutate TARGET-NS [-t TEST-NS … | --test-dir DIR … --test-regex REGEX] [-d DEF …]"
+       " [-s REF] [--timeout MS]"
        " [-r FILE] [--html FILE] [-a] [--fresh | --iterate]\n"
        "       clojure -M:test:mutate TARGET-NS --apply 'ROW:COL:OPERATOR'\n"
        "       clojure -M:test:mutate --restore"))
@@ -191,7 +268,9 @@
   "Return what is wrong with the parsed command-line `options` and `target`, each as a sentence; none means it can run."
   [options target]
   (let [editing? (or (:apply options) (:restore options))
+        test-search? (or (seq (:test-dir options)) (:test-regex options))
         run-option? (or (seq (:test options))
+                        test-search?
                         (seq (:def options))
                         (some #(some? (get options %)) [:since :timeout :report :html :all-tests :fresh :iterate]))]
     (cond-> []
@@ -199,7 +278,8 @@
       (conj "Give --apply or --restore, not both.")
 
       (and editing? run-option?)
-      (conj "--apply and --restore run no tests, so they take no -t, -d, -s, --timeout, -r, --html, -a, --fresh or --iterate.")
+      (conj (str "--apply and --restore run no tests, so they take no -t, --test-dir, --test-regex, -d, -s, --timeout,"
+                 " -r, --html, -a, --fresh or --iterate."))
 
       (and (:fresh options) (:iterate options))
       (conj "Give --fresh or --iterate, not both.")
@@ -207,8 +287,19 @@
       (and (not (:restore options)) (nil? target))
       (conj "Name the target namespace.")
 
-      (and (not editing?) (empty? (:test options)))
-      (conj "Name a test namespace with -t."))))
+      (and (seq (:test options)) test-search?)
+      (conj "Give -t, or --test-dir and --test-regex, not both."))))
+
+(defn- run-test-namespaces
+  "Return the test namespaces a run with `options` names, or those --test-dir holds that --test-regex matches."
+  [options]
+  (if (seq (:test options))
+    (:test options)
+    (let [dirs (or (not-empty (:test-dir options)) default-test-dirs)
+          regex (or (:test-regex options) default-test-regex)]
+      (or (not-empty (test-namespaces dirs regex))
+          (throw (error/setup-error (str "No test namespace under " (str/join ", " dirs) " matches " regex
+                                         ". Name one with -t, or use --test-dir and --test-regex.")))))))
 
 (defn run-cli
   "Run the command line `args`, print what happened, and return the exit code.
@@ -239,15 +330,15 @@
                                                    ". Put the code back with --restore before a run. If --restore"
                                                    " cannot finish, delete " kept " once you have what you need"
                                                    " from it.")))
-          :else (report/exit-code (mutate target (:test options) {:defs (:def options)
-                                                                  :since (:since options)
-                                                                  :timeout (:timeout options)
-                                                                  :report (:report options)
-                                                                  :html (:html options)
-                                                                  :all-tests (:all-tests options)
-                                                                  :fresh (:fresh options)
-                                                                  :iterate (:iterate options)
-                                                                  :cache-dir cache-dir})))
+          :else (report/exit-code (mutate target (run-test-namespaces options) {:defs (:def options)
+                                                                                :since (:since options)
+                                                                                :timeout (:timeout options)
+                                                                                :report (:report options)
+                                                                                :html (:html options)
+                                                                                :all-tests (:all-tests options)
+                                                                                :fresh (:fresh options)
+                                                                                :iterate (:iterate options)
+                                                                                :cache-dir cache-dir})))
         (catch Throwable e
           (println (if (::error/setup (ex-data e)) (ex-message e) (str "The run failed: " e)))
           2)))))

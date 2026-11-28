@@ -60,9 +60,9 @@ The console lists each survivor by line and column, the swap, and its function. 
 it shows the line before the swaps (`-`) once, and the line after each swap (`+`) under that swap, cut around the swap
 when the line is long. For more, read the page that `--html FILE` writes.
 
-Pass every test namespace that tests the target with `-t`. The run exits 1 when there is a test gap; the
-[reference](reference.md#exit-codes) lists every exit code. Every option, what is not mutated, and when every test runs
-instead of the selected ones are in the [reference](reference.md) too.
+With no `-t`, the run loads every test namespace under `test/`; `-t` names them instead. The run exits 1 when there is a
+test gap; the [reference](reference.md#exit-codes) lists every exit code. Every option, what is not mutated, and when
+every test runs instead of the selected ones are in the [reference](reference.md) too.
 
 The run also looks at the files and folders under the directory it runs from, after each planted bug that loaded. It
 skips `.git/`, the cache folder, what git ignores, such as `target/`, and what editors write, such as `.lsp/` and
