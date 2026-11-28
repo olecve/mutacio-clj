@@ -73,10 +73,11 @@
             (println (str "Baseline: " (counted (count (run/test-vars-of test-nss)) "test") " in "
                           (counted (count test-nss) "namespace") ", to record which tests call each function …"))
             (flush))
+        baseline-start (System/nanoTime)
         {:keys [ms covered note]} (when baseline?
                                     (run/baseline target def-names test-nss timeout))
         _ (when ms
-            (println (format "Baseline passed in %.1f s." (/ ms 1000.0))))
+            (println (format "Baseline passed in %.1f s." (/ (- (System/nanoTime) baseline-start) 1e9))))
         git-ignored (when before-baseline (git/ignored-paths guard-root))
         _ (when (and before-baseline (nil? git-ignored)) (println guard/no-git-note))
         file-guard (when before-baseline
@@ -94,7 +95,7 @@
                              timeout-ms (str ", timeout " timeout-ms " ms for every test, less for selected tests")
                              :else "")))
         plans (atom {})
-        progress (progress/start to-run)
+        progress (progress/start to-run (keep #(some->> (get reused (:id %)) (merge %)) selected))
         context {:target target
                  :file (str file)
                  :test-nss test-nss

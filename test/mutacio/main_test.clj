@@ -22,6 +22,19 @@
      (mutate/mutate-source 'mutacio.fixtures.target "target.clj" source
                            ['mutacio.fixtures.target-test] options))))
 
+(deftest baseline-time-counts-the-whole-baseline
+  (fixtures/with-target fixtures/target-tests
+    (fn []
+      (let [baseline run/baseline
+            output (with-out-str
+                     (with-redefs [run/baseline (fn [& args]
+                                                  (Thread/sleep 300)
+                                                  (apply baseline args))]
+                       (mutate/mutate-source 'mutacio.fixtures.target "target.clj" fixtures/target-source
+                                             ['mutacio.fixtures.target-test] {})))
+            seconds (some->> output (re-find #"Baseline passed in ([\d.]+) s\.") second parse-double)]
+        (is (<= 0.3 seconds) "a first try that fails, such as the recording, counts too")))))
+
 (deftest run-kills-and-keeps-mutants-and-restores-the-namespace
   (fixtures/with-target fixtures/target-tests
     (fn []

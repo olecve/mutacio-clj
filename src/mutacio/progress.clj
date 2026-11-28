@@ -1,7 +1,8 @@
 (ns mutacio.progress
   "Print how a run goes: one line for each definition, with a mark for each mutant and the counts, and a legend."
   (:require
-   [clojure.string :as str]))
+   [clojure.string :as str]
+   [mutacio.report :as report]))
 
 (def marks
   "The mark that each outcome prints."
@@ -34,8 +35,11 @@
   (str text (str/join (repeat (- width (count text)) " "))))
 
 (defn start
-  "Return the state of the progress of a run of `mutants`, in the order they run."
-  [mutants]
+  "Return the state of the progress of a run of `mutants`, in the order they run.
+
+  `reused` are the results that the cache gives instead of a run. They count, as the report
+  counts them, to tell which definitions the tests reach."
+  [mutants reused]
   (let [per-def (vals (frequencies (map :def mutants)))]
     ;; mutate: skip 0: a name is never empty, so a start of 1 gives the same width
     (atom {:name-width (transduce (map (comp count :def)) max 0 mutants)
@@ -46,17 +50,26 @@
            :total (count mutants)
            :done 0
            :def nil
-           :outcomes []})))
+           :outcomes []
+           :reached (report/reached-defs reused)})))
 
 (defn- end-line! [state]
-  (let [{:keys [def outcomes marks-width done total]} @state]
+  (let [{:keys [def outcomes marks-width done total reached]} @state
+        counted (if (contains? reached def)
+                  (replace {:no-coverage :passed} outcomes)
+                  outcomes)]
     (when def
       (println (str (str/join (repeat (- marks-width (count outcomes)) " "))
-                    "  " (counts-text outcomes) "  [" done "/" total "]")))))
+                    "  " (counts-text counted) "  [" done "/" total "]")))))
 
 (defn record!
-  "Print the mark of `result`, after the name of its definition when it starts a new line."
-  [state {:keys [def outcome]}]
+  "Print the mark of `result`, after the name of its definition when it starts a new line.
+
+  The counts at the end of a line follow the report: in a definition that the tests reach, a
+  mutant with no coverage survived. Its mark stays `N`: a later mutant may show that the tests reach
+  the definition only after the mark is printed."
+  [state {:keys [def outcome]
+          :as result}]
   (when (not= def (:def @state))
     (end-line! state)
     (print (str (pad def (:name-width @state)) "  "))
@@ -65,7 +78,8 @@
   (flush)
   (swap! state #(-> %
                     (update :outcomes conj outcome)
-                    (update :done inc))))
+                    (update :done inc)
+                    (update :reached into (report/reached-defs [result])))))
 
 (defn finish!
   "End the last line, and print the legend when a mutant ran."

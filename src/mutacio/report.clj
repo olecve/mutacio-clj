@@ -28,6 +28,14 @@
           :timeout 0}
          (frequencies (map (comp outcome-key :outcome) results))))
 
+(defn reached-defs
+  "Return the definitions of `results` that the tests reach: a test killed one of their mutants, or timed out on one.
+
+  A mutant that threw while it loaded shows nothing about the tests."
+  [results]
+  (set (keep #(when (and (contains? #{:failed :timeout} (:outcome %)) (not (:at-load? %))) (:def %))
+             results)))
+
 (defn summarize
   "Return the report of a run: each definition's counts, the definitions not mutated or with no coverage, and every outcome.
 
@@ -38,8 +46,7 @@
   shows how well the tests check the code they run. Each definition names the tests its mutants
   ran, from its plan in `plans`, or :every when they ran every test."
   [{:keys [defs-in-scope loaded-once const-defs other-forms unreached results ignored stopped note plans]}]
-  (let [reached (set (keep #(when (and (contains? #{:failed :timeout} (:outcome %)) (not (:at-load? %))) (:def %))
-                           results))
+  (let [reached (reached-defs results)
         results (map #(cond-> %
                         (and (= :no-coverage (:outcome %)) (contains? reached (:def %))) (assoc :outcome :passed))
                      results)

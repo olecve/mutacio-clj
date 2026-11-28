@@ -12,12 +12,14 @@
       "in a fixed order, whatever order the outcomes came in")
   (is (= "0/0 killed" (progress/counts-text []))))
 
-(defn- run-output [mutants results]
-  (with-out-str
-    (let [state (progress/start mutants)]
-      (doseq [result results]
-        (progress/record! state result))
-      (progress/finish! state))))
+(defn- run-output
+  ([mutants results] (run-output mutants results []))
+  ([mutants results reused]
+   (with-out-str
+     (let [state (progress/start mutants reused)]
+       (doseq [result results]
+         (progress/record! state result))
+       (progress/finish! state)))))
 
 (deftest a-line-for-each-definition-with-its-marks-and-counts
   (let [results [{:def "positive?"
@@ -34,7 +36,7 @@
                   :outcome :unviable}]]
     (is (= (str "positive?  .S   1/2 killed, 1 survived  [2/6]\n"
                 "label      .    1/1 killed  [3/6]\n"
-                "unused     NTU  0/3 killed, 1 no coverage, 1 timed out, 1 did not compile  [6/6]\n"
+                "unused     NTU  0/3 killed, 1 survived, 1 timed out, 1 did not compile  [6/6]\n"
                 "\n"
                 progress/legend "\n")
            (run-output results results)))))
@@ -77,3 +79,31 @@
   (is (= "" (run-output [] [])))
   (is (= "" (run-output [{:def "a"}] []))
       "a run that stops before its first mutant"))
+
+(deftest counts-follow-the-report-in-a-definition-the-tests-reach
+  (let [first-line #(first (str/split-lines (apply run-output %&)))
+        results (fn [& outcomes] (map #(assoc % :def "a") outcomes))]
+    (is (= "a  N.  1/2 killed, 1 survived  [2/2]"
+           (first-line (results {:outcome :no-coverage} {:outcome :failed})
+                       (results {:outcome :no-coverage} {:outcome :failed})))
+        "a kill after the mark")
+    (is (= "a  NT  0/2 killed, 1 survived, 1 timed out  [2/2]"
+           (first-line (results {:outcome :no-coverage} {:outcome :timeout})
+                       (results {:outcome :no-coverage} {:outcome :timeout})))
+        "a timeout reaches the definition too")
+    (is (= "a  N.  1/2 killed, 1 no coverage  [2/2]"
+           (first-line (results {:outcome :no-coverage} {:outcome :failed
+                                                         :at-load? true})
+                       (results {:outcome :no-coverage} {:outcome :failed
+                                                         :at-load? true})))
+        "a mutant that threw while it loaded shows nothing about the tests")
+    (is (= ["a  N  0/1 killed, 1 survived  [1/2]"
+            "b  N  0/1 killed, 1 no coverage  [2/2]"]
+           (take 2 (str/split-lines (run-output [{:def "a"} {:def "b"}]
+                                                [{:def "a"
+                                                  :outcome :no-coverage}
+                                                 {:def "b"
+                                                  :outcome :no-coverage}]
+                                                [{:def "a"
+                                                  :outcome :failed}]))))
+        "a result from the cache counts, for its own definition only")))
