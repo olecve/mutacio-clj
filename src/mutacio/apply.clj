@@ -38,9 +38,12 @@
         (throw (error/setup-error (str kept " does not hold what --apply keeps. If no mutant is applied, delete it.")))))))
 
 (defn posix-permissions?
-  "Return true when the file system of `path` has POSIX permissions. Windows has none."
+  "Return true when the disk that holds `path` has POSIX permissions.
+
+  Windows has none, and neither has a FAT32 disk on macOS or Linux. Asks the disk, not the file
+  system, since the JDK on macOS and Linux says every disk has them. `path` must exist."
   [path]
-  (some? (Files/getFileAttributeView path PosixFileAttributeView (make-array LinkOption 0))))
+  (.supportsFileAttributeView (Files/getFileStore path) PosixFileAttributeView))
 
 (defn- copy-permissions
   "Give `temp` the permissions of `path`, when `path` exists and its file system has POSIX permissions."

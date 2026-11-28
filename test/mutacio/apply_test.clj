@@ -152,9 +152,9 @@
                                  (PosixFilePermissions/fromString text)))
 
 (defn- posix-dir?
-  "Return true when the file system of `dir` names POSIX among its views, asked apart from the code under test."
+  "Return true when the disk that holds `dir` has POSIX permissions, asked apart from the code under test."
   [dir]
-  (contains? (.supportedFileAttributeViews (.getFileSystem (.toPath dir))) "posix"))
+  (.supportsFileAttributeView (Files/getFileStore (.toPath dir)) "posix"))
 
 (defn- with-posix-dir
   "Call `f` with a temporary folder, when its file system has POSIX permissions.
