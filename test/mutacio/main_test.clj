@@ -22,6 +22,23 @@
      (mutate/mutate-source 'mutacio.fixtures.target "target.clj" source
                            ['mutacio.fixtures.target-test] options))))
 
+(deftest load-namespaces-loads-them-and-returns-the-instrument-options
+  (let [instrument (requiring-resolve 'clojure.spec.test.alpha/instrument)
+        loaded (atom [])]
+    (with-redefs [require (fn [ns-sym]
+                            (swap! loaded conj ns-sym)
+                            (when (= 'my.app-test ns-sym)
+                              (instrument (symbol #'mutate/run-cli) {:gen {}})))]
+      (is (= {#'mutate/run-cli {:gen {}}} (mutate/load-namespaces 'my.app ['my.app-test]))
+          "the options a test namespace gives while it loads")
+      (is (= ['my.app 'my.app-test] (remove #{'clojure.spec.test.alpha} @loaded)) "the target first"))
+    ((requiring-resolve 'clojure.spec.test.alpha/unstrument) (symbol #'mutate/run-cli)))
+  (let [e (try
+            (mutate/load-namespaces 'clojure.set ['mutacio.no-such-namespace])
+            (catch clojure.lang.ExceptionInfo e e))]
+    (is (str/starts-with? (ex-message e) "Could not load the namespaces: "))
+    (is (:mutacio.error/setup (ex-data e)))))
+
 (deftest baseline-time-counts-the-whole-baseline
   (fixtures/with-target fixtures/target-tests
     (fn []

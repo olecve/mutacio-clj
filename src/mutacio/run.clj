@@ -299,6 +299,39 @@
                                  :tests def-tests}])))))
         def-names))
 
+(defn record-instrument-options
+  "Call `load!` while `clojure.spec.test.alpha/instrument` records the options each var gets, and return {var opts}.
+
+  Spec does not keep the options, such as `:spec`, `:stub` or `:replace`, so the runner records
+  them while the test namespaces load, and gives them again when it instruments a var after a
+  mutant. A call with no options records nil, as spec does, and a call with no arguments, which
+  instruments every var with none, forgets what came before."
+  [load!]
+  (require 'clojure.spec.test.alpha)
+  (let [instrument-var (resolve 'clojure.spec.test.alpha/instrument)
+        instrument @instrument-var
+        options (atom {})
+        record (fn [sym-or-syms opts]
+                 (doseq [sym (if (symbol? sym-or-syms) [sym-or-syms] sym-or-syms)
+                         :let [v (resolve sym)]
+                         :when v]
+                   (swap! options assoc v opts)))]
+    (alter-var-root instrument-var (constantly (fn
+                                                 ([]
+                                                  (reset! options {})
+                                                  (instrument))
+                                                 ([sym-or-syms]
+                                                  (record sym-or-syms nil)
+                                                  (instrument sym-or-syms))
+                                                 ([sym-or-syms opts]
+                                                  (record sym-or-syms opts)
+                                                  (instrument sym-or-syms opts)))))
+    (try
+      (load!)
+      @options
+      (finally
+        (alter-var-root instrument-var (constantly instrument))))))
+
 (defn- instrumented?
   "True when `clojure.spec.test.alpha/instrument` wraps the var `v` now.
 
@@ -308,12 +341,13 @@
   (boolean (when-let [wrapped-vars (some-> (find-ns 'clojure.spec.test.alpha)
                                            (ns-resolve 'instrumented-vars)
                                            deref)]
-             (and v (= @v (:wrapped (get @wrapped-vars v)))))))
+             (let [wrapped (:wrapped (get @wrapped-vars v))]
+               (and (some? wrapped) (= @v wrapped))))))
 
 (defn- instrument!
-  "Instrument the var `v` again, so the spec check wraps the function it holds now."
-  [v]
-  ((ns-resolve 'clojure.spec.test.alpha 'instrument) (symbol v)))
+  "Instrument the var `v` again with `opts`, so the spec check wraps the function it holds now."
+  [v opts]
+  ((ns-resolve 'clojure.spec.test.alpha 'instrument) (symbol v) opts))
 
 (defn- run-mutant
   "Apply a mutant, run the tests, restore the namespace, and return the mutant with its :outcome.
@@ -326,8 +360,9 @@
   since the namespace is then left mutated. A definition whose own tests keep running without a
   mutation is returned as :plan-stuck?, with no outcome, since the mutant never ran. A definition
   that `clojure.spec.test.alpha/instrument` wraps is instrumented again after the mutant loads
-  and after the original is back, since loading a form replaces the wrapper."
-  [{:keys [target file test-nss timeout-ms]
+  and after the original is back, since loading a form replaces the wrapper, with the options
+  that [[record-instrument-options]] found in the context's :instrument-options."
+  [{:keys [target file test-nss timeout-ms instrument-options]
     :as context}
    {:keys [form-loc wrapper]
     :as mutant}]
@@ -348,7 +383,7 @@
                   (load-text target text {:file file
                                           :line line})
                   (when instrumented
-                    (instrument! v))))]
+                    (instrument! v (get instrument-options v)))))]
     (if (= :stuck kind)
       (assoc mutant :plan-stuck? true)
       (let [load-result (load-outcome #(load! mutated-text))

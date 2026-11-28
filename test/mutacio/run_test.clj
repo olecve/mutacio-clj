@@ -232,6 +232,56 @@
         (is (thrown? ClassCastException (f :bad))
             "f has an fdef, but nobody instrumented it, so the run does not either")))))
 
+(deftest run-all-instruments-again-with-the-options-the-tests-gave
+  (fixtures/with-project "instrumented-with-options"
+    (fn []
+      (try
+        (let [options (run/record-instrument-options
+                       #(run/load-text 'mutacio.fixtures.target-test (fixtures/tests-of "instrumented-with-options")))
+              {:keys [results]}
+              (binding [*out* (java.io.StringWriter.)]
+                (run/run-all {:target 'mutacio.fixtures.target
+                              :file "target.clj"
+                              :test-nss ['mutacio.fixtures.target-test]
+                              :timeout-ms 10000
+                              :select? false
+                              :covered {}
+                              :plans (atom {})
+                              :instrument-options options}
+                             (:selected (forms/scope (fixtures/target-of "instrumented-with-options") {}))))
+              f @(ns-resolve 'mutacio.fixtures.target 'f)]
+          (is (= {(ns-resolve 'mutacio.fixtures.target 'f) {:spec {'mutacio.fixtures.target/f :fspec}}}
+                 (update-vals options #(update % :spec update-vals (constantly :fspec))))
+              "the options of each var that the tests instrumented")
+          (is (= [["f" "body" :failed] ["f" "inc" :failed] ["g" "when" :failed] ["g" "false" :failed] ["g" "inc" :passed]]
+                 (map (juxt :def :from :outcome) results))
+              "g holds nil, and is not instrumented, so it stays nil after its inc mutant")
+          (is (= 0 (f -1)) "the override still lets f take any integer after the run")
+          (is (nil? @(ns-resolve 'mutacio.fixtures.target 'g))))
+        (finally (stest/unstrument 'mutacio.fixtures.target/f))))))
+
+(deftest record-instrument-options-names-every-call
+  (fixtures/sample-ns 'mutacio.fixtures.spec)
+  (try
+    (run/load-text 'mutacio.fixtures.spec "(defn a [x] x) (defn b [x] x)")
+    (let [a (ns-resolve 'mutacio.fixtures.spec 'a)
+          b (ns-resolve 'mutacio.fixtures.spec 'b)
+          instrument (fn [& args] #(apply stest/instrument args))]
+      (is (= {a {:gen {}}
+              b {:gen {}}}
+             (run/record-instrument-options (instrument '[mutacio.fixtures.spec/a mutacio.fixtures.spec/b] {:gen {}})))
+          "a collection of symbols")
+      (is (= {a nil} (run/record-instrument-options (instrument 'mutacio.fixtures.spec/a)))
+          "no options")
+      (is (= {} (run/record-instrument-options #(do (stest/instrument 'mutacio.fixtures.spec/a {:gen {}})
+                                                    (stest/instrument))))
+          "a call with no arguments instruments every var with no options")
+      (is (= {} (run/record-instrument-options (instrument 'mutacio.fixtures.spec/missing {:gen {}})))
+          "a symbol that names no var")
+      (is (= "instrument" (-> #'stest/instrument deref class .getName (str/split #"\$") last (str/split #"__") first))
+          "the original instrument is back"))
+    (finally (remove-ns 'mutacio.fixtures.spec))))
+
 (deftest of-namespace-matches-functions-and-types-of-that-namespace-only
   (fixtures/sample-ns 'mutacio.fixtures.target.inner)
   (try
