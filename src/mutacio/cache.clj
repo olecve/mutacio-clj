@@ -271,15 +271,21 @@
 (defn open!
   "Read the cache of the last run from `file`, and decide which of its outcomes this run reuses.
 
-  `make-key` gives this run's key. Every outcome is kept when the key is the same. With
-  `iterate` and the same test namespaces, runner and options, the caught and unviable ones and
-  the loops are kept for each mutant whose definition's text and place in it are the same, by
-  `current-places`, a function called only then, also when the sources changed. With `fresh`, or another key, none is. An
-  outcome --iterate kept is marked :trusted?, and only another run with `iterate` reuses it. A
-  loop is kept only to run it last, never reused. Only a resumed run keeps the test plans and
-  the notes. Nothing is written until [[record!]] or [[finish!]]. With no `file`, or when the
-  key cannot be made, nothing is read or written. The outcomes the last run reported, by place,
-  are kept as :previous for the progress."
+  `make-key` gives this run's key. Which outcomes are kept:
+
+  - the same key: every outcome;
+  - `iterate`, with the same test namespaces, runner and options: the caught and unviable ones
+    and the loops, for each mutant whose definition's text and place in it are the same, by
+    `current-places`, also when the sources changed. `current-places` is called only then;
+  - `fresh`, or another key: none.
+
+  An outcome --iterate kept is marked :trusted?, and only another run with `iterate` reuses it.
+  A loop is kept only to run it last, never reused. Only a resumed run keeps the test plans and
+  the notes. The outcomes the last run reported, by place, are kept as :previous for the
+  progress.
+
+  Nothing is written until [[record!]] or [[finish!]]. With no `file`, or when the key cannot be
+  made, nothing is read or written."
   [{:keys [file make-key current-places fresh iterate]}]
   (let [key (when file
               (try (make-key)

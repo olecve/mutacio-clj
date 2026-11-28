@@ -8,7 +8,7 @@
    [mutacio.temp-dir :as temp-dir]))
 
 (defn sample-ns
-  "Create a namespace that refers clojure.core, as a file's ns form would."
+  "Create a namespace that refers `clojure.core`, as a file's `ns` form would."
   [ns-sym]
   (binding [*ns* (create-ns ns-sym)]
     (refer-clojure))

@@ -291,9 +291,7 @@
   "Return a mutant for every swap the definitions among the top-level `forms` allow.
 
   Each is {:def … :row … :col … :end-row … :end-col … :from … :to … :swap … :form-loc …
-  :mutant-loc …}. `mutated-text` builds the text of its form only when the mutant runs, and
-  `replaced-text` the source it replaces, which ends at :end-row and :end-col, only for --apply.
-  :swap is :body for a function body replaced by `nil`, :number for an integer literal and
+  :mutant-loc …}. The source a mutant replaces ends at :end-row and :end-col. :swap is :body for a function body replaced by `nil`, :number for an integer literal and
   :operator for any other swap. Function code is the body of a `defn`, `defn-` or `defmethod`,
   or a `def` whose value is a `fn` or `#(…)`. Only there do integer literals change. Each arity
   of it gets a body mutant, except a `#(…)`, listed before the definition's other mutants.

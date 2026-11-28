@@ -4,8 +4,8 @@ Each record states one decision, the options that were considered, and the condi
 
 ADRs 0001 to 0008 were written in [cljs-patrol](https://github.com/olecve/cljs-patrol), where the runner started, as its
 ADRs 0005 to 0012. They are copied here unchanged, but for their numbers and links, so that this repository is
-self-contained. Their links to code point to cljs-patrol at the last commit before the move, so they show the code as it
-was when each decision was made. cljs-patrol ADR 0016 records the move. New records start at ADR 0009.
+self-contained. Their links to code point to cljs-patrol, mostly at the last commit before the move. cljs-patrol ADR
+0016 records the move. New records start at ADR 0009.
 
 | ADR                                                           | Title                                                        | Status                                                 | Date       | From cljs-patrol |
 | ------------------------------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------ | ---------- | ---------------- |
