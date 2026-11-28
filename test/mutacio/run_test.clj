@@ -28,16 +28,10 @@
     (is (= :jvm @(ns-resolve 'mutacio.fixtures.sample 'platform)))
     (finally (remove-ns 'mutacio.fixtures.sample))))
 
-(def ^:private validation-tests
-  "A test namespace whose only assertion catches every exception, as `(thrown? Throwable …)` does."
-  (str "(ns mutacio.fixtures.thrown (:require [clojure.test :refer [deftest is]]))\n"
-       "(def validate (fn [x] (when-not (pos? x) (throw (ex-info \"no\" {})))))\n"
-       "(deftest rejects-zero (is (thrown? Throwable (validate 0))))\n"))
-
 (deftest failure-inside-thrown-assertion-still-kills
   (fixtures/sample-ns 'mutacio.fixtures.thrown)
   (try
-    (run/load-text 'mutacio.fixtures.thrown validation-tests)
+    (run/load-text 'mutacio.fixtures.thrown (fixtures/project-file "thrown-assertion" "test/mutacio/fixtures/thrown.clj"))
     (is (= :passed (:outcome (run/run-tests ['mutacio.fixtures.thrown] 10000))))
     (run/load-text 'mutacio.fixtures.thrown "(def validate (fn [_] nil))")
     (is (= :failed (:outcome (run/run-tests ['mutacio.fixtures.thrown] 10000)))
@@ -45,10 +39,7 @@
     (finally (remove-ns 'mutacio.fixtures.thrown))))
 
 (deftest coverage-records-calls-made-on-worker-threads
-  (fixtures/with-target (str fixtures/target-tests
-                             "(deftest on-thread (let [p (promise)]"
-                             " (.start (Thread. #(deliver p (target/label 0))))"
-                             " (is (= :down @p))))\n")
+  (fixtures/with-project "worker-thread-call"
     (fn []
       (let [{:keys [tests recorded]} (run/coverage 'mutacio.fixtures.target
                                                    ["positive?" "label" "unused"]
@@ -85,18 +76,12 @@
   (is (false? (run/wrappable? #'fixtures/target-source))
       "data"))
 
-(def ^:private coverage-tests
-  (str fixtures/target-tests
-       "(defn setup-once [f] (target/positive? 2) (f))\n"
-       "(clojure.test/use-fixtures :once setup-once)\n"
-       "(deftest all-labels (labels) (is (= :up (target/label 2))))\n"))
-
 (defn- coverage-of []
   (run/coverage 'mutacio.fixtures.target ["positive?" "label" "unused"]
                 ['mutacio.fixtures.target-test] 10000))
 
 (deftest coverage-tells-fixture-calls-and-nested-tests
-  (fixtures/with-target coverage-tests
+  (fixtures/with-project "fixture-calls"
     (fn []
       (let [{:keys [tests reached-outside hooked?]} (coverage-of)
             test-var #(ns-resolve 'mutacio.fixtures.target-test %)]
@@ -108,13 +93,8 @@
             "call inside a nested test also belongs to the test that called it")
         (is (false? hooked?))))))
 
-(def ^:private state-tests
-  (str fixtures/target-tests
-       "(def state (atom nil))\n"
-       "(deftest needs-state (is (= 1 @state)))\n"))
-
 (deftest test-plan-runs-every-test-when-selection-is-unsafe
-  (fixtures/with-target state-tests
+  (fixtures/with-project "state-between-tests"
     (fn []
       (let [test-var #(ns-resolve 'mutacio.fixtures.target-test %)
             context (fn [covered] {:test-nss ['mutacio.fixtures.target-test]
@@ -150,7 +130,7 @@
             "test-ns-hook runs every test")))))
 
 (deftest coverage-notices-a-test-ns-hook
-  (fixtures/with-target (str fixtures/target-tests "(defn test-ns-hook [] (labels))\n")
+  (fixtures/with-project "test-ns-hook"
     (fn []
       (fixtures/sample-ns 'mutacio.fixtures.plain-test)
       (try
@@ -162,9 +142,7 @@
         (finally (remove-ns 'mutacio.fixtures.plain-test))))))
 
 (deftest test-plan-notices-tests-that-loop-without-a-mutation
-  (fixtures/with-target (str fixtures/target-tests
-                             "(def release (atom false))\n"
-                             "(deftest spins (while (not @release)) (is true))\n")
+  (fixtures/with-project "loop-without-mutation"
     (fn []
       (let [release @(ns-resolve 'mutacio.fixtures.target-test 'release)
             spins (ns-resolve 'mutacio.fixtures.target-test 'spins)]
@@ -180,9 +158,7 @@
           (finally (reset! release true)))))))
 
 (deftest run-tests-names-innermost-failing-test
-  (fixtures/with-target (str fixtures/target-tests
-                             "(deftest inner (is (= :down (target/label 1))))\n"
-                             "(deftest outer (inner))\n")
+  (fixtures/with-project "nested-tests"
     (fn []
       (is (= "mutacio.fixtures.target-test/inner"
              (-> (run/run-tests ['mutacio.fixtures.target-test]
@@ -194,16 +170,10 @@
           "failure inside nested test names that test"))))
 
 (deftest run-all-stops-at-mutant-whose-tests-keep-running
-  (fixtures/with-target (str "(ns mutacio.fixtures.target)\n"
-                             "(defn done? [] true)\n")
-    (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-         " [mutacio.fixtures.target :as target]))\n"
-         "(def release (atom false))\n"
-         "(deftest waits (while (not (or (target/done?) @release))) (is true))\n")
+  (fixtures/with-project "loop-until-done"
     (fn []
       (let [release @(ns-resolve 'mutacio.fixtures.target-test 'release)
-            source (str "(ns mutacio.fixtures.target)\n"
-                        "(defn done? [] true)\n")]
+            source (fixtures/target-of "loop-until-done")]
         (try
           (let [{:keys [stopped unreached stop-reason]}
                 (binding [*out* (java.io.StringWriter.)]
@@ -225,13 +195,9 @@
 (deftest of-namespace-matches-functions-and-types-of-that-namespace-only
   (fixtures/sample-ns 'mutacio.fixtures.target.inner)
   (try
-    (run/load-text 'mutacio.fixtures.target.inner "(deftype Helper [])")
-    (fixtures/with-target (str "(ns mutacio.fixtures.target)\n"
-                               "(import 'mutacio.fixtures.target.inner.Helper)\n"
-                               "(deftype Runner [])\n"
-                               "(defrecord Point [x])\n"
-                               "(deftype Worker$Impl [])\n")
-      "(ns mutacio.fixtures.target-test)\n"
+    (run/load-text 'mutacio.fixtures.target.inner
+                   (fixtures/project-file "namespace-classes" "src/mutacio/fixtures/target/inner.clj"))
+    (fixtures/with-project "namespace-classes"
       (fn []
         (let [code (run/namespace-code 'mutacio.fixtures.target)
               of-target? #(run/of-namespace? % code)]
@@ -250,12 +216,7 @@
     (finally (remove-ns 'mutacio.fixtures.target.inner))))
 
 (deftest run-all-stops-at-mutant-whose-future-keeps-running
-  (fixtures/with-target (str "(ns mutacio.fixtures.target)\n"
-                             "(defn done? [] true)\n")
-    (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-         " [mutacio.fixtures.target :as target]))\n"
-         "(def release (atom false))\n"
-         "(deftest waits (is (true? @(future (while (not (or (target/done?) @release))) true))))\n")
+  (fixtures/with-project "future-until-done"
     (fn []
       (let [release @(ns-resolve 'mutacio.fixtures.target-test 'release)]
         (try
@@ -268,21 +229,14 @@
                                 :select? false
                                 :covered {}
                                 :plans (atom {})}
-                               (:selected (forms/scope (str "(ns mutacio.fixtures.target)\n"
-                                                            "(defn done? [] true)\n")
-                                                       {}))))]
+                               (:selected (forms/scope (fixtures/target-of "future-until-done") {}))))]
             (is (= :stuck stop-reason)
                 "the interrupt ends the deref in the test thread, but the future still runs")
             (is (= [[:timeout true]] (map (juxt :outcome :stuck?) results))))
           (finally (reset! release true)))))))
 
 (deftest test-plan-notices-a-thread-the-target-started
-  (fixtures/with-target (str "(ns mutacio.fixtures.target)\n"
-                             "(def release (atom false))\n"
-                             "(defn spin [] (future (while (not @release))) nil)\n")
-    (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-         " [mutacio.fixtures.target :as target]))\n"
-         "(deftest spins (target/spin) (Thread/sleep 10000) (is true))\n")
+  (fixtures/with-project "target-starts-thread"
     (fn []
       (let [release @(ns-resolve 'mutacio.fixtures.target 'release)
             spins (ns-resolve 'mutacio.fixtures.target-test 'spins)]
@@ -300,13 +254,7 @@
           (finally (reset! release true)))))))
 
 (deftest test-plan-notices-a-looping-deftype
-  (fixtures/with-target (str "(ns mutacio.fixtures.target)\n"
-                             "(def release (atom false))\n"
-                             "(deftype Runner [] Runnable (run [_] (while (not @release))))\n"
-                             "(defn spin [] (.start (Thread. (Runner.))))\n")
-    (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-         " [mutacio.fixtures.target :as target]))\n"
-         "(deftest spins (target/spin) (Thread/sleep 10000) (is true))\n")
+  (fixtures/with-project "looping-type"
     (fn []
       (let [release @(ns-resolve 'mutacio.fixtures.target 'release)
             spins (ns-resolve 'mutacio.fixtures.target-test 'spins)]
@@ -324,12 +272,7 @@
           (finally (reset! release true)))))))
 
 (deftest test-plan-notices-a-task-that-starts-looping-during-the-grace
-  (fixtures/with-target (str fixtures/target-tests
-                             "(def release (atom false))\n"
-                             "(def pool (java.util.concurrent.Executors/newSingleThreadScheduledExecutor))\n"
-                             "(defn spin [] (while (not @release)))\n"
-                             "(deftest spins (.schedule pool ^Runnable spin 300 java.util.concurrent.TimeUnit/MILLISECONDS)"
-                             " (Thread/sleep 10000) (is true))\n")
+  (fixtures/with-project "scheduled-task"
     (fn []
       (let [release @(ns-resolve 'mutacio.fixtures.target-test 'release)
             ^java.util.concurrent.ExecutorService pool @(ns-resolve 'mutacio.fixtures.target-test 'pool)
@@ -349,8 +292,7 @@
                    (.shutdown pool)))))))
 
 (deftest test-plan-ignores-a-future-that-ends-during-the-grace
-  (fixtures/with-target (str fixtures/target-tests
-                             "(deftest waits @(future (Thread/sleep 300) (target/label 1)) (is true))\n")
+  (fixtures/with-project "future-ends-in-grace"
     (fn []
       (is (= {:kind :every}
              (run/test-plan {:target 'mutacio.fixtures.target
@@ -364,12 +306,7 @@
           "the future's pool thread stays alive, but no longer runs the tests' code"))))
 
 (deftest test-plan-notices-a-type-the-tests-define
-  (fixtures/with-target (str fixtures/target-tests
-                             "(def release (atom false))\n"
-                             "(defn start-late [] (binding [*ns* (the-ns 'mutacio.fixtures.target-test)]"
-                             " (eval '(deftype Late [] Runnable (run [_] (while (not @release)))))"
-                             " (.start (Thread. ^Runnable (eval '(Late.))))))\n"
-                             "(deftest spins (start-late) (Thread/sleep 10000) (is true))\n")
+  (fixtures/with-project "type-defined-by-test"
     (fn []
       (let [release @(ns-resolve 'mutacio.fixtures.target-test 'release)]
         (try
@@ -386,12 +323,7 @@
           (finally (reset! release true)))))))
 
 (deftest test-plan-ignores-an-idle-pool-thread-that-a-factory-wraps
-  (fixtures/with-target (str fixtures/target-tests
-                             "(def pool (java.util.concurrent.Executors/newFixedThreadPool 1"
-                             " (reify java.util.concurrent.ThreadFactory"
-                             " (newThread [_ r] (Thread. ^Runnable (fn [] (.run ^Runnable r)))))))\n"
-                             "(deftest waits @(.submit ^java.util.concurrent.ExecutorService pool ^Callable (fn [] 1))"
-                             " (Thread/sleep 10000) (is true))\n")
+  (fixtures/with-project "wrapped-pool"
     (fn []
       (let [^java.util.concurrent.ExecutorService pool @(ns-resolve 'mutacio.fixtures.target-test 'pool)]
         (try
@@ -408,11 +340,7 @@
           (finally (.shutdown pool)))))))
 
 (deftest test-plan-notices-a-thread-that-waits-on-a-pool
-  (fixtures/with-target (str fixtures/target-tests
-                             "(def pool (java.util.concurrent.Executors/newSingleThreadExecutor))\n"
-                             "(deftest waits (future (.awaitTermination ^java.util.concurrent.ExecutorService pool"
-                             " 1 java.util.concurrent.TimeUnit/HOURS))"
-                             " (Thread/sleep 10000) (is true))\n")
+  (fixtures/with-project "waits-on-pool"
     (fn []
       (let [^java.util.concurrent.ExecutorService pool @(ns-resolve 'mutacio.fixtures.target-test 'pool)]
         (try
@@ -429,11 +357,7 @@
           (finally (.shutdown pool)))))))
 
 (deftest test-plan-ignores-threads-that-ran-before-or-stopped-running-the-code
-  (fixtures/with-target (str fixtures/target-tests
-                             "(def release (atom false))\n"
-                             "(def started (promise))\n"
-                             "(defn spin [] (deliver started true) (while (not @release)))\n"
-                             "(deftest waits @(future 1) (Thread/sleep 10000) (is true))\n")
+  (fixtures/with-project "thread-before-tests"
     (fn []
       (let [release @(ns-resolve 'mutacio.fixtures.target-test 'release)
             started @(ns-resolve 'mutacio.fixtures.target-test 'started)
@@ -456,9 +380,7 @@
                    (deref spinner 5000 nil)))))))
 
 (deftest run-all-stops-at-definition-whose-tests-loop-without-mutation
-  (fixtures/with-target (str fixtures/target-tests
-                             "(def release (atom false))\n"
-                             "(deftest spins (while (not @release)) (is true))\n")
+  (fixtures/with-project "loop-without-mutation"
     (fn []
       (let [release @(ns-resolve 'mutacio.fixtures.target-test 'release)
             spins (ns-resolve 'mutacio.fixtures.target-test 'spins)]
@@ -516,18 +438,8 @@
     (guard/start root #{} snapshot snapshot false)))
 
 (def ^:private arming-source
-  (str "(ns mutacio.fixtures.target)\n"
-       "(def armed (atom false))\n"
-       "(def step (do (when @armed (throw (ex-info \"restore fails\" {}))) inc))\n"))
-
-(defn- arming-tests
-  "Return tests that arm the target, so restoring `step` fails, and write a file into `root` when `write?`."
-  [root write?]
-  (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-       " [mutacio.fixtures.target :as target]))\n"
-       "(deftest arms (reset! target/armed true)"
-       (when write? (str " (spit (java.io.File. " (pr-str (str root)) " \"note.txt\") \"x\")"))
-       " (is true))\n"))
+  "A target whose `step` cannot load again once its tests armed it, so its restore fails."
+  (fixtures/target-of "failing-restore"))
 
 (defn- run-guarded
   "Run `mutants` with a guard on `root`, by default the two of `step`: one fails at load, and one fails its restore.
@@ -551,7 +463,7 @@
 (deftest run-all-stops-at-mutant-whose-tests-changed-file-and-tells-failed-restore
   (fixtures/with-temp-dir
     (fn [root]
-      (fixtures/with-target arming-source (arming-tests root true)
+      (fixtures/with-project "failing-restore-writes" {:root root}
         (fn []
           (let [recorded (atom [])
                 forgotten (atom [])
@@ -573,7 +485,7 @@
 (deftest run-all-takes-snapshot-after-mutant-caught-at-load
   (fixtures/with-temp-dir
     (fn [root]
-      (fixtures/with-target arming-source (arming-tests root false)
+      (fixtures/with-project "failing-restore"
         (fn []
           (let [guard (guard-on root)
                 _ (spit (java.io.File. root "early.txt") "x")
@@ -585,17 +497,12 @@
             (is (not (str/includes? stopped "Files/createTempDirectory"))
                 "no test ran, so no test folder to fix")))))))
 
-(def ^:private unviable-source
-  (str "(ns mutacio.fixtures.target)\n"
-       "(defn pick [x] (case x true :yes false :no))\n"))
+(def ^:private unviable-source (fixtures/target-of "duplicate-case"))
 
 (deftest run-all-takes-no-snapshot-after-unviable-mutant
   (fixtures/with-temp-dir
     (fn [root]
-      (fixtures/with-target unviable-source
-        (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-             " [mutacio.fixtures.target :as target]))\n"
-             "(deftest picks (is (= :yes (target/pick true))))\n")
+      (fixtures/with-project "duplicate-case"
         (fn []
           (let [guard (guard-on root)
                 _ (spit (java.io.File. root "early.txt") "x")
@@ -610,25 +517,18 @@
 (deftest run-all-stops-at-failed-restore-when-no-file-changed
   (fixtures/with-temp-dir
     (fn [root]
-      (fixtures/with-target arming-source (arming-tests root false)
+      (fixtures/with-project "failing-restore"
         (fn []
           (let [{:keys [stop-reason stopped]} (run-guarded root {})]
             (is (= :restore-error stop-reason))
             (is (str/starts-with? stopped "restoring step failed"))))))))
 
-(def ^:private done-source
-  (str "(ns mutacio.fixtures.target)\n"
-       "(defn done? [] true)\n"))
+(def ^:private done-source (fixtures/target-of "loop-writes-note"))
 
 (deftest run-all-tells-changed-files-of-mutant-whose-tests-still-run
   (fixtures/with-temp-dir
     (fn [root]
-      (fixtures/with-target done-source
-        (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-             " [mutacio.fixtures.target :as target]))\n"
-             "(def release (atom false))\n"
-             "(deftest waits (spit (java.io.File. " (pr-str (str root)) " \"note.txt\") \"x\")"
-             " (while (not (or (target/done?) @release))) (is true))\n")
+      (fixtures/with-project "loop-writes-note" {:root root}
         (fn []
           (let [release @(ns-resolve 'mutacio.fixtures.target-test 'release)]
             (try

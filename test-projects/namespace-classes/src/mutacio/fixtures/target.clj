@@ -1,0 +1,5 @@
+(ns mutacio.fixtures.target)
+(import 'mutacio.fixtures.target.inner.Helper)
+(deftype Runner [])
+(defrecord Point [x])
+(deftype Worker$Impl [])

@@ -1,8 +1,9 @@
 (ns mutacio.fixtures
-  "A target namespace and its tests loaded from text, and a temporary directory, for the mutation runner's tests."
+  "A target namespace and its tests loaded from the test projects, and a temporary directory, for the runner's tests."
   (:require
    [clojure.java.io :as io]
    [clojure.java.shell :as shell]
+   [clojure.string :as str]
    [mutacio.git :as git]
    [mutacio.run :as run]
    [mutacio.temp-dir :as temp-dir]))
@@ -14,18 +15,38 @@
     (refer-clojure))
   ns-sym)
 
-(def target-source
-  (str "(ns mutacio.fixtures.target)\n"
-       "(defn ^:checked positive? [x] (> x 0))\n"
-       "(defn label [x] (if (positive? x) :up :down))\n"
-       "(defn unused [x] (when x 1))\n"))
+(defn project-file
+  "Return the text of the file at `path` in the test project `project`, under `test-projects/`.
 
-(def target-tests
-  (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-       " [mutacio.fixtures.target :as target]))\n"
-       "(deftest labels (is (= :up (target/label 1))))\n"))
+  Each key of `values` names a placeholder, a string literal such as `\"{{root}}\"`, so the file
+  stays valid Clojure. The value takes its place, printed as a string literal."
+  ([project path] (project-file project path {}))
+  ([project path values]
+   (reduce-kv (fn [text placeholder value]
+                (str/replace text (str "\"{{" (name placeholder) "}}\"") (pr-str (str value))))
+              (slurp (io/file "test-projects" project path))
+              values)))
+
+(defn target-of
+  "Return the text of the target namespace `mutacio.fixtures.target` of the test project `project`."
+  [project]
+  (project-file project "src/mutacio/fixtures/target.clj"))
+
+(defn tests-of
+  "Return the text of the test namespace `mutacio.fixtures.target-test` of the test project `project`.
+
+  `values` fills the placeholders, as [[project-file]] does."
+  ([project] (tests-of project {}))
+  ([project values] (project-file project "test/mutacio/fixtures/target_test.clj" values)))
+
+(def target-source (target-of "labels"))
+
+(def target-tests (tests-of "labels"))
 
 (defn with-target
+  "Load the target namespace from `source` and its tests from `tests`, call `f`, and remove both namespaces.
+
+  With no `source`, the target is the one of the `labels` test project."
   ([tests f] (with-target target-source tests f))
   ([source tests f]
    (sample-ns 'mutacio.fixtures.target)
@@ -37,6 +58,13 @@
      (finally
        (remove-ns 'mutacio.fixtures.target)
        (remove-ns 'mutacio.fixtures.target-test)))))
+
+(defn with-project
+  "Load the target and the tests of the test project `project`, call `f`, and remove both namespaces.
+
+  `values` fills the placeholders of the tests, as [[project-file]] does."
+  ([project f] (with-project project {} f))
+  ([project values f] (with-target (target-of project) (tests-of project values) f)))
 
 (defn with-temp-dir
   "Call `f` with a new temporary directory, and delete the directory after."

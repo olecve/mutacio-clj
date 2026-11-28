@@ -20,17 +20,24 @@ evaluates the original back. [The guide](docs/mutation-testing.md) explains it f
 - `resources/mutacio/report.css`: the page's stylesheet.
 - `test/mutacio/`: one test namespace per job. `main_test.clj` and `html_test.clj` are end-to-end and exercise every
   job. `fixtures.clj` holds shared helpers, and `temp_dir.clj` gives temporary folders from the JDK.
+- `test-projects/<scenario>/`: small projects that the tests load, with `src/` and `test/` whose namespaces match their
+  paths. A test loads one with `fixtures/with-project`. A string literal such as `"{{root}}"` in a test file is a
+  placeholder that the test fills. Short snippets that a test reads as input for operators or skip markers stay inline.
 
 ## Checks
 
 Run all of these before a commit:
 
 ```bash
-clojure -M:test                                    # the tests
-clojure -M:cljfmt check src test                   # formatting; fix with: clojure -M:cljfmt fix src test
-clojure -M:clj-kondo --lint src test               # lint
-npm exec --yes prettier@3.9.9 -- --check "**/*.md" # markdown, printWidth 120, proseWrap always
+clojure -M:test                                     # the tests
+clojure -M:cljfmt check src test test-projects      # formatting; fix with: clojure -M:cljfmt fix src test test-projects
+clojure -M:clj-kondo --lint src test test-projects  # lint
+npm exec --yes prettier@3.9.9 -- --check "**/*.md"  # markdown, printWidth 120, proseWrap always
 ```
+
+The test projects follow the same formatting and lint as our own code. They share namespace names, such as
+`mutacio.fixtures.target`, so one clj-kondo run mixes their vars and imports up. `.clj-kondo/config.edn` turns off
+`:unresolved-var` and `:unused-import` for the `mutacio.fixtures.*` namespaces only.
 
 ## Mutation testing new code
 
