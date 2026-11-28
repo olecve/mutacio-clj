@@ -36,6 +36,18 @@ gh release create v0.1.3 --generate-notes
 - Add the step to the release process in `CLAUDE.md`, after the tag.
 - Link the Releases page from the README.
 
+### Off by one PR
+
+The release process tags the last code commit of a pull request before it is merged. GitHub's generated notes count pull
+requests by their merge commits, so they list the last pull request of the release before and leave out the release's
+own. The v0.1.3 notes listed PR #1, which v0.1.2 holds, and left out PR #6; they were fixed by hand. Fix it in one of
+these ways:
+
+- Tag the merge commit after the merge, and pin the README in a commit after the tag. The pin then lands after the tag,
+  not in the pull request.
+- Keep the tag before the merge, and write the notes from the pull requests merged after the earlier release's pull
+  request, with `gh pr list --state merged --search "merged:>DATE"`, instead of `--generate-notes`.
+
 ### Options
 
 - **Pull request titles (chosen for now).** The titles are one-line summaries already, and the tag step stays one step.
