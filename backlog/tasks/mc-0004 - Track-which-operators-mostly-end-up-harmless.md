@@ -23,13 +23,8 @@ Google found relational and logical swaps useful most often and dropped one oper
 
 ### Fix
 
-```clojure
-;; per operator: planted, caught, gaps, skipped as harmless (cljs-patrol CP-0051, done: skip markers with a reason) -> drop or demote operators that are mostly noise
-```
-
-### Notes
-
-The skip markers with reasons (cljs-patrol CP-0051) are done.
+Count the planted, caught, gap and skipped mutants of each operator. Drop or demote the operators that are mostly noise.
+The skip markers give a reason for each skipped mutant.
 
 ### Origin
 

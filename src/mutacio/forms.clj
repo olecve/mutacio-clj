@@ -295,8 +295,8 @@
   `replaced-text` the source it replaces, which ends at :end-row and :end-col, only for --apply.
   :swap is :body for a function body replaced by `nil`, :number for an integer literal and
   :operator for any other swap. Function code is the body of a `defn`, `defn-` or `defmethod`,
-  or a `def` whose value is a `fn` or `#(…)`. Only there do integer literals change, and each
-  arity of it, but of a `#(…)`, gets a body mutant, listed before the definition's other mutants.
+  or a `def` whose value is a `fn` or `#(…)`. Only there do integer literals change. Each arity
+  of it gets a body mutant, except a `#(…)`, listed before the definition's other mutants.
   A definition with `:mutate/skip` on its name or in its attribute map gives each of its mutants
   that reason as :skip-reason."
   [forms]
@@ -341,12 +341,10 @@
       z/root
       n/string))
 
-(def ^:private skip-marker
-  "A `; mutate: skip OPERATOR: REASON` comment."
+(def ^:private skip-marker-pattern
   #"^;+\s*mutate: skip\s+(\S+):\s+(\S.*?)\s*$")
 
-(def ^:private skip-marker-like
-  "A comment that starts like a skip marker, written right or not."
+(def ^:private loose-skip-marker-pattern
   #"(?i)^;+\s*mutate\W*skip")
 
 (defn- code-loc?
@@ -369,9 +367,9 @@
                         (take-while (complement z/end?)))
                :when (= :comment (z/tag loc))
                :let [text (str/trim (z/string loc))]
-               :when (re-find skip-marker-like text)
+               :when (re-find loose-skip-marker-pattern text)
                :let [[line col] (parser/position loc)
-                     [_ operator reason] (re-find skip-marker text)]]
+                     [_ operator reason] (re-find skip-marker-pattern text)]]
            (if-not reason
              (throw (error/setup-error (str "The comment on line " line " reads like a skip marker but is not one."
                                             " Write it as ; mutate: skip OPERATOR: REASON, such as"

@@ -1,17 +1,7 @@
 (ns mutacio.main
   "Run mutation testing from the command line: plant one bug in a namespace at a time, and check its tests notice.
 
-  This namespace holds the command line and ties the jobs together; each job has its own
-  namespace under `mutacio.`.
-
-  The code under test changes, never the tests. A first run records which tests call each
-  function. Each mutant changes one definition: it swaps one symbol or literal, such as `when`
-  for `when-not`, `<` for `<=` or `0` for `1`, or it replaces the body of one function arity
-  with `nil`. That form is evaluated over the namespace, the tests that call it run until the
-  first failure, and the original form is evaluated back. A mutant the tests still pass
-  on is a survivor: a branch no test pins. A function no test calls has no coverage. A mutant
-  that cannot be read or compiled is unviable, and one whose tests run too long timed out;
-  neither is scored."
+  docs/mutation-testing.md explains how it works, and docs/reference.md lists every option and outcome."
   (:require
    [clojure.java.io :as io]
    [clojure.pprint :as pprint]
@@ -33,9 +23,10 @@
         (throw (error/setup-error (str "No source for " ns-sym " on the classpath."))))))
 
 (defn mutate-source
-  "Mutate `target`, whose `source` is loaded from `file`, against `test-nss`, print the report, and return it.
+  "Mutate `target` from the text `source` against `test-nss`, print the report, and return it.
 
-  The tests must pass before any mutation, whether or not `timeout` is given. The report is
+  `file` is where `source` lives: `-s` reads its changed lines from git, and the report names
+  it. The tests must pass before any mutation, whether or not `timeout` is given. The report is
   also written to `report` when given. With `cache`, {:file … :make-key …}, the outcomes go
   to that file as the run goes, and the outcomes it already holds are reused as
   [[cache/open!]] decides, with `fresh` and `iterate`. A definition with no test plan from this
@@ -151,8 +142,8 @@
 (defn mutate
   "Mutate `target`, found on the classpath, against `test-nss`, as [[mutate-source]] does, cached in `cache-dir`.
 
-  The cache key hashes every source the target and its tests may read, from the directory the
-  command runs from and the classpath directories under it, and the runner's own. The run stops
+  The cache key hashes the files of `cache/source-roots` and the classpath directories under the
+  directory the command runs from, and the runner's own sources. The run stops
   when a test changes a file in the directory the command runs from."
   [target test-nss {:keys [cache-dir]
                     :as options}]

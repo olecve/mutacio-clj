@@ -23,8 +23,10 @@ The research says a full matrix is rarely wanted (PIT's fullMutationMatrix is ac
 
 ### Fix
 
-```clojure
-clojure -M:test:mutate TARGET -t TEST --every-failure  ;; slower: no stop at the first failure
+Add an option that runs every selected test for each mutant, without the stop at the first failure. It is slower.
+
+```bash
+clojure -M:test:mutate TARGET -t TEST --every-failure
 ```
 
 ### Notes

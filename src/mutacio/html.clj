@@ -46,11 +46,9 @@
    #{"when" "when-not"} "no test checks both sides of this condition."})
 
 (def ^:private number-hint
-  "The likely reason a test misses a swap of one integer literal for another."
   "no test checks the exact number here, or the boundary it sets.")
 
 (def ^:private body-hint
-  "The likely reason a test misses a function body replaced by `nil`."
   "no test checks what this function returns or does.")
 
 (def ^:private maybe-harmless
@@ -262,7 +260,7 @@
   (let [scored (+ killed survived no-coverage)
         width #(str "width:" (if (pos? scored) (/ (* 100.0 %) scored) 0) "%")]
     [:div {:class "share"}
-     [:b (report/percent (when (pos? scored) (/ killed scored)))]
+     [:b (report/format-percent (when (pos? scored) (/ killed scored)))]
      [:div {:class "bar"
             :aria-hidden "true"}
       [:i {:class "c"
@@ -390,10 +388,10 @@
                                           ["Not run: the run stopped first" (reduce + (map :mutants unreached))]])
                                  [["Planted bugs" (:mutants totals)]
                                   ["Score: caught, of all that the tests ran or should have run"
-                                   (report/percent score)]]
+                                   (report/format-percent score)]]
                                  (when (pos? (:no-coverage totals))
                                    [["Covered score: leaves out never run"
-                                     (report/percent covered-score)]]))]
+                                     (report/format-percent covered-score)]]))]
        [:tr [:td label] [:td {:class "num"} value]])]]])
 
 (def ^:private terms
@@ -465,7 +463,7 @@
         ". Code that the change affects only through other functions was not checked."])
      [:p {:class "eyebrow"} "Mutation report · " [:code (str target)] " · " [:code file]]
      [:h1 (if (pos? scored)
-            (str "The tests caught " killed " of " (plural scored "planted bug" "planted bugs") " (" (report/percent score) ")")
+            (str "The tests caught " killed " of " (plural scored "planted bug" "planted bugs") " (" (report/format-percent score) ")")
             "No planted bug counts toward the score")]
      (if (seq cards)
        (list [:p {:class "lead"} (str (plural gaps "test gap" "test gaps") " in "

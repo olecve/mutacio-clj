@@ -35,7 +35,7 @@
         (throw (error/setup-error (str kept " does not hold what --apply keeps. If no mutant is applied, delete it.")))))))
 
 (defn write-whole
-  "Write `text` to `file` through a temporary file beside it, so that the file holds its old text or all of the new."
+  "Write `text` to `file` atomically: the file holds its old text or all of the new."
   [file text]
   (let [path (.toPath (.getCanonicalFile (io/file file)))
         temp (java.nio.file.Files/createTempFile (.getParent path) ".mutate" ".tmp"

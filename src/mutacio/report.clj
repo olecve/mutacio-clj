@@ -31,8 +31,8 @@
 (defn summarize
   "Return the report of a run: each definition's counts, the definitions not mutated or with no coverage, and every outcome.
 
-  A definition one mutant of which a test killed or timed out is reached by the tests, so its
-  other passing mutants survived, even when the coverage pass saw no call. A mutant that threw
+  A definition is reached by the tests when a test kills one of its mutants or times out on one,
+  so its other passing mutants survived, even when the coverage pass saw no call. A mutant that threw
   while it loaded shows nothing about the tests. The score is killed over killed,
   survived and no-coverage mutants; the covered score leaves the mutants no test reaches out, so it
   shows how well the tests check the code they run. Each definition names the tests its mutants
@@ -103,8 +103,8 @@
   (when (seq names)
     (println (str "\n" title ": " (str/join ", " names)))))
 
-(defn percent
-  "Write a ratio as a whole percentage, or n/a when there is none."
+(defn format-percent
+  "Return `ratio` as a whole percentage, or \"n/a\" when it is nil."
   [ratio]
   (if ratio (format "%.0f%%" (* 100.0 ratio)) "n/a"))
 
@@ -235,7 +235,7 @@
     (println (format "\n%d mutants: %d killed, %d survived, %d no coverage, %d unviable, %d timed out."
                      (:mutants totals) (:killed totals) (:survived totals) (:no-coverage totals) (:unviable totals)
                      (:timeout totals)))
-    (println (str "Score " (percent score) ", covered score " (percent covered-score) "."))
+    (println (str "Score " (format-percent score) ", covered score " (format-percent covered-score) "."))
     (when-let [{:keys [closed]} progress]
       (println (str (progress-sentence progress) "."))
       (when (seq closed)

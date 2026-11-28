@@ -19,8 +19,9 @@ references: []
 
 ### Why
 
-A project with tests in another folder, such as `spec/`, or that reads fixtures from elsewhere, gets a cached outcome
-that is stale.
+The classpath directories under the working directory count too, so a `spec/` folder on the classpath is covered. But a
+test that reads files outside these paths and the classpath, such as fixtures in another folder, can get a stale cached
+outcome.
 
 ### Fix
 
@@ -31,6 +32,6 @@ that is stale.
 
 ### Notes
 
-Folders that are not there change nothing today, so this is a gap only for other layouts.
+Folders that are not there change nothing today, so this is a gap only for tests that read files outside them.
 
 <!-- SECTION:DESCRIPTION:END -->

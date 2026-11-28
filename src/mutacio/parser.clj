@@ -11,11 +11,7 @@
       (when (symbol? sexpr-value) (name sexpr-value)))))
 
 (defn declared-name-loc
-  "Return the zloc of the symbol a `def`-like form names, or nil.
-
-  Metadata stacks: `(def ^:private ^:const x …)` nests one `:meta` node inside another, so the
-  name is whatever is left once every layer is peeled off. Reading the slot after the operator
-  directly finds a `:meta` node instead, and skips the whole form."
+  "Return the zloc of the symbol a `def`-like form names, or nil, past any metadata such as `^:private ^:const`."
   [list-loc]
   (loop [loc (some-> list-loc z/down z/right)]
     (if (= :meta (some-> loc z/tag))
@@ -34,11 +30,10 @@
   (remove #(= :uneval (z/tag %)) (child-locs loc)))
 
 (defn position
-  "Return the [row col] where zloc's node starts, or [0 1] for a node the parser gave no position.
+  "Return the [row col] where `zloc`'s node starts, or [0 1] for a node the parser gave no position.
 
-  The parser records each node's position as metadata, so reading it costs nothing, where a
-  zipper that tracks positions pays on every move. The reader-conditional marker (`?`,
-  `?@`) and a namespaced map's qualifier carry none."
+  The parser records positions as node metadata. The reader-conditional marker (`?`, `?@`) and
+  a namespaced map's qualifier carry none."
   [zloc]
   (let [{:keys [row col]} (meta (z/node zloc))]
     (if row [row col] [0 1])))

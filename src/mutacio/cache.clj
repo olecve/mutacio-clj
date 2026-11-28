@@ -1,8 +1,8 @@
 (ns mutacio.cache
   "Keep each mutant's outcome in a file, so the next run of the same code reuses it.
 
-  A run that stopped goes on where it ended, --iterate runs only the gaps again after a change,
-  and each run compares its gaps with the ones of the last run. A cached outcome is used only
+  A run that stopped goes on where it ended, --iterate reuses the caught and unviable outcomes
+  after a change and runs the rest, and each run compares its gaps with the ones of the last run. A cached outcome is used only
   when the sources, the test namespaces, the runner and the options are the same, as the key
   records; --iterate allows other sources. The run writes the whole file again after each
   outcome."
@@ -79,9 +79,8 @@
 (def source-roots
   "The files and trees, from the directory the command runs from, whose change makes a cached outcome stale.
 
-  That is the code a target or a test may require, deps.edn, the resources on the classpath,
-  and the files tests read: the fixture projects, the docs and the README, whose examples are
-  tests. The classpath directories under that directory count too, by [[classpath-roots]]."
+  They cover the code, the resources and the usual test inputs. The classpath directories under
+  that directory count too, by [[classpath-roots]]."
   ["README.md" "deps.edn" "dev" "docs" "resources" "src" "test" "test-projects"])
 
 (defn classpath-roots
@@ -116,7 +115,7 @@
   #{".git" default-dir})
 
 (defn- walked-files
-  "Return the paths of every file under `roots` of `root`, for a directory git does not know, but in `never-hashed`."
+  "Return the paths of every file under `roots` of `root`, for a directory git does not know, without `never-hashed`."
   [root roots]
   (let [root-path (.toPath (.getCanonicalFile (io/file root)))]
     (->> roots

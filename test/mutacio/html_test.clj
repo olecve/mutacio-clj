@@ -70,15 +70,14 @@
       (str/replace "&apos;" "'")
       (str/replace #"\s+" " ")))
 
-(defn- slice
-  "Return the part of `html` from the first `start` on, up to the first `end` after it."
+(defn- html-between
   [html start end]
   (let [from (str/index-of html start)]
     (subs html from (str/index-of html end (inc from)))))
 
-(defn- gaps-of [html] (slice html "<h2>Test gaps</h2>" "<h2>By function</h2>"))
+(defn- gaps-of [html] (html-between html "<h2>Test gaps</h2>" "<h2>By function</h2>"))
 
-(defn- tests-of [html] (text-of (slice html "<h2>By test</h2>" "</section>")))
+(defn- tests-of [html] (text-of (html-between html "<h2>By test</h2>" "</section>")))
 
 (defn- row-numbers [html] (map second (re-seq #"<span class=\"no\">([^<]*)</span>" html)))
 
@@ -164,11 +163,11 @@
 
 (deftest gap-code-marks-skipped-lines
   (is (= ["2" "…" "4" "5" "…" "7" ""]
-         (row-numbers (slice (page (summary mutants)) "<div class=\"code\">" "</pre>")))
+         (row-numbers (html-between (page (summary mutants)) "<div class=\"code\">" "</pre>")))
       "skip mark only where rows are missing")
   (is (= ["2" "…" "4" "5" ""]
-         (row-numbers (slice (page (summary [(mutant "label" 5 6 "if" "if-not" :survived)]))
-                             "<div class=\"code\">" "</pre>")))
+         (row-numbers (html-between (page (summary [(mutant "label" 5 6 "if" "if-not" :survived)]))
+                                    "<div class=\"code\">" "</pre>")))
       "no skip mark before row right after its context"))
 
 (deftest gap-shows-harmless-tag-only-for-harmless-swaps
@@ -213,9 +212,9 @@
                  (conj (mutant "other" 2 2 "if" "if-not" :killed :killed-by "app.core-test/labels"))
                  summary
                  page)]
-    (is (str/includes? (slice html "<tbody>" "</tbody>") "label"))
-    (is (not (str/includes? (slice html "<tbody>" "</tbody>") "other")))
-    (is (str/includes? (text-of (slice html "<details class=\"more\">" "</details>"))
+    (is (str/includes? (html-between html "<tbody>" "</tbody>") "label"))
+    (is (not (str/includes? (html-between html "<tbody>" "</tbody>") "other")))
+    (is (str/includes? (text-of (html-between html "<details class=\"more\">" "</details>"))
                        "1 more function with no gaps, 1 planted bug in all other")))
   (is (not (str/includes? (-> mutants rest summary page) "more function"))
       "nothing to fold"))
@@ -252,7 +251,7 @@
 
 (deftest source-view-marks-each-line
   (let [html (-> mutants (conj (mutant "label" 4 12 "inc" "dec" :timeout)) summary page)
-        source-view (slice html "<details class=\"fold\" id=\"source\">" "</details>")
+        source-view (html-between html "<details class=\"fold\" id=\"source\">" "</details>")
         line (fn [kind row marker]
                (str "<span class=\"ln " kind "\" id=\"L" row "\"><span class=\"no\">" row "</span><span class=\"mk\" title=\""
                     marker))]
@@ -269,12 +268,12 @@
         "unmarked line has empty marker")))
 
 (deftest numbers-table-shows-counts-that-apply
-  (let [numbers (text-of (slice (page (summary [(first mutants)])) "<summary>All numbers" "</details>"))]
+  (let [numbers (text-of (html-between (page (summary [(first mutants)])) "<summary>All numbers" "</details>"))]
     (is (str/includes? numbers (str "Caught: a test failed 1 Planted bugs 1"
                                     " Score: caught, of all that the tests ran or should have run 100%")))
     (is (not (str/includes? numbers "Not caught")))
     (is (not (str/includes? numbers "Covered score"))))
-  (let [numbers (text-of (slice (page (summary [(last mutants)] :score nil)) "<summary>All numbers" "</details>"))]
+  (let [numbers (text-of (html-between (page (summary [(last mutants)] :score nil)) "<summary>All numbers" "</details>"))]
     (is (str/includes? numbers (str "Score: caught, of all that the tests ran or should have run n/a"
                                     " Covered score: leaves out never run n/a")))))
 
@@ -291,9 +290,9 @@
               set))))
 
 (deftest gap-shows-each-planted-bug-on-own-line
-  (let [code (slice (page (summary [(mutant "label" 5 6 "if" "if-not" :survived)
-                                    (mutant "label" 5 10 "pos?" "neg?" :survived)]))
-                    "<div class=\"code\">" "</pre>")]
+  (let [code (html-between (page (summary [(mutant "label" 5 6 "if" "if-not" :survived)
+                                           (mutant "label" 5 10 "pos?" "neg?" :survived)]))
+                           "<div class=\"code\">" "</pre>")]
     (is (str/includes? code "(<span class=\"to\">if-not</span> (pos? y)"))
     (is (str/includes? code "(if (<span class=\"to\">neg?</span> y)"))))
 
@@ -350,7 +349,7 @@
                                        :to "dec"
                                        :reason "only the sign matters"}]))]
     (is (str/includes? (text-of html) "Ignored with a skip marker (left out of the score): 1"))
-    (is (str/includes? (text-of (slice html "<summary>Ignored with a skip marker" "</details>"))
+    (is (str/includes? (text-of (html-between html "<summary>Ignored with a skip marker" "</details>"))
                        "Ignored with a skip marker: 1 line 4 inc to dec label only the sign matters"))
     (is (str/includes? html (str "<span class=\"ln ignored\" id=\"L4\"><span class=\"no\">4</span>"
                                  "<span class=\"mk\" title=\"1 ignored\">ignored</span>"))
@@ -395,18 +394,18 @@
     (is (str/includes? gaps "Likely: no test checks what this function returns or does."))))
 
 (deftest one-line-body-gap-marks-body-alone
-  (let [code (slice (page (summary [(mutant "unused" 8 18 "body" "nil" :survived :swap :body :end-row 8 :end-col 28)
-                                    (mutant "unused" 8 19 "when" "when-not" :survived)]))
-                    "<div class=\"code\">" "</pre>")]
+  (let [code (html-between (page (summary [(mutant "unused" 8 18 "body" "nil" :survived :swap :body :end-row 8 :end-col 28)
+                                           (mutant "unused" 8 19 "when" "when-not" :survived)]))
+                           "<div class=\"code\">" "</pre>")]
     (is (str/includes? code "(defn unused [x] <span class=\"from\">(when x 1)</span>)\n")
         "operator inside marked body is not marked again")
     (is (str/includes? code "(defn unused [x] <span class=\"to\">nil</span>)\n"))
     (is (str/includes? code "(defn unused [x] (<span class=\"to\">when-not</span> x 1))\n"))))
 
 (deftest body-at-start-of-unindented-line-is-marked
-  (is (str/includes? (slice (page (summary [(mutant "flat" 3 1 "body" "nil" :survived :swap :body :end-row 3 :end-col 8)])
-                                  {:source "(ns app.core)\n(defn flat [x]\n(inc x))\n"})
-                            "<div class=\"code\">" "</pre>")
+  (is (str/includes? (html-between (page (summary [(mutant "flat" 3 1 "body" "nil" :survived :swap :body :end-row 3 :end-col 8)])
+                                         {:source "(ns app.core)\n(defn flat [x]\n(inc x))\n"})
+                                   "<div class=\"code\">" "</pre>")
                      "<span class=\"from\">(inc x)</span>)\n")))
 
 (deftest page-tags-gaps-against-last-run

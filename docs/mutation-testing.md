@@ -4,7 +4,8 @@
 
 A runner that checks whether the tests would notice a bug: it plants one small bug at a time in the code under test,
 such as `when` to `when-not`, `<` to `<=`, `0` to `1` or a whole function body to `nil`, and runs the tests. A planted
-bug that every test lets through marks a line no test really checks.
+bug that every test lets through usually marks a line no test really checks. Some planted bugs are harmless: see
+[Skip a harmless planted bug](#skip-a-harmless-planted-bug).
 
 ## Why
 
@@ -17,8 +18,9 @@ fit.
 
 ## Run it
 
-The examples on this page come from [cljs-patrol](https://github.com/olecve/cljs-patrol), the project the runner started
-in.
+First add the `:mutate` alias, as [the README](../README.md#use-it) shows, and run it with the alias that puts your
+tests on the classpath. The examples on this page come from [cljs-patrol](https://github.com/olecve/cljs-patrol), the
+project the runner started in.
 
 ```bash
 # the lines your branch changed, with a page to read
@@ -31,7 +33,7 @@ clojure -M:test:mutate cljs-patrol.groups.reagent -t cljs-patrol.groups.reagent-
 clojure -M:test:mutate cljs-patrol.groups.reagent -t cljs-patrol.groups.reagent-test
 ```
 
-The run of one definition ends with:
+For example, a run of one definition in cljs-patrol ended with:
 
 ```text
 Survived:
@@ -58,22 +60,16 @@ The console lists each survivor by line and column, the swap, and its function. 
 it shows the line before the swaps (`-`) once, and the line after each swap (`+`) under that swap, cut around the swap
 when the line is long. For more, read the page that `--html FILE` writes.
 
-Pass every test namespace that tests the target with `-t`. The run exits 0 when every planted bug was caught, 1 when
-there is a test gap, and 2 when it cannot start or stops early. Every option, what is not mutated, and when every test
-runs instead of the selected ones are in the [reference](reference.md).
+Pass every test namespace that tests the target with `-t`. The run exits 1 when there is a test gap; the
+[reference](reference.md#exit-codes) lists every exit code. Every option, what is not mutated, and when every test runs
+instead of the selected ones are in the [reference](reference.md) too.
 
 The run also looks at the files and folders under the directory it runs from, after each planted bug that loaded. It
-skips `.git/`, the cache folder, what git ignores, such as `target/` and `node_modules/`, and what editors write, such
-as `.lsp/`, `.idea/`, `*.swp` and `.DS_Store`. Outside git, it prints a note and checks the folders that git would
-ignore too. When a file or folder there is new, changed or deleted, the run stops, names the planted bug that just ran
-and up to 10 paths, and exits 2. When the planted bug failed while it loaded, the stop names its loading: loading the
-changed definition, or putting the original back, changed the files, so look at the top-level code of that definition. A
-file that the baseline, the first run of the tests before any planted bug, wrote stops the run only when its bytes
-change. Any other change stops the run too, also a file your editor saved during the run, so run again after it. The
-next run runs that planted bug again. The run does not undo the files. Delete or restore them, then make the test take
-its folder from `mutacio.temp-dir`, not from the code under test: `temp-dir/create-dir` with `temp-dir/delete-dir!`,
-`temp-dir/with-dir`, or `temp-dir/file-path` with the fixture `temp-dir/delete-created`. All of them ask the JDK with
-`Files/createTempDirectory`.
+skips `.git/`, the cache folder, what git ignores, such as `target/`, and what editors write, such as `.lsp/` and
+`*.swp`. When a file or folder there is new, changed or deleted, the run stops, names the planted bug that just ran and
+up to 10 paths, and exits 2. It does not undo the files: restore or delete them, then make the test create its temporary
+folders with `Files/createTempDirectory`, independent of the code under test. A file your editor saved during the run
+also stops it: run again. The [reference](reference.md#file-guard) has the details.
 
 ## Read the report
 
@@ -92,9 +88,7 @@ every test has only one item there. When that is the only possible case, the cha
 Each function also gets one planted bug that replaces its whole body with `nil`, one for each arity, shown as `body` to
 `nil`. It finds a function that has no operator to swap, or one that a test calls but never checks: "Likely: no test
 checks what this function returns or does." A function that runs only for its side effects, such as printing, gives this
-gap when no test checks those effects. A `{:pre … :post …}` map at the start of a body stays, and only the forms after
-it become `nil`. A body that is empty or only `nil` gets no such planted bug. With `-s`, the body's planted bug runs
-when any line of the body changed.
+gap when no test checks those effects. The [reference](reference.md#what-it-mutates) says which bodies get one.
 
 Below the gaps are tables by function and by test, then, folded, the source with every planted bug marked, all the
 numbers, and the terms and sources.
@@ -138,14 +132,10 @@ reuses them:
 
 Run one runner at a time on a target: each run writes the whole cache, so the last write wins.
 
-A plain run reuses an outcome only when nothing changed in `src/`, `test/`, `dev/`, `resources/`, `test-projects/`,
-`docs/`, `deps.edn`, `README.md` or the classpath directories of the project, in the `-t` namespaces, in the runner, or
-in `-a` and `--timeout`. A file that git ignores, such as `.DS_Store`, does not count, but a run outside git, or where
-git lists no file, hashes every file, ignored ones included. A target that is part of the runner, such as the parser,
-makes `--iterate` start over after each edit. A run that reports no outcome, such as one whose tests fail before any
-mutation, leaves the cache as it was. A cache that cannot be read is not used, and the run's first outcome replaces it.
-Each run tags each gap that the last run that printed its report also had as new or still open, on the console and the
-page, also after you edit other functions, and counts the gaps closed since:
+A plain run reuses an outcome only when the sources, the `-t` namespaces, the runner and `-a` and `--timeout` are the
+same; the [reference](reference.md#cache-key) lists what counts. Each run tags each gap that the last run that printed
+its report also had as new or still open, on the console and the page, also after you edit other functions, and counts
+the gaps closed since:
 
 ```text
 Since the last run: 1 gap closed, 0 new, 3 still open.
@@ -153,8 +143,7 @@ Since the last run: 1 gap closed, 0 new, 3 still open.
 ```
 
 The name of each planted bug, its `:id` in the cache and in the `-r` report, is its function, its line and column, and
-its swap, such as `holds-focus?/490:43/remove->filter`. The cache also keeps a separate `:place`: the hash of the whole
-top-level definition's text, the line and column inside it, and the swap, which `--iterate` and the progress marks use.
+its swap, such as `holds-focus?/490:43/remove->filter`.
 
 ## Skip a harmless planted bug
 
@@ -226,7 +215,7 @@ report and the EDN file use the usual words, which also name the outcomes in the
 | body to nil     | body mutant (`:swap :body`)     | replace function body        | One planted bug for each arity of a function: its whole body becomes `nil`. `--apply` and skip markers name it `body`.                                      |
 | caught          | killed (`:killed`)              | killed, detected             | A test failed, or the changed code threw while it loaded.                                                                                                   |
 | not caught      | survived (`:survived`)          | survived, undetected, missed | Every test that ran passed.                                                                                                                                 |
-| never run       | no coverage (`:no-coverage`)    | no coverage, NoCoverage      | No test calls the changed function, so no test could catch the change.                                                                                      |
+| never run       | no coverage (`:no-coverage`)    | no coverage, NoCoverage      | The baseline recorded no call of the changed function, and every test passed with the planted bug.                                                          |
 | test gap        | survivor or no coverage         | survivor, undetected mutant  | A planted bug that is not caught or never run: a real bug of that shape could hide there.                                                                   |
 | may be harmless | (none)                          | equivalent mutant            | A change that may behave the same as the original in every case, so no test can catch it.                                                                   |
 | timed out       | timed out (`:timeout`)          | timeout                      | The tests ran past the time limit. Left out of the score. Stryker counts a timeout as detected; we do not.                                                  |
@@ -238,9 +227,8 @@ report and the EDN file use the usual words, which also name the outcomes in the
 | caught by       | killed by (`:killed-by`)        | killed by                    | The test that failed first for one planted bug. A run stops there, so a test that would also fail later is not named. A failure in a fixture names no test. |
 | closest test    | (none)                          | (none)                       | On the page only: among the tests a function ran, the one that caught the most of its other planted bugs.                                                   |
 
-A run stops each planted bug at the first failing test, so only that test is recorded as the one that caught it. A test
-that would also fail later gets no credit. The page's "By test" table therefore counts the planted bugs a test reaches,
-and the gaps it reaches and still passes, not the planted bugs it caught.
+The page's "By test" table counts the planted bugs a test reaches, and the gaps it reaches and still passes, not the
+planted bugs it caught.
 
 ## More Information
 

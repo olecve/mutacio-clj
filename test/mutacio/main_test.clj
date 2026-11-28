@@ -187,7 +187,9 @@
           (is (str/includes? output "Put the code back with --restore before a run. If --restore cannot finish, delete")))))))
 
 (defn- run-cached
-  "Run the fixture target with a cache in `file` under a key made from `tests`, and return [summary output]."
+  "Run `source`, by default the fixture target, with a cache in `file` under a key made from `source` and `tests`.
+
+  Return [summary output]."
   ([file tests] (run-cached file tests {}))
   ([file tests options] (run-cached fixtures/target-source file tests options))
   ([source file tests options]

@@ -15,7 +15,7 @@ references: []
 ### Problem
 
 The runner takes one target namespace per command, and the caller must name its test namespaces. A run over many
-namespaces, as in cljs-patrol CP-0072 or CP-0073, needs a script around it.
+namespaces needs a script around it.
 
 ### Why
 

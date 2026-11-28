@@ -56,8 +56,7 @@
       (and cache-path (.startsWith cache-path base) (not= cache-path base))
       (conj (str (.relativize base cache-path))))))
 
-(defn- bare
-  "Return `path` without the `/` at the end that marks a folder."
+(defn- without-folder-suffix
   [path]
   (str/replace path #"/$" ""))
 
@@ -70,7 +69,7 @@
   (into skipped
         (concat (:folders editor-files)
                 (if ignored
-                  (map bare ignored)
+                  (map without-folder-suffix ignored)
                   build-folders))))
 
 (defn- parent-folders
@@ -147,7 +146,7 @@
 (defn- kept?
   "True when the `rules` of [[skip-rules]] keep `path` of a snapshot, a folder with a `/` at the end, as a walk would."
   [rules path]
-  (let [relative (bare path)]
+  (let [relative (without-folder-suffix path)]
     (not (or (some #(skipped-path? rules %) (cons relative (parent-folders relative)))
              (and (str/ends-with? path "/") (holder? rules relative))))))
 
@@ -206,7 +205,7 @@
   (let [ignored (->> changed
                      (keep (fn [[path change]] (when (= :added change) path)))
                      (git/ignored-among root)
-                     (into #{} (map bare)))]
+                     (into #{} (map without-folder-suffix)))]
     (into #{} (remove #(some ignored (parent-folders %))) ignored)))
 
 (defn look

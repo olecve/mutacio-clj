@@ -1,8 +1,8 @@
 # mutacio-clj
 
 Mutation testing for Clojure. It plants one small bug at a time in your code, such as `when` to `when-not` or `<` to
-`<=`, runs the tests that call that code, and shows each bug that no test caught. Each one is a line that no test really
-checks.
+`<=`, runs the tests that call that code, and shows each bug that no test caught. Each one usually marks a line that no
+test really checks.
 
 ## How it differs
 
@@ -16,7 +16,7 @@ checks.
   the change, a likely reason no test caught it, and the tests that ran for it. `--apply` writes one mutant into the
   file so you can watch a new test fail, and `--restore` puts your code back.
 - **Runs you can stop and resume.** It caches each outcome, so a stopped run goes on where it stopped, and `--iterate`
-  runs again only what your edit touched.
+  reuses the bugs your tests already caught, so after an edit it runs only the rest.
 
 It needs `deps.edn` and `clojure.test`. It does not run ClojureScript.
 
@@ -43,8 +43,8 @@ clojure -M:test:mutate my.app.core -t my.app.core-test -d parse-line
 clojure -M:test:mutate my.app.core -t my.app.core-test
 ```
 
-The run exits 0 when every planted bug was caught, 1 when there is a test gap, and 2 when it cannot start or stops
-early. Add `.mutate-cache/` and `.mutate-applied.edn` to your `.gitignore`.
+The run exits 1 when a planted bug survived or no test reached it, 2 when it cannot start or stops early, and 0
+otherwise. Add `.mutate-cache/` and `.mutate-applied.edn` to your `.gitignore`.
 
 ## Docs
 

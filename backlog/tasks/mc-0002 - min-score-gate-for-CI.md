@@ -18,13 +18,15 @@ Exit 1 on any survivor is too strict for a gate on a whole namespace with equiva
 
 ### Why
 
-Infection has --min-msi and --min-covered-msi. Lets CI gate on a score once the runner is used on PRs.
+Infection has `--min-msi` and `--min-covered-msi`. A score threshold lets CI accept equivalent mutants.
 
 ### Fix
 
-```clojure
-;; --min-score 90 --min-covered-score 95  ; exit 1 only below the thresholds
+```bash
+clojure -M:test:mutate TARGET -t TEST --min-score 90 --min-covered-score 95
 ```
+
+Exit 1 only when a score is below its threshold.
 
 ### Notes
 
