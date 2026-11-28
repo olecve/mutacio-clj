@@ -1,7 +1,7 @@
 project_name: "mutacio-clj"
 default_status: "Idea"
 statuses: ["Idea", "Next", "Review", "Done"]
-labels: ["cache", "ci", "cli", "code", "docs", "operators", "report", "run"]
+labels: ["bug", "cache", "ci", "cli", "code", "docs", "operators", "report", "run"]
 date_format: yyyy-mm-dd
 max_column_width: 80
 default_port: 6420
