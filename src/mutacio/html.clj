@@ -112,15 +112,19 @@
 (defn- string-open-after
   "True when a string or regex is still open at the end of `line`, given whether one was open at its start."
   [line open?]
-  (loop [i 0
-         open? open?]
-    (if (>= i (count line))
-      open?
-      (case (.charAt ^String line i)
-        \\ (recur (+ i 2) open?)
-        \" (recur (inc i) (not open?))
-        \; (if open? (recur (inc i) open?) open?)
-        (recur (inc i) open?)))))
+  ; A finite scan still ends when a mutant changes how quotes or escapes are read.
+  (:open?
+   (reduce (fn [{:keys [open? escaped?]
+                 :as state} ch]
+             (cond
+               escaped? (assoc state :escaped? false)
+               (= ch \\) (assoc state :escaped? true)
+               (= ch \") (update state :open? not)
+               (and (= ch \;) (not open?)) (reduced state)
+               :else state))
+           {:open? open?
+            :escaped? false}
+           line)))
 
 (defn context-rows
   "Return the rows of the forms around `row` in `lines`, each less indented than the next, up to an unindented one.
