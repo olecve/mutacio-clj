@@ -1,7 +1,7 @@
 ---
 id: MC-0050
 title: "Kill the mutants of report with its own tests"
-status: Next
+status: Review
 labels: ["tests"]
 created_date: "2026-11-28"
 updated_date: "2026-11-28"
@@ -57,5 +57,19 @@ that only the end-to-end tests kill gets a test of its own, or a reason.
 Found by a run of the user's on 2026-11-28, after PR #8. The check for PR #8 ran against all 12 test namespaces, and the
 report does not say which test killed a mutant. The same gap may be in `parser`, `forms` and `html`: check them with
 their own test files as part of this task.
+
+### Result
+
+With `-t` set to each namespace's own test file:
+
+| Namespace | Before                              | After                  | New tests in                              |
+| --------- | ----------------------------------- | ---------------------- | ----------------------------------------- |
+| `report`  | 82 of 86 killed, 4 survived         | 86 of 86               | `report_test.clj`                         |
+| `parser`  | 10 of 25, 1 survived, 14 not called | 25 of 25               | `parser_test.clj`                         |
+| `forms`   | 177 of 182, 1 survived, 4 unviable  | 178 of 182, 4 unviable | `forms_test.clj`: `false` swaps to `true` |
+| `html`    | 176 of 176                          | 176 of 176             | none needed                               |
+
+The 4 unviable mutants of `forms` make a map with a repeated key, such as `{0 1, 1 0}` to `{0 1, 0 0}`, which does not
+compile.
 
 <!-- SECTION:DESCRIPTION:END -->
