@@ -1,0 +1,17 @@
+project_name: "mutacio-clj"
+default_status: "Idea"
+statuses: ["Idea", "Next", "Review", "Done"]
+labels: ["cache", "ci", "cli", "code", "docs", "operators", "report", "run"]
+date_format: yyyy-mm-dd
+max_column_width: 80
+default_port: 6420
+bypass_git_hooks: false
+active_branch_days: 30
+auto_open_browser: false
+remote_operations: false
+auto_commit: false
+filesystem_only: true
+check_active_branches: false
+task_prefix: "mc"
+zero_padded_ids: 4
+definition_of_done: ["After merge, delete the branch locally and on GitHub, and remove its worktree when the work used one"]
