@@ -162,25 +162,34 @@
       (println (str "HTML report written to " html)))
     summary))
 
+(defn load-namespaces
+  "Load `target`, then `test-nss`. A namespace that does not load stops the run with a setup error."
+  [target test-nss]
+  (try
+    (require target)
+    (run! require test-nss)
+    (catch Exception e
+      (throw (error/setup-error (str "Could not load the namespaces: " (ex-message e)))))))
+
 (defn mutate
   "Mutate `target`, found on the classpath, against `test-nss`, as [[mutate-source]] does, cached in `cache-dir`.
 
   The cache key hashes the files of `cache/source-roots` and the classpath directories under the
   directory the command runs from, and the runner's own sources. The run stops
-  when a test changes a file in the directory the command runs from."
+  when a test changes a file in the directory the command runs from. The spec instrument options
+  are recorded from before the test namespaces load to the end of the run, as
+  [[run/with-instrument-recording]] does."
   [target test-nss {:keys [cache-dir]
                     :as options}]
   (let [file (source-file target)
         source (slurp file)]
-    (try
-      (require target)
-      (run! require test-nss)
-      (catch Exception e
-        (throw (error/setup-error (str "Could not load the namespaces: " (ex-message e))))))
-    (mutate-source target file source test-nss
-                   (assoc options
-                          :cache (cache/project-cache cache-dir "." target test-nss options)
-                          :guard-root "."))))
+    (run/with-instrument-recording
+      (fn []
+        (load-namespaces target test-nss)
+        (mutate-source target file source test-nss
+                       (assoc options
+                              :cache (cache/project-cache cache-dir "." target test-nss options)
+                              :guard-root "."))))))
 
 (def ^:private default-test-dirs ["test"])
 

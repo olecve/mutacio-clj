@@ -71,6 +71,16 @@ A first run of the tests, the baseline, records which tests call each function o
 runner evaluates the mutated form over the namespace, runs the tests that call that function until the first failure,
 and evaluates the original back.
 
+Evaluating a form replaces the function that `clojure.spec.test.alpha/instrument` wrapped. So when the function was
+instrumented before the mutant, the runner instruments it again after the mutant loads, and again after the original is
+back. Its spec checks then run on the mutant, and stay on after the run. The baseline does the same when a test or
+fixture instruments a function while its calls are recorded. Spec does not keep the options of `instrument`, such as
+`:spec`, `:stub` and `:replace`, so the runner records the options each function gets, from before the test namespaces
+load to the end of the run, fixtures included, and gives them again. It keeps only the entries that spec used: those
+under the symbol the call gave. A function that has an `fdef` but is not instrumented stays as it is. Instrumentation
+done outside a run, such as in a REPL that loaded the tests first or instrumented a function again, has no recorded
+options, so the runner instruments it again without them.
+
 Every test runs instead in these cases:
 
 - the function cannot be recorded: a `defmethod`, a `def` that holds data, or a function with a primitive type hint;

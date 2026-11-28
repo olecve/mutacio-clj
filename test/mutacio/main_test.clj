@@ -22,6 +22,31 @@
      (mutate/mutate-source 'mutacio.fixtures.target "target.clj" source
                            ['mutacio.fixtures.target-test] options))))
 
+(deftest load-namespaces-loads-the-target-first
+  (let [loaded (atom [])]
+    (with-redefs [require #(swap! loaded conj %)]
+      (mutate/load-namespaces 'my.app ['my.app-test]))
+    (is (= ['my.app 'my.app-test] @loaded)))
+  (let [e (try
+            (mutate/load-namespaces 'clojure.set ['mutacio.no-such-namespace])
+            (catch clojure.lang.ExceptionInfo e e))]
+    (is (str/starts-with? (ex-message e) "Could not load the namespaces: "))
+    (is (:mutacio.error/setup (ex-data e)))))
+
+(deftest fixture-instrumentation-survives-the-whole-run
+  (fixtures/with-project "instrumented-in-fixture"
+    (fn []
+      (try
+        (binding [*out* (StringWriter.)]
+          (run/with-instrument-recording
+            #(mutate/mutate-source 'mutacio.fixtures.target "target.clj" (fixtures/target-of "instrumented-in-fixture")
+                                   ['mutacio.fixtures.target-test] {})))
+        (let [f @(ns-resolve 'mutacio.fixtures.target 'f)]
+          (is (= 0 (f -1)) "the fixture's override")
+          (is (thrown? clojure.lang.ExceptionInfo (f :bad))
+              "still instrumented after the coverage pass and the mutants"))
+        (finally ((requiring-resolve 'clojure.spec.test.alpha/unstrument) 'mutacio.fixtures.target/f))))))
+
 (deftest baseline-time-counts-the-whole-baseline
   (fixtures/with-target fixtures/target-tests
     (fn []
