@@ -1,7 +1,7 @@
 ---
 id: MC-0043
 title: "Kill the runner's own surviving mutants"
-status: Next
+status: Review
 labels: ["tests"]
 created_date: "2026-11-28"
 updated_date: "2026-11-28"
@@ -42,6 +42,10 @@ skipped the looping mutant with a temporary marker to reach the rest.
 Add or tighten tests until each survivor is killed. Skip a mutant only when no test can kill it, with the reason. Make
 `string-open-after` a loop that ends under any mutant, as `declared-name-loc` became in MC-0028. Do not change what the
 runner does.
+
+### Parts
+
+One task for each namespace: MC-0044 (`parser`), MC-0045 (`report`), MC-0046 (`forms`) and MC-0047 (`html`).
 
 ### Not yet
 
