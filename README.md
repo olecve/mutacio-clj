@@ -25,7 +25,7 @@ It needs `deps.edn` and `clojure.test`. It does not run ClojureScript.
 Add an alias to your `deps.edn`:
 
 ```clojure
-:mutate {:extra-deps {io.github.olecve/mutacio-clj {:git/tag "v0.1.2" :git/sha "dbcbfaa"}}
+:mutate {:extra-deps {io.github.olecve/mutacio-clj {:git/tag "v0.1.3" :git/sha "2e53b68"}}
          :main-opts ["-m" "mutacio.main"]}
 ```
 
