@@ -1,11 +1,12 @@
 ---
 id: MC-0039
 title: "Show progress with counts in the terminal"
-status: Review
+status: Done
 labels: ["report", "docs"]
 created_date: "2026-11-28"
 updated_date: "2026-11-28"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/5
 ---
 
 ## Description
