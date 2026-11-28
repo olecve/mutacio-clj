@@ -119,9 +119,9 @@ not undo them. That mutant is not listed as unreached, and the cache drops its o
 cache file when the file holds one with the mutant's id or place, which `--iterate` matches. The file is then written
 again without that outcome, the rest as it was, also in a `--fresh` or start-over run; it is not written when it holds
 none.
-[ADR 0011](https://github.com/olecve/cljs-patrol/blob/c72792bf19b8b49c4ca1eb18bf2e69ce6f62a1d0/docs/adr/0011-mutation-test-stop-when-a-test-changes-a-file.md)
+[ADR 0011](https://github.com/olecve/cljs-patrol/blob/c72792b2ccad935207813dbfaec48e953aab07cc/docs/adr/0011-mutation-test-stop-when-a-test-changes-a-file.md)
 and
-[ADR 0012](https://github.com/olecve/cljs-patrol/blob/c72792bf19b8b49c4ca1eb18bf2e69ce6f62a1d0/docs/adr/0012-mutation-test-guard-skips-what-git-ignores.md)
+[ADR 0012](https://github.com/olecve/cljs-patrol/blob/c72792b2ccad935207813dbfaec48e953aab07cc/docs/adr/0012-mutation-test-guard-skips-what-git-ignores.md)
 record why. The runner's own tests take a temporary folder from `mutacio.temp-dir`, which asks the JDK for a new one
 each call, so a mutant cannot change where it is: `create-dir` with `delete-dir!`, `with-dir`, or `file-path` with the
 fixture `delete-created`. A run exits 0 when nothing survives, 1 when something survives or has no coverage, and 2 when

@@ -8,19 +8,19 @@ This repository has no record of its own yet. The first one is ADR 0001.
 
 The runner started in [cljs-patrol](https://github.com/olecve/cljs-patrol), and these records were written there. The
 links point to the last cljs-patrol commit before the move, so they show the records and the code as they were then.
-[ADR 0016](https://github.com/olecve/cljs-patrol/blob/c72792bf19b8b49c4ca1eb18bf2e69ce6f62a1d0/docs/adr/0016-extract-the-mutation-runner.md)
+[ADR 0016](https://github.com/olecve/cljs-patrol/blob/c72792b2ccad935207813dbfaec48e953aab07cc/docs/adr/0016-extract-the-mutation-runner.md)
 in cljs-patrol records the move.
 
 | cljs-patrol ADR                                                                                                                                            | Title                                                        | Status in cljs-patrol                  | Date       |
 | ---------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------ | -------------------------------------- | ---------- |
-| [0005](https://github.com/olecve/cljs-patrol/blob/c72792bf19b8b49c4ca1eb18bf2e69ce6f62a1d0/docs/adr/0005-mutation-testing-in-one-jvm.md)                   | Test The Tests By Mutation In One JVM                        | Accepted                               | 2026-11-21 |
-| [0006](https://github.com/olecve/cljs-patrol/blob/c72792bf19b8b49c4ca1eb18bf2e69ce6f62a1d0/docs/adr/0006-mutation-test-which-code-the-runner-changes.md)   | Choose Which Code The Mutation Runner Changes                | Accepted                               | 2026-11-21 |
-| [0007](https://github.com/olecve/cljs-patrol/blob/c72792bf19b8b49c4ca1eb18bf2e69ce6f62a1d0/docs/adr/0007-mutation-test-undo-apply-with-a-kept-copy.md)     | Undo An Applied Mutant With A Kept Copy, Not Git             | Accepted                               | 2026-11-21 |
-| [0008](https://github.com/olecve/cljs-patrol/blob/c72792bf19b8b49c4ca1eb18bf2e69ce6f62a1d0/docs/adr/0008-mutation-test-report-in-plain-words.md)           | Show The Mutation Report In Plain Words On A Page Of Its Own | Accepted                               | 2026-11-21 |
-| [0009](https://github.com/olecve/cljs-patrol/blob/c72792bf19b8b49c4ca1eb18bf2e69ce6f62a1d0/docs/adr/0009-mutation-test-replace-a-body-with-nil.md)         | Replace A Function Body With Nil As A Mutant                 | Accepted                               | 2026-11-21 |
-| [0010](https://github.com/olecve/cljs-patrol/blob/c72792bf19b8b49c4ca1eb18bf2e69ce6f62a1d0/docs/adr/0010-mutation-test-cache-and-resume.md)                | Keep The Results Of A Mutation Run To Resume And Iterate     | Accepted                               | 2026-11-21 |
-| [0011](https://github.com/olecve/cljs-patrol/blob/c72792bf19b8b49c4ca1eb18bf2e69ce6f62a1d0/docs/adr/0011-mutation-test-stop-when-a-test-changes-a-file.md) | Stop A Mutation Run When A Test Changes A File               | Accepted, partially superseded by 0012 | 2026-11-23 |
-| [0012](https://github.com/olecve/cljs-patrol/blob/c72792bf19b8b49c4ca1eb18bf2e69ce6f62a1d0/docs/adr/0012-mutation-test-guard-skips-what-git-ignores.md)    | Skip What Git Ignores In The Mutation Test File Guard        | Accepted                               | 2026-11-23 |
+| [0005](https://github.com/olecve/cljs-patrol/blob/c72792b2ccad935207813dbfaec48e953aab07cc/docs/adr/0005-mutation-testing-in-one-jvm.md)                   | Test The Tests By Mutation In One JVM                        | Accepted                               | 2026-11-21 |
+| [0006](https://github.com/olecve/cljs-patrol/blob/c72792b2ccad935207813dbfaec48e953aab07cc/docs/adr/0006-mutation-test-which-code-the-runner-changes.md)   | Choose Which Code The Mutation Runner Changes                | Accepted                               | 2026-11-21 |
+| [0007](https://github.com/olecve/cljs-patrol/blob/c72792b2ccad935207813dbfaec48e953aab07cc/docs/adr/0007-mutation-test-undo-apply-with-a-kept-copy.md)     | Undo An Applied Mutant With A Kept Copy, Not Git             | Accepted                               | 2026-11-21 |
+| [0008](https://github.com/olecve/cljs-patrol/blob/c72792b2ccad935207813dbfaec48e953aab07cc/docs/adr/0008-mutation-test-report-in-plain-words.md)           | Show The Mutation Report In Plain Words On A Page Of Its Own | Accepted                               | 2026-11-21 |
+| [0009](https://github.com/olecve/cljs-patrol/blob/c72792b2ccad935207813dbfaec48e953aab07cc/docs/adr/0009-mutation-test-replace-a-body-with-nil.md)         | Replace A Function Body With Nil As A Mutant                 | Accepted                               | 2026-11-21 |
+| [0010](https://github.com/olecve/cljs-patrol/blob/c72792b2ccad935207813dbfaec48e953aab07cc/docs/adr/0010-mutation-test-cache-and-resume.md)                | Keep The Results Of A Mutation Run To Resume And Iterate     | Accepted                               | 2026-11-21 |
+| [0011](https://github.com/olecve/cljs-patrol/blob/c72792b2ccad935207813dbfaec48e953aab07cc/docs/adr/0011-mutation-test-stop-when-a-test-changes-a-file.md) | Stop A Mutation Run When A Test Changes A File               | Accepted, partially superseded by 0012 | 2026-11-23 |
+| [0012](https://github.com/olecve/cljs-patrol/blob/c72792b2ccad935207813dbfaec48e953aab07cc/docs/adr/0012-mutation-test-guard-skips-what-git-ignores.md)    | Skip What Git Ignores In The Mutation Test File Guard        | Accepted                               | 2026-11-23 |
 
 ## Format
 
