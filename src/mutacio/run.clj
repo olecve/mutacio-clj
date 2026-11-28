@@ -53,9 +53,8 @@
   (let [munged (munge (name ns-sym))]
     {:fn-prefix (str munged "$")
      :types (set (for [[_ ^Class c] (ns-imports ns-sym)
-                       :let [class-name (.getName c)]
-                       :when (str/starts-with? class-name (str munged "."))]
-                   class-name))}))
+                       :when (= munged (.getPackageName c))]
+                   (.getName c)))}))
 
 (defn of-namespace?
   "True when the class named `class-name` holds code of a namespace, given its [[namespace-code]]."
