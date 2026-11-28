@@ -281,6 +281,43 @@
                                                                          "(defn ^:private last [xs] xs)\n"))))))
       "only body swap; names of defn, defmethod and metadata-wrapped name kept"))
 
+(deftest uneval-forms-do-not-count-as-children
+  (let [mutants (without-bodies
+                 (forms/mutants (forms/top-level-forms (str "(ns app.x (:refer-clojure :exclude [first]))\n"
+                                                            "(defmethod route #_old-dispatch true [_] (if true 1 2))\n"
+                                                            "(defn #_ignored first [xs] (last xs))\n"
+                                                            "(#_note defn later [x] (when x 1))\n"))))]
+    (is (= [["route" "if"] ["route" "true"] ["route" "1"] ["route" "2"] ["first" "last"] ["later" "when"] ["later" "1"]]
+           (map (juxt :def :from) mutants))
+        "the dispatch value and the names stay, though a #_ form comes before them, and the mutants keep the names")
+    (is (= [46] (keep #(when (= "true" (:from %)) (:col %)) mutants))
+        "the true in the body, not the dispatch value"))
+  (is (= ["f" "g" "h"]
+         (map :def (filter #(= :body (:swap %))
+                           (forms/mutants (forms/top-level-forms (str "(ns app.x)\n"
+                                                                      "(def f (fn [x] (inc x)) #_old)\n"
+                                                                      "(defn g #_old [x] (inc x))\n"
+                                                                      "(defn h (#_x [y] y))\n"))))))
+      "a #_ after a def's fn, before a parameter vector, or in front of an arity leaves the function as it is")
+  (is (= ["k"] (:const-defs (forms/scope "(ns app.x)\n(def #_old ^:const k 1)\n" {})))
+      "a #_ before a ^:const name")
+  (is (= ["skipped" "skipped"] (map :skip-reason (:ignored (forms/scope "(ns app.x)\n(defn f #_old {:mutate/skip \"skipped\"} [x] (inc x))\n"
+                                                                        {}))))
+      "an attribute map after a #_"))
+
+(deftest skip-reasons-merge-as-defn-merges-metadata
+  (let [reasons #(distinct (map :skip-reason (:ignored (forms/scope (str "(ns app.x)\n" %) {}))))]
+    (is (= ["after"] (reasons "(defn f {:mutate/skip \"before\"} ([x] (inc x)) {:mutate/skip \"after\"})\n"))
+        "the map after the last arity wins")
+    (is (= ["map"] (reasons "(defn ^{:mutate/skip \"name\"} f {:mutate/skip \"map\"} [x] (inc x))\n"))
+        "an attribute map wins over the name's metadata")
+    (is (= ["name"] (reasons "(defn ^{:mutate/skip \"name\"} f {:added 1} [x] (inc x))\n"))
+        "a map without the key leaves the name's reason")))
+
+(deftest a-reader-conditional-that-does-not-splice-keeps-its-vector-whole
+  (is (= [] (:defs-in-scope (forms/scope "(ns app.x)\n#?(:clj [(defn a [x] (inc x))])\n" {})))
+      "only #?@ splices its vector into top-level forms"))
+
 (deftest scope-lists-const-defs-apart
   (is (= ["width"] (:const-defs (forms/scope "(ns app.x)\n(def ^:const width 80)\n(def ^:private height 9)\n" {})))
       "other metadata makes no const def")

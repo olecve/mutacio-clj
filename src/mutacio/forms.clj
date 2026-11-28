@@ -57,7 +57,7 @@
   "True when `loc` is a vector, also one under a type hint such as `^String [x]`."
   [loc]
   (or (= :vector (z/tag loc))
-      (and (= :meta (z/tag loc)) (= :vector (some-> loc z/down z/rightmost z/tag)))))
+      (and (= :meta (z/tag loc)) (= :vector (some-> loc parser/last-written-child z/tag)))))
 
 (defn- attr-map?
   "True when `loc` is the attribute map of a `defn`: before its parameter vector, or after its last arity."
@@ -65,7 +65,7 @@
   (let [parent (z/up loc)]
     (and (= :map (z/tag loc))
          (= :list (some-> parent z/tag))
-         (contains? #{"defn" "defn-"} (parser/sym-name (z/down parent)))
+         (contains? #{"defn" "defn-"} (parser/sym-name (parser/written-child parent 0)))
          (not-any? parameter-vector? (take-while some? (iterate z/left loc))))))
 
 (def ^:private definition-heads
@@ -77,16 +77,16 @@
   [loc]
   (let [parent (z/up loc)]
     (and (= :list (some-> parent z/tag))
-         (contains? definition-heads (parser/sym-name (z/down parent)))
-         (identical? (z/node loc) (some-> parent z/down z/right z/node)))))
+         (contains? definition-heads (parser/sym-name (parser/written-child parent 0)))
+         (identical? (z/node loc) (some-> parent (parser/written-child 1) z/node)))))
 
 (defn- dispatch-value?
   "True when `loc` is the dispatch value of a `defmethod`, which names the method a mutant would add beside the original."
   [loc]
   (let [parent (z/up loc)]
     (and (= :list (some-> parent z/tag))
-         (= "defmethod" (parser/sym-name (z/down parent)))
-         (identical? (z/node loc) (some-> parent z/down z/right z/right z/node)))))
+         (= "defmethod" (parser/sym-name (parser/written-child parent 0)))
+         (identical? (z/node loc) (some-> parent (parser/written-child 2) z/node)))))
 
 (defn- skipped?
   "True when `loc` holds no code a test reaches through this namespace, or code a mutant could not put back.
@@ -101,7 +101,7 @@
             (or (contains? #{:uneval :quote :syntax-quote} (z/tag ancestor))
                 (dispatch-value? ancestor)
                 (name-slot? ancestor)
-                (and (= :list (z/tag ancestor)) (= "comment" (parser/sym-name (z/down ancestor))))
+                (and (= :list (z/tag ancestor)) (= "comment" (parser/sym-name (parser/written-child ancestor 0))))
                 (and (= :meta (some-> parent z/tag)) (identical? (z/node ancestor) (z/node (z/down parent))))
                 (attr-map? ancestor)
                 (unread-branch? ancestor))))
@@ -128,9 +128,10 @@
   [loc head]
   (or (contains? #{"defn" "defn-" "defmethod"} head)
       (and (= "def" head)
-           (let [value (some-> loc z/down z/rightmost)]
+           (let [value (parser/last-written-child loc)]
              (or (= :fn (some-> value z/tag))
-                 (and (= :list (some-> value z/tag)) (contains? #{"fn" "fn*"} (parser/sym-name (z/down value)))))))))
+                 (and (= :list (some-> value z/tag))
+                      (contains? #{"fn" "fn*"} (parser/sym-name (parser/written-child value 0)))))))))
 
 (defn- replacement
   "Return the value to put in place of the token at `loc`, or nil when no operator swaps it.
@@ -158,7 +159,7 @@
   reads, a splicing one each form of it."
   [loc]
   (case (z/tag loc)
-    :meta (map #(assoc % :wrapper loc) (unwrapped (z/rightmost (z/down loc))))
+    :meta (map #(assoc % :wrapper loc) (unwrapped (parser/last-written-child loc)))
     :reader-macro (when-let [branch (read-branch loc)]
                     (if (and (= "?@" (z/string (z/down loc))) (= :vector (z/tag branch)))
                       (mapcat unwrapped (parser/written-child-locs branch))
@@ -169,7 +170,7 @@
   "True when the form at `loc` is a `def` whose name is `^:const`: Clojure copies its value into each caller as it compiles."
   [loc head]
   (and (= "def" head)
-       (let [name-slot (some-> loc z/down z/right)]
+       (let [name-slot (parser/written-child loc 1)]
          (and (= :meta (some-> name-slot z/tag))
               (true? (:const (meta (try (z/sexpr name-slot) (catch Exception _ nil)))))))))
 
@@ -188,7 +189,7 @@
        (keep (fn [{:keys [loc]
                    :as form}]
                (when (= :list (z/tag loc))
-                 (let [head (parser/sym-name (z/down loc))]
+                 (let [head (parser/sym-name (parser/written-child loc 0))]
                    (when-not (contains? #{"ns" "comment"} head)
                      (assoc form
                             :head head
@@ -205,21 +206,21 @@
   (->> root (iterate z/next) (take-while (complement z/end?))))
 
 (defn- skip-reason
-  "Return {:reason …} for `:mutate/skip` on the name or in the attribute map of the definition at `loc`, as written.
+  "Return {:reason …} for `:mutate/skip` on the name or in an attribute map of the definition at `loc`, as written.
 
-  Return nil when neither has the key."
+  The name's metadata and the attribute maps merge in order, as `defn` merges them, so a map
+  after the last arity wins over one before the parameters, and both over the name. Return nil
+  when none has the key."
   [loc]
-  (let [name-slot (some-> loc z/down z/right)
-        attr-map (->> (some-> name-slot z/right)
-                      (iterate z/right)
-                      (take-while some?)
-                      (filter attr-map?)
-                      first)]
-    (some (fn [metadata]
-            (when (contains? metadata :mutate/skip)
-              {:reason (:mutate/skip metadata)}))
-          [(when (= :meta (some-> name-slot z/tag)) (meta (z/sexpr name-slot)))
-           (some-> attr-map z/sexpr)])))
+  (let [name-slot (parser/written-child loc 1)
+        metadata (apply merge
+                        (when (= :meta (some-> name-slot z/tag)) (meta (z/sexpr name-slot)))
+                        (->> (parser/written-child-locs loc)
+                             (drop 2)
+                             (filter attr-map?)
+                             (map z/sexpr)))]
+    (when (contains? metadata :mutate/skip)
+      {:reason (:mutate/skip metadata)})))
 
 (defn- without-conditions
   "Drop the `{:pre … :post …}` condition map that leads the arity `body`, as Clojure reads one: a map with forms after it."
@@ -235,7 +236,7 @@
   whose whole form is its body. A leading condition map stays, so the body is the forms after it.
   A body that is empty, or a lone `nil`, already gives nil, so it is left out."
   [root head]
-  (let [fn-loc (if (= "def" head) (z/rightmost (z/down root)) root)
+  (let [fn-loc (if (= "def" head) (parser/last-written-child root) root)
         skipped-slots (case head
                         ; mutate: skip 1: the fn symbol is no parameter vector and no arity, so keeping it changes nothing
                         "def" 1
@@ -247,7 +248,7 @@
             bodies (if (some parameter-vector? after-name)
                      [(arity-body after-name)]
                      (for [arity after-name
-                           :when (and (= :list (z/tag arity)) (parameter-vector? (z/down arity)))]
+                           :when (and (= :list (z/tag arity)) (some-> arity (parser/written-child 0) parameter-vector?))]
                        (arity-body (parser/written-child-locs arity))))]
         (remove (fn [body] (or (empty? body) (= ["nil"] (map z/string body)))) bodies)))))
 
