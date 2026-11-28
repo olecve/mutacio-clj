@@ -1,0 +1,80 @@
+# CLAUDE.md
+
+## What This Tool Does
+
+mutacio-clj is mutation testing for Clojure. It plants one small bug at a time in a target namespace, runs the
+`clojure.test` tests that call the changed function, and reports each bug no test caught. It runs in one warm JVM: it
+evaluates one changed top-level form over the loaded namespace, runs the selected tests until the first failure, and
+evaluates the original back. [The guide](docs/mutation-testing.md) explains it for users, and
+[the reference](docs/reference.md) lists every option, outcome and file.
+
+## Project Structure
+
+- `src/mutacio/main.clj`: the command line, test namespace discovery, and the run that ties the jobs together.
+- `src/mutacio/forms.clj`: reads the target into mutants, skip markers and scope.
+- `src/mutacio/run.clj`: loads each mutant and runs the tests, with test selection and timeouts.
+- `src/mutacio/report.clj`: summarizes, prints and gives the exit code. `html.clj` writes the page.
+- `src/mutacio/cache.clj`: keeps outcomes between runs. `guard.clj`: stops a run when a test changes a file.
+- `src/mutacio/git.clj`, `apply.clj`, `error.clj`, `parser.clj`: git calls, `--apply`/`--restore`, the setup error, and
+  a few helpers over rewrite-clj.
+- `resources/mutacio/report.css`: the page's stylesheet.
+- `test/mutacio/`: one test namespace per job. `main_test.clj` and `html_test.clj` are end-to-end and exercise every
+  job. `fixtures.clj` holds shared helpers, and `temp_dir.clj` gives temporary folders from the JDK.
+
+## Checks
+
+Run all of these before a commit:
+
+```bash
+clojure -M:test                                    # the tests
+clojure -M:cljfmt check src test                   # formatting; fix with: clojure -M:cljfmt fix src test
+clojure -M:clj-kondo --lint src test               # lint
+npm exec --yes prettier@3.9.9 -- --check "**/*.md" # markdown, printWidth 120, proseWrap always
+```
+
+## Mutation testing new code
+
+Every branch a change adds needs a test that fails when the branch breaks. Run the runner on the new code:
+
+```bash
+clojure -M:test:mutate mutacio.main -d test-namespaces --fresh
+```
+
+With no `-t`, it loads every test namespace under `test/`. Kill every mutant of the new code, or skip it with a reason.
+Delete `.mutate-cache/` after a check run if it is not wanted.
+
+Running the runner on itself is safe for `report`, `html`, `parser`, most of `forms`, and the parts of `main` that run
+before the mutation loop. A mutant in `run`, `cache`, `guard`, `git` or the loop in `main` can break the runner that
+tests it (MC-0024). A function value that a `def` captures at load time hides calls from test selection: call it through
+its var, such as `#(f %)`.
+
+## Backlog
+
+Tasks are on a [Backlog.md](https://github.com/MrLesk/Backlog.md) board in `backlog/`, prefix `mc`, with the statuses
+Idea, Next, Review and Done and a `priority` for bugs. Edit task files by hand: the CLI rewrites front matter. A review
+finding becomes one task with the level, a failure scenario, evidence, a fix, and how it was verified. A finding from a
+review after a PR opens becomes a task, unless the change in that PR caused it.
+
+The definition of done in `backlog/config.yml`: after merge, delete the branch locally and on GitHub, and remove its
+worktree when the work used one.
+
+## Decision records
+
+ADRs are in `docs/adr/`, in the format its README describes: no author, Simplified Technical English, Options with
+Good/Bad lists, Confirmation and Revisit when. New records start at ADR 0009. Never edit an accepted record's reasoning.
+A link outside the repository is pinned to a tag or a commit.
+
+## Writing
+
+- Plain words and short sentences, one idea each. American spelling. No em-dashes.
+- Comments say why, not what. Prefer a better name to a docstring, and a docstring to a comment.
+- A docstring's summary is alone on line 1, starts with a verb, and is followed by a blank line before any body.
+- Use `[[var]]` to link a var in a docstring, and backticks for code and argument names.
+- PR descriptions: a short plain summary with an example, then `<details>` folds for Details and Verification.
+- Never write a full commit SHA from memory. Copy it from `git rev-parse`.
+
+## Releases
+
+A git tag is the release; there is no Clojars release yet (MC-0019). The README's install snippet pins the tag and its
+commit. Tag the last code commit of a PR before merging, pin the README to it in a README-only commit after it, and
+merge with `--merge`, so the pin is right when the PR lands.
