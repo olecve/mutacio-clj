@@ -31,8 +31,8 @@ operators or skip markers (`forms_test`, `apply_test`, `cache_test`, the report 
 contents in `guard_test` and `git_test`, one-form additions that a test loads while it runs, such as
 `(run/load-text … "(deftest broken (is (= 1 2)))")`, and small edits of a project's text with `str/replace`.
 
-The test projects follow the same formatting and lint as our own code: cljfmt and clj-kondo check `test-projects`, in
-CI and in `CLAUDE.md`. The projects share namespace names, so one clj-kondo run mixes their vars and imports up.
+The test projects follow the same formatting and lint as our own code: cljfmt and clj-kondo check `test-projects`, in CI
+and in `CLAUDE.md`. The projects share namespace names, so one clj-kondo run mixes their vars and imports up.
 `.clj-kondo/config.edn` turns off `:unresolved-var` and `:unused-import` for the `mutacio.fixtures.*` namespaces only.
 
 ### Follow-up
