@@ -227,6 +227,21 @@
         (is (= '[ext.lib-test my.app-test] (mutate/test-namespaces [(str dir)] "-test$"))
             "loop and alias inside test folder skipped, link out followed until it loops")))))
 
+(deftest test-namespaces-stops-on-folder-it-cannot-read
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [locked (io/file dir "locked")]
+        (doseq [path ["ok_test.clj" "locked/hidden_test.clj"]]
+          (io/make-parents (io/file dir path))
+          (spit (io/file dir path) ""))
+        (is (.setReadable locked false)
+            "file system makes folder unreadable")
+        (try
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo
+                                (re-pattern (str "^Could not read the folder " locked "\\.$"))
+                                (mutate/test-namespaces [(str dir)] "-test$")))
+          (finally (.setReadable locked true)))))))
+
 (deftest run-cli-applies-restores-and-refuses-run-while-applied
   (fixtures/with-temp-dir
     (fn [dir]

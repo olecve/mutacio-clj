@@ -16,7 +16,8 @@
    [mutacio.report :as report]
    [mutacio.run :as run])
   (:import
-   (java.io File))
+   (java.io File)
+   (java.nio.file LinkOption))
   (:gen-class))
 
 (defn- source-file [ns-sym]
@@ -165,26 +166,34 @@
 
 (def ^:private default-test-regex "-test$")
 
+(defn- real-path
+  "Return the path of `file` with every link resolved, on every system."
+  [^File file]
+  (.toRealPath (.toPath file) (make-array LinkOption 0)))
+
 (defn- clojure-file-paths
   "Find the `.clj` and `.cljc` files under the folder `root`, each as the vector of its path parts below `root`.
 
   Hidden files and folders are skipped. A link to a folder is followed, but not one to a folder
   inside `root`, whose files have their own path there, nor one to a folder the walk is already
-  in, so a loop of links ends."
+  in, so a loop of links ends. A folder that cannot be read stops the run, so it does not run
+  part of the tests."
   [root]
   (let [root-file (io/file root)]
     (if-not (.isDirectory root-file)
       []
-      (let [root-real (.toPath (.getCanonicalFile root-file))]
+      (let [root-real (real-path root-file)]
         (letfn [(walk [^File dir parts entered]
-                  (let [dir-real (.toPath (.getCanonicalFile dir))]
-                    (->> (sort (.listFiles dir))
+                  (let [dir-real (real-path dir)
+                        files (or (.listFiles dir)
+                                  (throw (error/setup-error (str "Could not read the folder " dir "."))))]
+                    (->> (sort files)
                          (remove #(str/starts-with? (.getName ^File %) "."))
                          (mapcat (fn [^File file]
                                    (let [file-parts (conj parts (.getName file))]
                                      (cond
                                        (.isDirectory file)
-                                       (let [real (.toPath (.getCanonicalFile file))
+                                       (let [real (real-path file)
                                              linked? (not= real (.resolve dir-real (.getName file)))]
                                          (if (or (contains? entered real) (and linked? (.startsWith real root-real)))
                                            []

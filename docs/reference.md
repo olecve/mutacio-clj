@@ -16,8 +16,9 @@ clojure -M:test:mutate --restore
 The run knows only the test namespaces it loads. With no `-t`, it loads every namespace under `--test-dir` whose name
 matches `--test-regex`: by default every namespace under `test/` whose name ends in `-test`. The name comes from the
 file's path, as `require` finds it, so `test/my/app_test.clj` holds `my.app-test`. Hidden files and folders are skipped.
-A link to a folder outside the test folder is followed, but not one to a folder inside it, and a loop of links ends.
-Give `-t` to name the test namespaces instead, for example to make the baseline shorter.
+A link to a folder outside the test folder is followed, but not one to a folder inside it, and a loop of links ends. A
+folder that cannot be read stops the run with exit 2, so it does not run part of the tests. Give `-t` to name the test
+namespaces instead, for example to make the baseline shorter.
 
 | Option                       | What it does                                                                                |
 | ---------------------------- | ------------------------------------------------------------------------------------------- |
