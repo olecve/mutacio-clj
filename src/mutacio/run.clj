@@ -441,8 +441,6 @@
           (let [results (conj results result)]
             (when-let [on-result (:on-result context)]
               (on-result result))
-            (print (case (:outcome result) :passed "S" :no-coverage "N" :failed "." :unviable "U" :timeout "T"))
-            (flush)
             (cond
               stuck? {:results results
                       :unreached more

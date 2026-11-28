@@ -119,6 +119,12 @@ no-coverage mutants out.
 
 ## Reports
 
+While a run goes, the console prints the number of tests and namespaces of the baseline and how long it took, then one
+line for each definition: its name, a mark for each mutant that runs (`.` killed, `S` survived, `N` no coverage, `T`
+timed out, `U` did not compile), its counts when it ends, and `[done/total]` for the run. A legend follows the last
+line. A definition whose mutants do not run one after the other, such as a stuck mutant that runs last, gets a new line
+each time. The output is plain text, so CI logs read the same as a terminal.
+
 The console report has a row per definition with its counts and the two scores. It names what was not mutated or has no
 coverage and why, and lists every survivor, unviable and timed-out mutant with its source line.
 
@@ -251,6 +257,7 @@ under `test/mutacio/`:
 
 - `forms` reads the target into mutants, skip markers and scope;
 - `run` loads each mutant and runs the tests;
+- `progress` prints how a run goes: a line for each definition, and the legend;
 - `report` summarizes and prints;
 - `apply` does `--apply` and `--restore`;
 - `guard` finds the files a mutant's tests changed;

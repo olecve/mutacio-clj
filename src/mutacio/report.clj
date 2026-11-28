@@ -202,7 +202,6 @@
                                   (keep :since-last-run)
                                   set)]
                     (some->> (some tags [:new :still-open]) progress-tags (str " "))))]
-    (println)
     (pprint/print-table [:def :mutants :killed :survived :no-coverage :unviable :timeout] definitions)
     (print-list "No coverage, no test calls them through their var" (map #(str % (def-tag %)) not-covered))
     (print-list (str "Not mutated, no operator " (if since "on the changed lines" "applies")) not-mutated)

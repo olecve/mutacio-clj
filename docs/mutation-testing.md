@@ -56,6 +56,22 @@ To watch a new test fail on a survivor, apply it to the file, such as:
 Score 69%, covered score 69%.
 ```
 
+While it runs, the console shows what it does. A run of `mutate-source` in this repository printed:
+
+```text
+Baseline: 41 tests in 1 namespace, to record which tests call each function …
+Baseline passed in 4.4 s.
+33 mutants of mutacio.main in 1 definition against 1 test namespace, timeout 8614 ms for every test, less for selected tests
+mutate-source  .................................  33/33 killed  [33/33]
+
+. killed  S survived  N no coverage  T timed out  U did not compile
+```
+
+First the baseline: the tests run once without a planted bug, and the run records which tests call each function. Then
+each function gets a line with a mark for each planted bug as it runs, and its counts when it ends. `[33/33]` is how far
+the whole run is. The legend explains the marks. A planted bug that the cache already holds does not run, so it gets no
+mark.
+
 The console lists each survivor by line and column, the swap, and its function. For the first 10 lines with survivors,
 it shows the line before the swaps (`-`) once, and the line after each swap (`+`) under that swap, cut around the swap
 when the line is long. For more, read the page that `--html FILE` writes.

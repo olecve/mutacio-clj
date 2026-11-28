@@ -119,8 +119,10 @@
         (is (= [["positive?" ">" "the boundary is checked elsewhere"]]
                (map (juxt :def :from :reason) (:ignored @summary))))
         (is (str/includes? output "Warning: the skip marker on line 5 (if) matches no mutant"))
-        (is (str/includes? output "7 mutants of mutacio.fixtures.target against"))
-        (is (str/includes? output "target-test, 1 ignored, timeout"))
+        (is (str/includes? output (str "Baseline: 1 test in 1 namespace, to record which tests call each function …\n"
+                                       "Baseline passed in ")))
+        (is (str/includes? output "7 mutants of mutacio.fixtures.target in 3 definitions against 1 test namespace"))
+        (is (str/includes? output "against 1 test namespace, 1 ignored, timeout"))
         (is (str/includes? output
                            "Ignored, with a skip marker:\n  2:32  > -> >=  in positive?: the boundary is checked elsewhere")
             "console names ignored mutant and its reason")))))
@@ -440,7 +442,7 @@
           (let [file (io/file dir "target.edn")
                 _ (run-cached file fixtures/target-tests {})
                 [summary output] (run-cached file fixtures/target-tests {:fresh true})]
-            (is (str/starts-with? output "Running every mutant again, as --fresh asks.\n8 mutants of"))
+            (is (str/starts-with? output "Running every mutant again, as --fresh asks.\nBaseline: "))
             (is (= 4 (:still-open (:progress summary)))
                 "progress still compares with last run")))))))
 
@@ -536,7 +538,7 @@
                    (:key (edn/read-string (slurp file))))
                 "run that reused every outcome saves its key")
             (let [[plain plain-output] (run-cached file "changed tests" {:defs ["label"]})]
-              (is (str/includes? plain-output "less for selected tests\n..\n")
+              (is (str/includes? plain-output "less for selected tests\nlabel  ..  2/2 killed  [2/2]\n")
                   "plain run checks trusted outcomes")
               (is (= {:closed []
                       :new 0
@@ -556,6 +558,7 @@
                 [summary output] (run-cached file "changed tests" {:defs ["label"]
                                                                    :iterate true})]
             (is (str/includes? output "All 2 mutants come from the last run, so no test runs."))
+            (is (not (str/includes? output "Baseline")) "no baseline runs")
             (is (= [["label" :every]] (map (juxt :def :tests) (:definitions summary)))
                 "only test calls it, so plan from baseline runs every test")))))))
 
