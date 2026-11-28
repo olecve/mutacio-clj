@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed, 2026-11-28
+Accepted, 2026-11-28 (proposed 2026-11-28)
 
 ## Context
 
@@ -111,7 +111,7 @@ The test projects make this possible later, for a few runs.
 - A run of the suite leaves `test-projects/` unchanged, with no `.mutate-cache/` in it.
 - `clojure -M:cljfmt check src test test-projects` and `clojure -M:clj-kondo --lint src test test-projects` pass, in CI
   too.
-- The pull request that moves the fixtures is merged.
+- The pull request that moves the fixtures is merged: [#4](https://github.com/olecve/mutacio-clj/pull/4).
 
 ## Revisit when
 
