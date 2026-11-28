@@ -91,7 +91,8 @@ every test, and the plan check for a function's selected tests. The baseline its
 `--timeout MS` replaces both limits.
 
 If a mutant's tests still run half a second after the timeout, the run stops, since a looping thread would disturb every
-later run. The report names the definitions whose mutants it did not reach, with how many. Run those with `-d` to get
+later run. That counts a thread the tests or the target started during the run, such as a `future`, while it still runs
+their code. The report names the definitions whose mutants it did not reach, with how many. Run those with `-d` to get
 past it.
 
 ## Outcomes

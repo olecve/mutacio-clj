@@ -222,6 +222,79 @@
                 "later mutant at same position left unreached"))
           (finally (reset! release true)))))))
 
+(deftest run-all-stops-at-mutant-whose-future-keeps-running
+  (fixtures/with-target (str "(ns mutacio.fixtures.target)\n"
+                             "(defn done? [] true)\n")
+    (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
+         " [mutacio.fixtures.target :as target]))\n"
+         "(def release (atom false))\n"
+         "(deftest waits (is (true? @(future (while (not (or (target/done?) @release))) true))))\n")
+    (fn []
+      (let [release @(ns-resolve 'mutacio.fixtures.target-test 'release)]
+        (try
+          (let [{:keys [results stop-reason]}
+                (binding [*out* (java.io.StringWriter.)]
+                  (run/run-all {:target 'mutacio.fixtures.target
+                                :file "target.clj"
+                                :test-nss ['mutacio.fixtures.target-test]
+                                :timeout-ms 200
+                                :select? false
+                                :covered {}
+                                :plans (atom {})}
+                               (:selected (forms/scope (str "(ns mutacio.fixtures.target)\n"
+                                                            "(defn done? [] true)\n")
+                                                       {}))))]
+            (is (= :stuck stop-reason)
+                "the interrupt ends the deref in the test thread, but the future still runs")
+            (is (= [[:timeout true]] (map (juxt :outcome :stuck?) results))))
+          (finally (reset! release true)))))))
+
+(deftest test-plan-notices-a-thread-the-target-started
+  (fixtures/with-target (str "(ns mutacio.fixtures.target)\n"
+                             "(def release (atom false))\n"
+                             "(defn spin [] (future (while (not @release))) nil)\n")
+    (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
+         " [mutacio.fixtures.target :as target]))\n"
+         "(deftest spins (target/spin) (Thread/sleep 10000) (is true))\n")
+    (fn []
+      (let [release @(ns-resolve 'mutacio.fixtures.target 'release)
+            spins (ns-resolve 'mutacio.fixtures.target-test 'spins)]
+        (try
+          (is (= {:kind :stuck}
+                 (run/test-plan {:target 'mutacio.fixtures.target
+                                 :test-nss ['mutacio.fixtures.target-test]
+                                 :timeout-ms 200
+                                 :select? true
+                                 :covered {:tests {"spin" #{spins}}
+                                           :recorded #{"spin"}}
+                                 :plans (atom {})}
+                                "spin"))
+              "the looping thread runs only code of the target")
+          (finally (reset! release true)))))))
+
+(deftest test-plan-ignores-threads-that-ran-before-or-stopped-running-the-code
+  (fixtures/with-target (str fixtures/target-tests
+                             "(def release (atom false))\n"
+                             "(defn spin [] (while (not @release)))\n"
+                             "(deftest waits @(future 1) (Thread/sleep 10000) (is true))\n")
+    (fn []
+      (let [release @(ns-resolve 'mutacio.fixtures.target-test 'release)
+            spin @(ns-resolve 'mutacio.fixtures.target-test 'spin)
+            waits (ns-resolve 'mutacio.fixtures.target-test 'waits)]
+        (future (spin))
+        (try
+          (is (= {:kind :every}
+                 (run/test-plan {:target 'mutacio.fixtures.target
+                                 :test-nss ['mutacio.fixtures.target-test]
+                                 :timeout-ms 200
+                                 :select? true
+                                 :covered {:tests {"label" #{waits}}
+                                           :recorded #{"label"}}
+                                 :plans (atom {})}
+                                "label"))
+              "a thread that looped before the tests, and the idle thread of a finished future, are no stuck run")
+          (finally (reset! release true)))))))
+
 (deftest run-all-stops-at-definition-whose-tests-loop-without-mutation
   (fixtures/with-target (str fixtures/target-tests
                              "(def release (atom false))\n"

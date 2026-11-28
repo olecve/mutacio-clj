@@ -1,7 +1,7 @@
 ---
 id: MC-0027
 title: "Stop when a timed-out mutant leaves another thread running"
-status: Next
+status: Review
 labels: ["run", "bug"]
 priority: high
 created_date: "2026-11-28"
