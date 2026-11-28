@@ -50,6 +50,8 @@
         "unviable and timed-out mutants are not scored")))
 
 (deftest exit-code-tells-survivors-from-a-stopped-run
+  (is (= 0 (report/exit-code {}))
+      "missing counts mean no gaps")
   (is (= 0 (report/exit-code {:totals {:survived 0}})))
   (is (= 1 (report/exit-code {:totals {:survived 2}})))
   (is (= 2 (report/exit-code {:totals {:survived 2}
@@ -318,6 +320,40 @@
                                       (merge {:source-lines ["(f)"]
                                               :target "x.target"}
                                              options)))))
+
+(deftest report-names-the-scope-with-no-operator
+  (is (str/includes? (report-of {:not-mutated ["plain"]})
+                     "Not mutated, no operator applies: plain\n"))
+  (is (str/includes? (report-of {:not-mutated ["plain"]} {:since "main"})
+                     "Not mutated, no operator on the changed lines: plain\n")))
+
+(deftest report-keeps-unviable-and-timed-out-mutants-apart
+  (let [mutants (mapv (fn [name outcome]
+                        {:def name
+                         :row 1
+                         :col 2
+                         :from "f"
+                         :to "g"
+                         :outcome outcome})
+                      ["broken" "slow" "caught"]
+                      [:unviable :timeout :killed])
+        output (report-of {:mutants mutants})]
+    (is (str/includes? output (str "Unviable, could not be read or compiled:\n"
+                                   "  1:2  f -> g  in broken\n      (f)\n\n"
+                                   "Timed out:\n  1:2  f -> g  in slow\n      (f)\n")))
+    (is (not (str/includes? output "in caught")))
+    (is (not (str/includes? (report-of {}) "Unviable, could not be read or compiled:")))
+    (is (not (str/includes? (report-of {}) "Timed out:")))))
+
+(deftest report-shows-a-note-only-when-given
+  (is (str/includes? (report-of {:note "No tests were selected."})
+                     "\nNote: No tests were selected.\n"))
+  (is (not (str/includes? (report-of {}) "Note:"))))
+
+(deftest report-shows-why-a-run-stopped-only-when-given
+  (is (str/includes? (report-of {:stopped "A test kept running."})
+                     "\nStopped early: A test kept running.\n"))
+  (is (not (str/includes? (report-of {}) "Stopped early:"))))
 
 (deftest report-tags-functions-without-coverage
   (let [never-run (fn [function tag] {:def function
