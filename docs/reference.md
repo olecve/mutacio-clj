@@ -160,7 +160,9 @@ needs no network. Its plain words, such as "planted bug" for a mutant, map to th
 A `; mutate: skip OPERATOR: REASON` comment after a line, or on the line above it in the same form, leaves that
 operator's mutant out. A changed number is named by its text, such as `; mutate: skip 0: REASON`, and a body mutant by
 `body`. `:mutate/skip "REASON"` on a definition's name or in a `defn`'s attribute map leaves out all of its mutants.
-Skipped mutants do not run, are not scored, and are listed as ignored with the reason.
+When more than one has it, the reasons merge as `defn` merges metadata: an attribute map wins over the name, and a map
+after the last arity over one before the parameters. Skipped mutants do not run, are not scored, and are listed as
+ignored with the reason.
 
 Only real comments count. The run stops on a comment that starts like a marker but is not one, on a `:mutate/skip` that
 is no reason string, and on one on a form the runner does not mutate. A marker that matches no mutant, or has no code

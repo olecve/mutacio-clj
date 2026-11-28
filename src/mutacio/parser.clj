@@ -10,14 +10,6 @@
     (let [sexpr-value (try (z/sexpr zloc) (catch Exception _ nil))]
       (when (symbol? sexpr-value) (name sexpr-value)))))
 
-(defn declared-name-loc
-  "Return the zloc of the symbol a `def`-like form names, or nil, past any metadata such as `^:private ^:const`."
-  [list-loc]
-  (loop [loc (some-> list-loc z/down z/right)]
-    (if (= :meta (some-> loc z/tag))
-      (recur (some-> loc z/down z/rightmost))
-      loc)))
-
 (defn child-locs
   "Return the locs of loc's children, in order, or nil when it has none."
   [loc]
@@ -28,6 +20,24 @@
   "Return the locs of loc's children, in order, the `#_` forms dropped."
   [loc]
   (remove #(= :uneval (z/tag %)) (child-locs loc)))
+
+(defn written-child
+  "Return the loc of loc's `n`th child, from 0, as the reader sees the children: the `#_` forms dropped. Nil when none."
+  [loc n]
+  (nth (written-child-locs loc) n nil))
+
+(defn last-written-child
+  "Return the loc of loc's last child that is not a `#_` form, or nil."
+  [loc]
+  (last (written-child-locs loc)))
+
+(defn declared-name-loc
+  "Return the zloc of the symbol a `def`-like form names, or nil, past any metadata such as `^:private ^:const`."
+  [list-loc]
+  (->> (some-> list-loc (written-child 1))
+       (iterate #(when (= :meta (z/tag %)) (last-written-child %)))
+       (take-while some?)
+       last))
 
 (defn position
   "Return the [row col] where `zloc`'s node starts, or [0 1] for a node the parser gave no position.

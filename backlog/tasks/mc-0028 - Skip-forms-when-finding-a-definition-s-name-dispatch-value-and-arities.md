@@ -1,7 +1,7 @@
 ---
 id: MC-0028
 title: "Skip #_ forms when finding a definition's name, dispatch value and arities"
-status: Idea
+status: Review
 labels: ["operators", "bug"]
 priority: medium
 created_date: "2026-11-28"
