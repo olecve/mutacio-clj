@@ -63,15 +63,26 @@
   (or (str/starts-with? class-name fn-prefix)
       (some #(or (= class-name %) (str/starts-with? class-name (str % "$"))) types)))
 
+(defn- task-loop?
+  "True when `frame` is the loop of a pool thread that takes one task after another."
+  [^StackTraceElement frame]
+  (and (= "runWorker" (.getMethodName frame))
+       (contains? #{"java.util.concurrent.ThreadPoolExecutor" "java.util.concurrent.ForkJoinPool"}
+                  (.getClassName frame))))
+
 (defn- busy-threads
-  "Return the threads, other than this one, that run code of a namespace in `watched`, from [[namespace-code]]."
-  [watched]
-  (let [current (Thread/currentThread)]
+  "Return the threads, other than this one, that run code of a namespace in `nss`.
+
+  Only the frames above a pool thread's task loop count, so the function a thread factory
+  wraps around the loop does not make an idle pool thread busy."
+  [nss]
+  (let [watched (map namespace-code nss)
+        current (Thread/currentThread)]
     (set (for [[^Thread thread frames] (Thread/getAllStackTraces)
                :when (and (not= current thread)
                           (some (fn [^StackTraceElement frame]
                                   (some #(of-namespace? (.getClassName frame) %) watched))
-                                frames))]
+                                (take-while (complement task-loop?) frames)))]
            thread))))
 
 (defn run-tests
@@ -82,13 +93,12 @@
   recorded before the run is cut short, so an assertion that catches exceptions, such as
   `thrown?`, cannot hide it, and a run that failed before it timed out counts as failed. A
   timed-out thread is interrupted, but a loop that never checks for it keeps running. A
-  timed-out run also returns :watched, the [[namespace-code]] of the test namespaces and of
-  `target`, and :busy-before, the threads that already ran their code before the tests, so
+  timed-out run also returns :watched, the test namespaces and `target`, and :busy-before, the threads that already ran their code before the tests, so
   [[stuck?]] can find a thread the tests started, such as a `future`."
   ([test-nss timeout-ms] (run-tests test-nss timeout-ms nil))
   ([test-nss timeout-ms test-vars] (run-tests test-nss timeout-ms test-vars nil))
   ([test-nss timeout-ms test-vars target]
-   (let [watched (map namespace-code (cond-> (vec test-nss) target (conj target)))
+   (let [watched (cond-> (vec test-nss) target (conj target))
          busy-before (busy-threads watched)
          failed (atom false)
          killed-by (atom nil)
@@ -216,7 +226,8 @@
   That is its test thread, or a thread that did not run that code before the tests, such as a
   `future` that a test derefs. The interrupt ends the deref, but not the `future`. Such a
   thread is looked at when the grace ends, since a pool thread stays alive after its task, and
-  a queued task may start late."
+  a queued task may start late. The namespaces' imports are read again then, since a test may
+  define a type."
   [{:keys [^Thread thread watched busy-before]}]
   (boolean (when thread
              (let [deadline (+ (System/currentTimeMillis) stuck-grace-ms)]

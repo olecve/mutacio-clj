@@ -357,6 +357,71 @@
                             "label"))
           "the future's pool thread stays alive, but no longer runs the tests' code"))))
 
+(deftest test-plan-notices-a-type-the-tests-define
+  (fixtures/with-target (str fixtures/target-tests
+                             "(def release (atom false))\n"
+                             "(defn start-late [] (binding [*ns* (the-ns 'mutacio.fixtures.target-test)]"
+                             " (eval '(deftype Late [] Runnable (run [_] (while (not @release)))))"
+                             " (.start (Thread. ^Runnable (eval '(Late.))))))\n"
+                             "(deftest spins (start-late) (Thread/sleep 10000) (is true))\n")
+    (fn []
+      (let [release @(ns-resolve 'mutacio.fixtures.target-test 'release)]
+        (try
+          (is (= {:kind :stuck}
+                 (run/test-plan {:target 'mutacio.fixtures.target
+                                 :test-nss ['mutacio.fixtures.target-test]
+                                 :timeout-ms 200
+                                 :select? true
+                                 :covered {:tests {"label" #{(ns-resolve 'mutacio.fixtures.target-test 'spins)}}
+                                           :recorded #{"label"}}
+                                 :plans (atom {})}
+                                "label"))
+              "the looping thread runs only the method of a type the test defined")
+          (finally (reset! release true)))))))
+
+(deftest test-plan-ignores-an-idle-pool-thread-that-a-factory-wraps
+  (fixtures/with-target (str fixtures/target-tests
+                             "(def pool (java.util.concurrent.Executors/newFixedThreadPool 1"
+                             " (reify java.util.concurrent.ThreadFactory"
+                             " (newThread [_ r] (Thread. ^Runnable (fn [] (.run ^Runnable r)))))))\n"
+                             "(deftest waits @(.submit ^java.util.concurrent.ExecutorService pool ^Callable (fn [] 1))"
+                             " (Thread/sleep 10000) (is true))\n")
+    (fn []
+      (let [^java.util.concurrent.ExecutorService pool @(ns-resolve 'mutacio.fixtures.target-test 'pool)]
+        (try
+          (is (= {:kind :every}
+                 (run/test-plan {:target 'mutacio.fixtures.target
+                                 :test-nss ['mutacio.fixtures.target-test]
+                                 :timeout-ms 200
+                                 :select? true
+                                 :covered {:tests {"label" #{(ns-resolve 'mutacio.fixtures.target-test 'waits)}}
+                                           :recorded #{"label"}}
+                                 :plans (atom {})}
+                                "label"))
+              "the factory's function stays below the task loop while the thread waits for a task")
+          (finally (.shutdown pool)))))))
+
+(deftest test-plan-notices-a-thread-that-waits-on-a-pool
+  (fixtures/with-target (str fixtures/target-tests
+                             "(def pool (java.util.concurrent.Executors/newSingleThreadExecutor))\n"
+                             "(deftest waits (future (.awaitTermination ^java.util.concurrent.ExecutorService pool"
+                             " 1 java.util.concurrent.TimeUnit/HOURS))"
+                             " (Thread/sleep 10000) (is true))\n")
+    (fn []
+      (let [^java.util.concurrent.ExecutorService pool @(ns-resolve 'mutacio.fixtures.target-test 'pool)]
+        (try
+          (is (= {:kind :stuck}
+                 (run/test-plan {:target 'mutacio.fixtures.target
+                                 :test-nss ['mutacio.fixtures.target-test]
+                                 :timeout-ms 200
+                                 :select? true
+                                 :covered {:tests {"label" #{(ns-resolve 'mutacio.fixtures.target-test 'waits)}}
+                                           :recorded #{"label"}}
+                                 :plans (atom {})}
+                                "label"))
+              "a pool's method above the test's code is no task loop")
+          (finally (.shutdown pool)))))))
+
 (deftest test-plan-ignores-threads-that-ran-before-or-stopped-running-the-code
   (fixtures/with-target (str fixtures/target-tests
                              "(def release (atom false))\n"
