@@ -33,6 +33,6 @@ jobs:
           node-version: 22
 
       - run: npm exec --yes prettier@3.9.9 -- --check "**/*.md"
-      - run: clojure -M:cljfmt check src test
-      - run: clojure -M:clj-kondo --lint src test
+      - run: clojure -M:cljfmt check src test test-projects
+      - run: clojure -M:clj-kondo --lint src test test-projects
       - run: clojure -M:test

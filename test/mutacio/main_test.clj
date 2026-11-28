@@ -50,16 +50,14 @@
           "original code is back after the run"))))
 
 (deftest failing-tests-stop-the-run-before-any-mutation
-  (fixtures/with-target (str fixtures/target-tests "(deftest broken (is (= 1 2)))\n")
+  (fixtures/with-project "failing-test"
     (fn []
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"The tests fail before any mutation"
                             (run-target {:timeout 5000}))
           "also with a timeout given"))))
 
 (deftest mutants-run-only-the-tests-that-call-them
-  (fixtures/with-target (str fixtures/target-tests
-                             "(def unrelated-runs (atom 0))\n"
-                             "(deftest unrelated (swap! unrelated-runs inc) (is true))\n")
+  (fixtures/with-project "unrelated-test-counted"
     (fn []
       (let [{:keys [tests-run]} (run-target {:defs ["positive?" "label"]})]
         (is (= {"positive?" :subset
@@ -69,11 +67,10 @@
       (is (= 1 @@(ns-resolve 'mutacio.fixtures.target-test 'unrelated-runs))
           "test that calls nothing of the target runs only in the first run"))))
 
-(def ^:private source-with-handlers (str fixtures/target-source "(def handlers {:label label})\n"))
+(def ^:private source-with-handlers (fixtures/target-of "stored-function"))
 
 (deftest recording-that-breaks-the-tests-turns-selection-off
-  (fixtures/with-target source-with-handlers
-    (str fixtures/target-tests "(deftest same-function (is (= target/label (:label target/handlers))))\n")
+  (fixtures/with-project "stored-function"
     (fn []
       (let [{:keys [note totals]} (run-target source-with-handlers {})]
         (is (re-find #"every mutant runs every test" note))
@@ -98,7 +95,7 @@
           (finally (.delete file)))))))
 
 (deftest run-names-killing-test-and-tests-that-ran
-  (fixtures/with-target (str fixtures/target-tests "(deftest unrelated (is true))\n")
+  (fixtures/with-project "unrelated-test"
     (fn []
       (let [{:keys [mutants definitions]} (run-target {:defs ["label"]})]
         (is (= ["mutacio.fixtures.target-test/labels" "mutacio.fixtures.target-test/labels"]
@@ -312,15 +309,12 @@
       (dissoc :progress)
       (update :mutants (partial mapv #(dissoc % :since-last-run)))))
 
-(def ^:private counted-tests
-  (str fixtures/target-tests
-       "(def runs (atom 0))\n"
-       "(deftest counted (swap! runs inc) (is (keyword? (target/label 1))))\n"))
+(def ^:private counted-tests (fixtures/tests-of "counted-test"))
 
 (deftest run-caches-outcomes-and-next-run-reuses-them-without-tests
   (fixtures/with-temp-dir
     (fn [dir]
-      (fixtures/with-target counted-tests
+      (fixtures/with-project "counted-test"
         (fn []
           (let [file (io/file dir "cache" "target.edn")
                 runs @(ns-resolve 'mutacio.fixtures.target-test 'runs)
@@ -363,20 +357,14 @@
             (is (= ["positive?" "label" "unused"] (->> summary :mutants (map :def) distinct))
                 "mutants keep source order")))))))
 
-(def ^:private looping-source
-  (str "(ns mutacio.fixtures.target)\n"
-       "(defn done? [] true)\n"))
+(def ^:private looping-source (fixtures/target-of "loop-until-done"))
 
-(def ^:private looping-tests
-  (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-       " [mutacio.fixtures.target :as target]))\n"
-       "(def release (atom false))\n"
-       "(deftest waits (while (not (or (target/done?) @release))) (is true))\n"))
+(def ^:private looping-tests (fixtures/tests-of "loop-until-done"))
 
 (deftest run-runs-mutant-whose-tests-kept-running-again-last
   (fixtures/with-temp-dir
     (fn [dir]
-      (fixtures/with-target looping-source looping-tests
+      (fixtures/with-project "loop-until-done"
         (fn []
           (let [release @(ns-resolve 'mutacio.fixtures.target-test 'release)
                 file (io/file dir "target.edn")
@@ -403,7 +391,7 @@
               (finally (reset! release true)))))))))
 
 (deftest stopped-run-without-cache-promises-no-resume
-  (fixtures/with-target looping-source looping-tests
+  (fixtures/with-project "loop-until-done"
     (fn []
       (let [release @(ns-resolve 'mutacio.fixtures.target-test 'release)]
         (try
@@ -457,10 +445,10 @@
                 "progress still compares with last run")))))))
 
 (deftest run-from-cache-keeps-note-of-last-baseline
-  (let [tests (str fixtures/target-tests "(deftest same-function (is (= target/label (:label target/handlers))))\n")]
+  (let [tests (fixtures/tests-of "stored-function")]
     (fixtures/with-temp-dir
       (fn [dir]
-        (fixtures/with-target source-with-handlers tests
+        (fixtures/with-project "stored-function"
           (fn []
             (let [file (io/file dir "target.edn")
                   [first-run] (run-cached source-with-handlers file tests {})
@@ -600,21 +588,11 @@
                     :not-run-before 0}
                    (:progress summary)))))))))
 
-(def ^:private waiting-source
-  (str "(ns mutacio.fixtures.target)\n"
-       "(defn wait? [] false)\n"))
-
-(def ^:private waiting-tests
-  (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-       " [mutacio.fixtures.target :as target]))\n"
-       "(deftest waits (when (target/wait?) (Thread/sleep 1500)) (is true))\n"
-       "(deftest other (is true))\n"))
-
 (deftest given-timeout-holds-for-selected-tests
-  (fixtures/with-target waiting-source waiting-tests
+  (fixtures/with-project "slow-test"
     (fn []
       (is (= [["false" :timeout]]
-             (->> (run-target waiting-source {:timeout 400})
+             (->> (run-target (fixtures/target-of "slow-test") {:timeout 400})
                   :mutants
                   (filter #(= "false" (:from %)))
                   (map (juxt :from :outcome))))
@@ -652,11 +630,8 @@
 (deftest run-with-nothing-in-scope-makes-no-key
   (fixtures/with-temp-dir
     (fn [dir]
-      (let [source (str "(ns mutacio.fixtures.target)\n"
-                        "(def table {:a :b})\n")]
-        (fixtures/with-target source
-          (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]))\n"
-               "(deftest passes (is true))\n")
+      (let [source (fixtures/target-of "no-functions")]
+        (fixtures/with-project "no-functions"
           (fn []
             (let [file (io/file dir "target.edn")
                   key-calls (atom 0)]
@@ -671,18 +646,8 @@
                 (is (not (str/includes? output "Running every mutant")))))))))))
 
 (def ^:private folder-source
-  (str "(ns mutacio.fixtures.target)\n"
-       "(defn folder [temp root] (if (string? temp) temp root))\n"))
-
-(defn- folder-tests
-  "Return tests that write `file-name` into the folder the target picks, and delete it from `temp` only."
-  [temp root file-name]
-  (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-       " [mutacio.fixtures.target :as target]))\n"
-       "(deftest writes (let [folder (or (target/folder " (pr-str temp) " " (pr-str root) ") " (pr-str temp) ")]"
-       " (spit (java.io.File. folder " (pr-str file-name) ") \"x\")"
-       " (.delete (java.io.File. " (pr-str temp) " " (pr-str file-name) "))"
-       " (is true)))\n"))
+  "A target that picks the folder `temp`, or `root` when a mutant breaks it."
+  (fixtures/target-of "writes-to-picked-folder"))
 
 (defn- run-guarded
   "Run `source` against `tests` with the guard on `root` and a cache in `dir`, and return the summary."
@@ -694,7 +659,9 @@
     (fn [dir]
       (let [root (doto (io/file dir "root") .mkdirs)
             file-name (str "mutacio-guard-" (System/nanoTime) ".txt")
-            tests (folder-tests (System/getProperty "java.io.tmpdir") (str root) file-name)]
+            tests (fixtures/tests-of "writes-to-picked-folder" {:temp (System/getProperty "java.io.tmpdir")
+                                                                :root root
+                                                                :file-name file-name})]
         (fixtures/with-target folder-source tests
           (fn []
             (let [{:keys [stopped mutants unreached]
@@ -711,17 +678,11 @@
                      (keys (:results (edn/read-string (slurp (io/file dir "cache.edn"))))))
                   "mutant that wrote file is not cached"))))))))
 
-(defn- writes-only-when-mutated-tests [root]
-  (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-       " [mutacio.fixtures.target :as target]))\n"
-       "(deftest writes (when-not (= \"temp\" (target/folder \"temp\" " (pr-str (str root)) "))"
-       " (spit (java.io.File. " (pr-str (str root)) " \"note.txt\") \"x\")) (is true))\n"))
-
 (deftest run-stops-at-mutant-whose-test-wrote-nothing-in-baseline
   (fixtures/with-temp-dir
     (fn [dir]
       (let [root (doto (io/file dir "root") .mkdirs)
-            tests (writes-only-when-mutated-tests root)]
+            tests (fixtures/tests-of "writes-when-mutated" {:root root})]
         (fixtures/with-target folder-source tests
           (fn []
             (let [{:keys [stopped mutants]} (run-guarded folder-source tests dir root)]
@@ -730,21 +691,14 @@
               (is (str/ends-with? stopped "The cache has no outcome of this mutant, so the next run runs it again."))
               (is (empty? mutants)))))))))
 
-(def ^:private logging-source
-  (str "(ns mutacio.fixtures.target)\n"
-       "(defn up? [x] (> x 0)) ; mutate: skip body: a mutant that logs the same text comes first\n"))
-
-(defn- logging-tests [logs]
-  (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-       " [mutacio.fixtures.target :as target]))\n"
-       "(deftest logs (spit (java.io.File. " (pr-str (str logs)) " \"log.txt\") (str (target/up? 1))) (is true))\n"))
+(def ^:private logging-source (fixtures/target-of "logs-result"))
 
 (deftest run-whose-baseline-writes-file-looks-after-every-mutant
   (fixtures/with-temp-dir
     (fn [dir]
       (let [root (doto (io/file dir "root") .mkdirs)
             logs (doto (io/file root "logs") .mkdirs)
-            tests (logging-tests logs)]
+            tests (fixtures/tests-of "logs-result" {:logs logs})]
         (fixtures/with-target logging-source tests
           (fn []
             (let [{:keys [stopped mutants]} (run-guarded logging-source tests dir root)]
@@ -755,17 +709,11 @@
               (is (= [["up?/2:16/>->>=" :survived]] (map (juxt :id :outcome) mutants))
                   "mutant that writes same bytes again goes on"))))))))
 
-(defn- deletes-only-when-mutated-tests [root]
-  (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-       " [mutacio.fixtures.target :as target]))\n"
-       "(deftest deletes (when-not (= \"temp\" (target/folder \"temp\" " (pr-str (str root)) "))"
-       " (.delete (java.io.File. " (pr-str (str root)) " \"kept.txt\"))) (is true))\n"))
-
 (deftest run-stops-at-mutant-whose-test-deleted-file
   (fixtures/with-temp-dir
     (fn [dir]
       (let [root (doto (io/file dir "root") .mkdirs)
-            tests (deletes-only-when-mutated-tests root)]
+            tests (fixtures/tests-of "deletes-when-mutated" {:root root})]
         (spit (io/file root "kept.txt") "x")
         (fixtures/with-target folder-source tests
           (fn []
@@ -777,9 +725,7 @@
   (fixtures/with-temp-dir
     (fn [root]
       (let [git-file (io/file root ".git" "index")
-            tests (str fixtures/target-tests
-                       "(deftest touches-git (spit (java.io.File. " (pr-str (str git-file)) ") (str (System/nanoTime)))"
-                       " (is true))\n")]
+            tests (fixtures/tests-of "writes-git-index" {:git-file git-file})]
         (io/make-parents git-file)
         (fixtures/with-target tests
           (fn []
@@ -799,9 +745,7 @@
     (fn [root]
       (fixtures/git-repo! root "target/")
       (let [build-file (io/file root "target" "classes" "out.txt")
-            tests (str fixtures/target-tests
-                       "(deftest builds (.mkdirs (.getParentFile (java.io.File. " (pr-str (str build-file)) ")))"
-                       " (spit (java.io.File. " (pr-str (str build-file)) ") (str (System/nanoTime))) (is true))\n")]
+            tests (fixtures/tests-of "writes-build-output" {:build-file build-file})]
         (fixtures/with-target tests
           (fn []
             (let [[{:keys [stopped totals]} output] (run-cached fixtures/target-source (io/file root "runs" "target.edn")
@@ -816,11 +760,8 @@
     (fn [root]
       (fixtures/git-repo! root "out/")
       (let [out (io/file root "out")
-            tests (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-                       " [mutacio.fixtures.target :as target]))\n"
-                       "(deftest writes (when-not (= \"temp\" (target/folder \"temp\" " (pr-str (str root)) "))"
-                       " (.mkdirs (java.io.File. " (pr-str (str out)) "))"
-                       " (spit (java.io.File. " (pr-str (str out)) " \"note.txt\") \"x\")) (is true))\n")]
+            tests (fixtures/tests-of "writes-ignored-folder" {:root root
+                                                              :out out})]
         (fixtures/with-target folder-source tests
           (fn []
             (let [{:keys [stopped mutants]} (run-guarded folder-source tests (io/file root "runs") root)]

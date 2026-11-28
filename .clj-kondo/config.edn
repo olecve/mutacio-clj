@@ -19,6 +19,7 @@
   :redundant-primitive-coercion {:level :warning}
   :redundant-str-call {:level :warning}
   :unresolved-excluded-var {:level :warning}
+  :unresolved-var {:exclude [mutacio.fixtures.target mutacio.fixtures.target-test]}
   :unused-excluded-var {:level :warning}
 
   ;; Idiom
@@ -45,4 +46,10 @@
   ;; :missing-docstring stays off: CLAUDE.md prefers none to a redundant one.
   :docstring-blank {:level :warning}
   :docstring-leading-trailing-whitespace {:level :warning}
-  :docstring-no-summary {:level :warning}}}
+  :docstring-no-summary {:level :warning}}
+
+ ;; The test projects declare the namespaces under mutacio.fixtures, many of them more than once,
+ ;; and one run over all of them mixes their vars and imports up. :unresolved-var does not
+ ;; follow :config-in-ns, so it gets these namespaces in the :exclude of its own config.
+ :ns-groups [{:pattern "mutacio\\.fixtures\\..+" :name test-projects}]
+ :config-in-ns {test-projects {:linters {:unused-import {:level :off}}}}}
