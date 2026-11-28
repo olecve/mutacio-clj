@@ -11,5 +11,4 @@
 (st/instrument `target/f)
 
 (deftest rejects-invalid
-  ;; :bad is what the spec check rejects
-  (is (thrown? clojure.lang.ExceptionInfo #_{:clj-kondo/ignore [:type-mismatch]} (target/f :bad))))
+  (is (thrown? clojure.lang.ExceptionInfo (target/f :bad))))
