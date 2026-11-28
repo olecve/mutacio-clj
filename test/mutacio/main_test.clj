@@ -190,6 +190,38 @@
       (is (= [] (mutate/test-namespaces [(str (io/file dir "missing"))] "-test$"))
           "missing folder"))))
 
+(defn- link! [link target]
+  (try
+    (java.nio.file.Files/createSymbolicLink (.toPath (io/file link))
+                                            (.toPath (io/file target))
+                                            (make-array java.nio.file.attribute.FileAttribute 0))
+    true
+    (catch UnsupportedOperationException _ false)
+    (catch java.io.IOException _ false)))
+
+(deftest test-namespaces-skips-hidden-paths
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (doseq [path ["my/app_test.clj" ".backup/my/app_test.clj" "my/.old_test.clj"]]
+        (io/make-parents (io/file dir path))
+        (spit (io/file dir path) ""))
+      (is (= '[my.app-test] (mutate/test-namespaces [(str dir)] "-test$"))))))
+
+(deftest test-namespaces-follows-links-out-of-test-folder-once
+  (fixtures/with-temp-dir
+    (fn [base]
+      (let [dir (io/file base "test")
+            outside (io/file base "shared")]
+        (doseq [path ["test/my/app_test.clj" "shared/lib_test.clj"]]
+          (io/make-parents (io/file base path))
+          (spit (io/file base path) ""))
+        (when (and (link! (io/file dir "loop") dir)
+                   (link! (io/file dir "alias") (io/file dir "my"))
+                   (link! (io/file dir "ext") outside)
+                   (link! (io/file outside "back") outside))
+          (is (= '[ext.lib-test my.app-test] (mutate/test-namespaces [(str dir)] "-test$"))
+              "loop and alias inside test folder skipped, link out followed until it loops"))))))
+
 (deftest run-cli-applies-restores-and-refuses-run-while-applied
   (fixtures/with-temp-dir
     (fn [dir]

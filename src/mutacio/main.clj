@@ -163,6 +163,38 @@
 
 (def ^:private default-test-regex "-test$")
 
+(defn- clojure-file-paths
+  "Find the `.clj` and `.cljc` files under the folder `root`, each as the vector of its path parts below `root`.
+
+  Hidden files and folders are skipped. A link to a folder is followed, but not one to a folder
+  inside `root`, whose files have their own path there, nor one to a folder the walk is already
+  in, so a loop of links ends."
+  [root]
+  (let [root-file (io/file root)]
+    (if-not (.isDirectory root-file)
+      []
+      (let [root-real (.toPath (.getCanonicalFile root-file))]
+        (letfn [(walk [^java.io.File dir parts entered]
+                  (let [dir-real (.toPath (.getCanonicalFile dir))]
+                    (->> (sort (.listFiles dir))
+                         (remove #(str/starts-with? (.getName ^java.io.File %) "."))
+                         (mapcat (fn [^java.io.File file]
+                                   (let [file-parts (conj parts (.getName file))]
+                                     (cond
+                                       (.isDirectory file)
+                                       (let [real (.toPath (.getCanonicalFile file))
+                                             linked? (not= real (.resolve dir-real (.getName file)))]
+                                         (if (or (contains? entered real) (and linked? (.startsWith real root-real)))
+                                           []
+                                           (walk file file-parts (conj entered real))))
+
+                                       (and (.isFile file) (re-find #"\.cljc?$" (.getName file)))
+                                       [file-parts]
+
+                                       :else
+                                       [])))))))]
+          (vec (walk root-file [] #{root-real})))))))
+
 (defn test-namespaces
   "Find the namespaces of the `.clj` and `.cljc` files under `dirs` whose names match `regex`, sorted.
 
@@ -171,15 +203,11 @@
   [dirs regex]
   (let [pattern (re-pattern regex)]
     (->> dirs
-         (mapcat (fn [dir]
-                   (let [root (.toPath (io/file dir))]
-                     (->> (file-seq (io/file dir))
-                          (filter #(and (.isFile ^java.io.File %) (re-find #"\.cljc?$" (.getName ^java.io.File %))))
-                          (map #(-> (str (.relativize root (.toPath ^java.io.File %)))
-                                    (str/replace #"\.cljc?$" "")
-                                    (str/replace java.io.File/separator ".")
-                                    (str/replace "_" "-")
-                                    symbol))))))
+         (mapcat clojure-file-paths)
+         (map #(-> (str/join "." %)
+                   (str/replace #"\.cljc?$" "")
+                   (str/replace "_" "-")
+                   symbol))
          (filter #(re-find pattern (str %)))
          distinct
          sort
