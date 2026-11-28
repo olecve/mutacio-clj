@@ -9,7 +9,11 @@
    [mutacio.guard :as guard]
    [mutacio.main :as mutate]
    [mutacio.report :as report]
-   [mutacio.run :as run]))
+   [mutacio.run :as run])
+  (:import
+   (java.io IOException)
+   (java.nio.file Files)
+   (java.nio.file.attribute FileAttribute)))
 
 (defn- run-target
   ([options] (run-target fixtures/target-source options))
@@ -192,12 +196,12 @@
 
 (defn- link! [link target]
   (try
-    (java.nio.file.Files/createSymbolicLink (.toPath (io/file link))
-                                            (.toPath (io/file target))
-                                            (make-array java.nio.file.attribute.FileAttribute 0))
+    (Files/createSymbolicLink (.toPath (io/file link))
+                              (.toPath (io/file target))
+                              (make-array FileAttribute 0))
     true
     (catch UnsupportedOperationException _ false)
-    (catch java.io.IOException _ false)))
+    (catch IOException _ false)))
 
 (deftest test-namespaces-skips-hidden-paths
   (fixtures/with-temp-dir
@@ -547,7 +551,7 @@
       (fixtures/with-target fixtures/target-tests
         (fn []
           (let [file (io/file dir "target.edn")]
-            (is (thrown? java.io.IOException (run-cached file fixtures/target-tests {:html (str dir)})))
+            (is (thrown? IOException (run-cached file fixtures/target-tests {:html (str dir)})))
             (is (= 8 (count (:last-run (edn/read-string (slurp file))))))))))))
 
 (deftest run-keeps-progress-tags-of-untouched-definitions-after-edit
