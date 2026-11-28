@@ -1,12 +1,13 @@
 ---
 id: MC-0027
 title: "Stop when a timed-out mutant leaves another thread running"
-status: Review
+status: Done
 labels: ["run", "bug"]
 priority: high
 created_date: "2026-11-28"
 updated_date: "2026-11-28"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/2
 ---
 
 ## Description
