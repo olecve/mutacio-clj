@@ -13,6 +13,7 @@ evaluates the original back. [The guide](docs/mutation-testing.md) explains it f
 - `src/mutacio/main.clj`: the command line, test namespace discovery, and the run that ties the jobs together.
 - `src/mutacio/forms.clj`: reads the target into mutants, skip markers and scope.
 - `src/mutacio/run.clj`: loads each mutant and runs the tests, with test selection and timeouts.
+- `src/mutacio/progress.clj`: prints how a run goes, a line for each definition, while it runs.
 - `src/mutacio/report.clj`: summarizes, prints and gives the exit code. `html.clj` writes the page.
 - `src/mutacio/cache.clj`: keeps outcomes between runs. `guard.clj`: stops a run when a test changes a file.
 - `src/mutacio/git.clj`, `apply.clj`, `error.clj`, `parser.clj`: git calls, `--apply`/`--restore`, the setup error, and

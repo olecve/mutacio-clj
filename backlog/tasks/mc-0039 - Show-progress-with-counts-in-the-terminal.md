@@ -1,7 +1,7 @@
 ---
 id: MC-0039
 title: "Show progress with counts in the terminal"
-status: Next
+status: Review
 labels: ["report", "docs"]
 created_date: "2026-11-28"
 updated_date: "2026-11-28"

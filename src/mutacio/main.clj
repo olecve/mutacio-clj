@@ -13,17 +13,24 @@
    [mutacio.forms :as forms]
    [mutacio.git :as git]
    [mutacio.guard :as guard]
+   [mutacio.progress :as progress]
    [mutacio.report :as report]
    [mutacio.run :as run])
   (:import
    (java.io File)
-   (java.nio.file LinkOption))
+   (java.nio.file LinkOption)
+   (java.util Locale))
   (:gen-class))
 
 (defn- source-file [ns-sym]
   (let [path (-> (name ns-sym) (str/replace "-" "_") (str/replace "." "/"))]
     (or (some #(some-> (io/resource (str path %)) io/file) [".clj" ".cljc"])
         (throw (error/setup-error (str "No source for " ns-sym " on the classpath."))))))
+
+(defn- counted
+  "Return `n` and `noun`, with an s for any number but 1, such as \"3 mutants\"."
+  [n noun]
+  (str n " " noun (when (not= 1 n) "s")))
 
 (defn mutate-source
   "Mutate `target` from the text `source` against `test-nss`, print the report, and return it.
@@ -63,8 +70,16 @@
         never-entered (when guard-root (guard/skipped-dirs guard-root (some-> cache :file io/file .getParentFile)))
         before-baseline (when (and baseline? guard-root)
                           (guard/snapshot guard-root (into never-entered (:folders guard/editor-files))))
+        _ (when baseline?
+            (println (str "Baseline: " (counted (count (run/test-vars-of test-nss)) "test") " in "
+                          (counted (count test-nss) "namespace") ", to record which tests call each function …"))
+            (flush))
+        baseline-start (System/nanoTime)
         {:keys [ms covered note]} (when baseline?
                                     (run/baseline target def-names test-nss timeout))
+        _ (when ms
+            (println (String/format Locale/ROOT "Baseline passed in %.1f s."
+                                    (to-array [(/ (- (System/nanoTime) baseline-start) 1e9)]))))
         git-ignored (when before-baseline (git/ignored-paths guard-root))
         _ (when (and before-baseline (nil? git-ignored)) (println guard/no-git-note))
         file-guard (when before-baseline
@@ -72,8 +87,9 @@
                        (guard/start guard-root skipped before-baseline (guard/snapshot guard-root skipped)
                                     (some? git-ignored))))
         timeout-ms (when ms (or timeout (run/default-timeout-ms ms)))
-        _ (println (format "%d mutants of %s against %s%s%s%s"
-                           (count selected) target (str/join ", " test-nss)
+        _ (println (format "%s of %s in %s against %s%s%s%s"
+                           (counted (count selected) "mutant") target (counted (count def-names) "definition")
+                           (counted (count test-nss) "test namespace")
                            (if (seq ignored) (str ", " (count ignored) " ignored") "")
                            (if since (str ", lines changed since " since) "")
                            (cond
@@ -81,6 +97,7 @@
                              timeout-ms (str ", timeout " timeout-ms " ms for every test, less for selected tests")
                              :else "")))
         plans (atom {})
+        progress (progress/start to-run (keep #(some->> (get reused (:id %)) (merge %)) selected))
         context {:target target
                  :file (str file)
                  :test-nss test-nss
@@ -90,9 +107,12 @@
                  :covered covered
                  :plans plans
                  :guard file-guard
-                 :on-result #(cache/record! store % @plans note)
+                 :on-result (fn [result]
+                              (cache/record! store result @plans note)
+                              (progress/record! progress result))
                  :on-forget #(cache/forget! store %)}
         {:keys [results unreached stopped stop-reason]} (run/run-all context to-run)
+        _ (progress/finish! progress)
         fresh-results (into {} (map (juxt :id identity)) results)
         reported (keep #(or (get fresh-results (:id %))
                             (some->> (get reused (:id %)) (merge %)))
