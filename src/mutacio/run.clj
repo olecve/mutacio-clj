@@ -43,19 +43,28 @@
         :unviable
         :failed))))
 
-(defn of-namespace?
-  "True when the class named `class-name` holds code of the namespace whose munged name is `munged-ns`.
+(defn namespace-code
+  "Return what the classes of the namespace `ns-sym` are named: {:fn-prefix … :types …}.
 
-  A function compiles to `my.ns$f`, and a `deftype` or `defrecord` to `my.ns.Runner`."
-  [class-name munged-ns]
-  (and (str/starts-with? class-name munged-ns)
-       (let [after (subs class-name (count munged-ns))]
-         (or (str/starts-with? after "$")
-             (and (str/starts-with? after ".")
-                  (not (str/includes? (subs after 1) ".")))))))
+  A function compiles to `my.ns$f`. A `deftype` or `defrecord` compiles to `my.ns.Runner`, and
+  the namespace imports it. A function of a child namespace, `my.ns.inner$f`, looks the same
+  as a function in a type's method, `my.ns.Runner$fn__12`, so the imports tell them apart."
+  [ns-sym]
+  (let [munged (munge (name ns-sym))]
+    {:fn-prefix (str munged "$")
+     :types (set (for [[_ ^Class c] (ns-imports ns-sym)
+                       :let [class-name (.getName c)]
+                       :when (str/starts-with? class-name (str munged "."))]
+                   class-name))}))
+
+(defn of-namespace?
+  "True when the class named `class-name` holds code of a namespace, given its [[namespace-code]]."
+  [class-name {:keys [fn-prefix types]}]
+  (or (str/starts-with? class-name fn-prefix)
+      (contains? types (first (str/split class-name #"\$")))))
 
 (defn- busy-threads
-  "Return the threads, other than this one, that run code of a namespace whose munged name is in `watched`."
+  "Return the threads, other than this one, that run code of a namespace in `watched`, from [[namespace-code]]."
   [watched]
   (let [current (Thread/currentThread)]
     (set (for [[^Thread thread frames] (Thread/getAllStackTraces)
@@ -73,13 +82,13 @@
   recorded before the run is cut short, so an assertion that catches exceptions, such as
   `thrown?`, cannot hide it, and a run that failed before it timed out counts as failed. A
   timed-out thread is interrupted, but a loop that never checks for it keeps running. A
-  timed-out run also returns :watched, the munged names of the test namespaces and of
+  timed-out run also returns :watched, the [[namespace-code]] of the test namespaces and of
   `target`, and :busy-before, the threads that already ran their code before the tests, so
   [[stuck?]] can find a thread the tests started, such as a `future`."
   ([test-nss timeout-ms] (run-tests test-nss timeout-ms nil))
   ([test-nss timeout-ms test-vars] (run-tests test-nss timeout-ms test-vars nil))
   ([test-nss timeout-ms test-vars target]
-   (let [watched (map #(munge (name %)) (cond-> (vec test-nss) target (conj target)))
+   (let [watched (map namespace-code (cond-> (vec test-nss) target (conj target)))
          busy-before (busy-threads watched)
          failed (atom false)
          killed-by (atom nil)

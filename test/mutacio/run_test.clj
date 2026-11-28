@@ -223,13 +223,22 @@
           (finally (reset! release true)))))))
 
 (deftest of-namespace-matches-functions-and-types-of-that-namespace-only
-  (is (run/of-namespace? "my.app$f" "my.app"))
-  (is (run/of-namespace? "my.app$f$fn__12" "my.app"))
-  (is (run/of-namespace? "my.app.Runner" "my.app") "a deftype or defrecord")
-  (is (not (run/of-namespace? "my.app_test$f" "my.app")) "a namespace whose name only starts the same")
-  (is (not (run/of-namespace? "my.application.Runner" "my.app")))
-  (is (not (run/of-namespace? "my.app.inner.Runner" "my.app")) "a type of a namespace inside it")
-  (is (not (run/of-namespace? "other.app$f" "my.app"))))
+  (fixtures/with-target (str "(ns mutacio.fixtures.target)\n"
+                             "(deftype Runner [])\n"
+                             "(defrecord Point [x])\n")
+    "(ns mutacio.fixtures.target-test)\n"
+    (fn []
+      (let [code (run/namespace-code 'mutacio.fixtures.target)
+            of-target? #(run/of-namespace? % code)]
+        (is (of-target? "mutacio.fixtures.target$f"))
+        (is (of-target? "mutacio.fixtures.target$f$fn__12"))
+        (is (of-target? "mutacio.fixtures.target.Runner") "a deftype")
+        (is (of-target? "mutacio.fixtures.target.Point") "a defrecord")
+        (is (of-target? "mutacio.fixtures.target.Runner$fn__12") "a function in a type's method")
+        (is (not (of-target? "mutacio.fixtures.target.inner$f")) "a function of a child namespace")
+        (is (not (of-target? "mutacio.fixtures.target.Other")) "a class the namespace does not define")
+        (is (not (of-target? "mutacio.fixtures.target_test$f")) "a namespace whose name only starts the same")
+        (is (not (of-target? "other.target$f")))))))
 
 (deftest run-all-stops-at-mutant-whose-future-keeps-running
   (fixtures/with-target (str "(ns mutacio.fixtures.target)\n"

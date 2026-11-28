@@ -33,6 +33,7 @@ This changes the one-JVM decision of ADR 0001. Record it in a new ADR.
 
 A worker would also catch the threads that MC-0027 cannot find by their stack: a thread that runs only code of another
 namespace, such as a function the target passes to a `future`, and a thread that already ran the tests' or the target's
-code before the tests started and then takes a new looping task.
+code before the tests started and then takes a new looping task, and a virtual thread, which `Thread/getAllStackTraces`
+does not list.
 
 <!-- SECTION:DESCRIPTION:END -->
