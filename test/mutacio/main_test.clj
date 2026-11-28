@@ -11,14 +11,14 @@
    [mutacio.report :as report]
    [mutacio.run :as run])
   (:import
-   (java.io IOException)
+   (java.io File IOException StringWriter)
    (java.nio.file Files)
    (java.nio.file.attribute FileAttribute)))
 
 (defn- run-target
   ([options] (run-target fixtures/target-source options))
   ([source options]
-   (binding [*out* (java.io.StringWriter.)]
+   (binding [*out* (StringWriter.)]
      (mutate/mutate-source 'mutacio.fixtures.target "target.clj" source
                            ['mutacio.fixtures.target-test] options))))
 
@@ -91,7 +91,7 @@
 (deftest run-writes-the-html-report
   (fixtures/with-target fixtures/target-tests
     (fn []
-      (let [file (java.io.File/createTempFile "mutate" ".html")]
+      (let [file (File/createTempFile "mutate" ".html")]
         (try
           (run-target {:html (str file)})
           (is (re-find #"<h1>The tests caught 4 of 8 planted bugs \(50%\)</h1>" (slurp file)))

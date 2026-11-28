@@ -15,6 +15,8 @@
    [mutacio.guard :as guard]
    [mutacio.report :as report]
    [mutacio.run :as run])
+  (:import
+   (java.io File))
   (:gen-class))
 
 (defn- source-file [ns-sym]
@@ -174,11 +176,11 @@
     (if-not (.isDirectory root-file)
       []
       (let [root-real (.toPath (.getCanonicalFile root-file))]
-        (letfn [(walk [^java.io.File dir parts entered]
+        (letfn [(walk [^File dir parts entered]
                   (let [dir-real (.toPath (.getCanonicalFile dir))]
                     (->> (sort (.listFiles dir))
-                         (remove #(str/starts-with? (.getName ^java.io.File %) "."))
-                         (mapcat (fn [^java.io.File file]
+                         (remove #(str/starts-with? (.getName ^File %) "."))
+                         (mapcat (fn [^File file]
                                    (let [file-parts (conj parts (.getName file))]
                                      (cond
                                        (.isDirectory file)
