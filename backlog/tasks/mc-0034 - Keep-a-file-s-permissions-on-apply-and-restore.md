@@ -1,7 +1,7 @@
 ---
 id: MC-0034
 title: "Keep a file's permissions on --apply and --restore"
-status: Idea
+status: Review
 labels: ["code", "bug"]
 priority: medium
 created_date: "2026-11-28"
