@@ -106,6 +106,15 @@
       (str "definition under metadata or in a clj branch kept; only branch Clojure reads mutated; a def's value"
            " map is no attribute map")))
 
+(deftest tagged-literals-are-not-reader-conditionals
+  (is (empty? (forms/top-level-forms "#app/data (:clj (defn f [x] (inc x)))")))
+  (is (= ["inc"]
+         (map :from (without-bodies
+                     (forms/mutants
+                      (forms/top-level-forms
+                       "(defn f [x] [#app/data (:clj (when x 1)) (inc x)])")))))
+      "a tagged literal does not select a Clojure branch"))
+
 (def ^:private marked-source
   (str "(ns app.marked)\n"
        "(defn pick [xs] (first xs)) ; mutate: skip first: xs holds one item\n"
