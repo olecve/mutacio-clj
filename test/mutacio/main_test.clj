@@ -227,20 +227,31 @@
         (is (= '[ext.lib-test my.app-test] (mutate/test-namespaces [(str dir)] "-test$"))
             "loop and alias inside test folder skipped, link out followed until it loops")))))
 
+(defn- setup-locked-folder
+  "Make a test folder with `ok_test.clj` and `locked/hidden_test.clj`, and return the `locked` folder."
+  [dir]
+  (doseq [path ["ok_test.clj" "locked/hidden_test.clj"]]
+    (io/make-parents (io/file dir path))
+    (spit (io/file dir path) ""))
+  (io/file dir "locked"))
+
 (deftest test-namespaces-stops-on-folder-it-cannot-read
   (fixtures/with-temp-dir
     (fn [dir]
-      (let [locked (io/file dir "locked")]
-        (doseq [path ["ok_test.clj" "locked/hidden_test.clj"]]
-          (io/make-parents (io/file dir path))
-          (spit (io/file dir path) ""))
-        (is (.setReadable locked false)
-            "file system makes folder unreadable")
-        (try
-          (is (thrown-with-msg? clojure.lang.ExceptionInfo
-                                (re-pattern (str "^Could not read the folder " locked "\\.$"))
-                                (mutate/test-namespaces [(str dir)] "-test$")))
-          (finally (.setReadable locked true)))))))
+      (let [locked (setup-locked-folder dir)]
+        (fixtures/with-unreadable locked
+          #(is (thrown-with-msg? clojure.lang.ExceptionInfo
+                                 (re-pattern (str "^Could not read the folder " locked "\\.$"))
+                                 (mutate/test-namespaces [(str dir)] "-test$"))))))))
+
+(deftest test-namespaces-stops-on-folder-it-cannot-enter
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [locked (setup-locked-folder dir)]
+        (fixtures/with-unsearchable locked
+          #(is (thrown-with-msg? clojure.lang.ExceptionInfo
+                                 (re-pattern (str "^Could not read the folder " locked "\\.$"))
+                                 (mutate/test-namespaces [(str dir)] "-test$"))))))))
 
 (deftest run-cli-applies-restores-and-refuses-run-while-applied
   (fixtures/with-temp-dir

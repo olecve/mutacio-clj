@@ -176,8 +176,8 @@
 
   Hidden files and folders are skipped. A link to a folder is followed, but not one to a folder
   inside `root`, whose files have their own path there, nor one to a folder the walk is already
-  in, so a loop of links ends. A folder that cannot be read stops the run, so it does not run
-  part of the tests."
+  in, so a loop of links ends. A folder that cannot be read or entered stops the run, so it does
+  not run part of the tests."
   [root]
   (let [root-file (io/file root)]
     (if-not (.isDirectory root-file)
@@ -185,7 +185,7 @@
       (let [root-real (real-path root-file)]
         (letfn [(walk [^File dir parts entered]
                   (let [dir-real (real-path dir)
-                        files (or (.listFiles dir)
+                        files (or (when (and (.canRead dir) (.canExecute dir)) (.listFiles dir))
                                   (throw (error/setup-error (str "Could not read the folder " dir "."))))]
                     (->> (sort files)
                          (remove #(str/starts-with? (.getName ^File %) "."))
