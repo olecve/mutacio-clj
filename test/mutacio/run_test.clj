@@ -250,12 +250,12 @@
       (try
         (run/with-instrument-recording
           #(run/load-text 'mutacio.fixtures.target-test (fixtures/tests-of "instrumented-with-options")))
-        (let [{:keys [results]} (run-all-quietly "instrumented-with-options")
+        (let [{:keys [results]} (run/with-instrument-recording #(run-all-quietly "instrumented-with-options"))
               f @(ns-resolve 'mutacio.fixtures.target 'f)]
           (is (= [["f" "body" :failed] ["f" "inc" :failed] ["g" "when" :failed] ["g" "false" :failed] ["g" "inc" :passed]]
                  (map (juxt :def :from :outcome) results))
               "g holds nil, and is not instrumented, so it stays nil after its inc mutant")
-          (is (= 0 (f -1)) "the options recorded while the tests loaded still hold in a later run")
+          (is (= 0 (f -1)) "the options recorded while the tests loaded hold in a later recording")
           (is (nil? @(ns-resolve 'mutacio.fixtures.target 'g))))
         (finally (stest/unstrument 'mutacio.fixtures.target/f))))))
 
@@ -300,20 +300,43 @@
       (stest/unstrument '[mutacio.fixtures.spec/a mutacio.fixtures.spec/b])
       (remove-ns 'mutacio.fixtures.spec))))
 
-(deftest qualified-option-keys-names-each-var-in-full
-  (is (= {:spec {'clojure.core/inc :s
-                 'no-such-var :t}
-          :replace {'clojure.core/dec :r}
-          :stub #{'clojure.core/str}
-          :gen {'inc :g}}
-         (run/qualified-option-keys {:spec {'inc :s
-                                            'no-such-var :t}
-                                     :replace {'dec :r}
-                                     :stub ['str]
-                                     :gen {'inc :g}}
-                                    (the-ns 'clojure.core)))
-      "a symbol that names no var stays, and :gen keys are specs, not vars")
-  (is (= {} (run/qualified-option-keys {} (the-ns 'clojure.core)))))
+(deftest var-options-keeps-the-entries-of-the-symbol-given
+  (let [v #'clojure.core/inc
+        opts {:spec {'inc :s
+                     'clojure.core/inc :full}
+              :replace {'inc :r}
+              :stub #{'inc}
+              :gen {'inc :g}}]
+    (is (= {:spec {'clojure.core/inc :s}
+            :replace {'clojure.core/inc :r}
+            :stub #{'clojure.core/inc}
+            :gen {'inc :g}}
+           (run/var-options opts 'inc v))
+        "a short symbol: its entries get the full name, and :gen keys are specs, not vars")
+    (is (= {:spec {'clojure.core/inc :full}
+            :gen {'inc :g}}
+           (run/var-options opts 'clojure.core/inc v))
+        "spec ignores the entries of the short symbol when it gets the full one")
+    (is (= {:replace {'clojure.core/inc nil}} (run/var-options {:replace {'inc nil}} 'inc v))
+        "an entry whose value is nil still counts")
+    (is (= {} (run/var-options {} 'inc v)))))
+
+(deftest recorded-options-go-stale-when-the-var-is-instrumented-again
+  (fixtures/sample-ns 'mutacio.fixtures.spec)
+  (try
+    (run/load-text 'mutacio.fixtures.spec (str "(require '[clojure.spec.alpha :as s])\n"
+                                               "(defn b [x] x)\n"
+                                               "(s/fdef b :args (s/cat :x int?))\n"))
+    (let [b (ns-resolve 'mutacio.fixtures.spec 'b)]
+      (run/with-instrument-recording #(stest/instrument 'mutacio.fixtures.spec/b {:replace {'mutacio.fixtures.spec/b inc}}))
+      (is (= {:replace {'mutacio.fixtures.spec/b inc}} (run/recorded-instrument-options b)))
+      (stest/unstrument 'mutacio.fixtures.spec/b)
+      (stest/instrument 'mutacio.fixtures.spec/b)
+      (is (nil? (run/recorded-instrument-options b))
+          "instrumented again outside a recording, so the old options no longer describe it"))
+    (finally
+      (stest/unstrument 'mutacio.fixtures.spec/b)
+      (remove-ns 'mutacio.fixtures.spec))))
 
 (deftest of-namespace-matches-functions-and-types-of-that-namespace-only
   (fixtures/sample-ns 'mutacio.fixtures.target.inner)

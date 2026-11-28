@@ -136,6 +136,91 @@
             :watched watched
             :busy-before busy-before})))))
 
+(defonce ^:private instrument-options
+  (atom {}))
+
+(defn- spec-entry
+  "Return what spec keeps of the var `v` it instrumented, {:raw … :wrapped …}, or nil.
+
+  Spec keeps it in a private atom. When the spec test namespace is not loaded, nothing is
+  instrumented."
+  [v]
+  (some-> (find-ns 'clojure.spec.test.alpha)
+          (ns-resolve 'instrumented-vars)
+          deref
+          deref
+          (get v)))
+
+(defn var-options
+  "Return the options of `opts` that spec applies when it instruments the var `v` by the symbol `sym`.
+
+  Spec looks up `:spec`, `:replace` and `:stub` by the exact symbol it was given, so only those
+  entries count. They get the full name of `v` as their key, so a replay by that name matches
+  them. Other options, such as `:gen`, stay."
+  [opts sym v]
+  (let [full (symbol v)
+        entry (fn [m] (when-let [[_ value] (find m sym)] {full value}))]
+    (cond-> (dissoc opts :spec :replace :stub)
+      (entry (:spec opts)) (assoc :spec (entry (:spec opts)))
+      (entry (:replace opts)) (assoc :replace (entry (:replace opts)))
+      (contains? (set (:stub opts)) sym) (assoc :stub #{full}))))
+
+(defn with-instrument-recording
+  "Call `f` while `clojure.spec.test.alpha/instrument` records the options each var gets, and return what `f` returns.
+
+  Spec does not keep the options, such as `:spec`, `:stub` or `:replace`, so the runner records
+  them, and gives them again when it instruments a var after a mutant. It records them while the
+  test namespaces load and while the tests and their fixtures run. Each call records, for each
+  var it instrumented, the options of the symbol it was given, as [[var-options]] says, with the
+  wrapper spec made. A call with no arguments records no options for the vars it reached. The
+  options stay for later runs in the same JVM, whose test namespaces do not load again, but
+  only while the var keeps that wrapper. Instrumentation done before the first recording is not
+  known, and gets no options."
+  [f]
+  (require 'clojure.spec.test.alpha)
+  (let [instrument-var (resolve 'clojure.spec.test.alpha/instrument)
+        instrument @instrument-var
+        record (fn [sym-or-syms opts instrumented]
+                 (let [done (set instrumented)]
+                   (doseq [sym (cond
+                                 (nil? sym-or-syms) instrumented
+                                 (symbol? sym-or-syms) [sym-or-syms]
+                                 :else sym-or-syms)
+                           :let [v (resolve sym)]
+                           :when (and v (contains? done (symbol v)))]
+                     (swap! instrument-options assoc v {:opts (some-> opts (var-options sym v))
+                                                        :wrapped (:wrapped (spec-entry v))})))
+                 instrumented)]
+    (alter-var-root instrument-var (constantly (fn
+                                                 ([]
+                                                  (record nil nil (instrument)))
+                                                 ([sym-or-syms]
+                                                  (record sym-or-syms nil (instrument sym-or-syms)))
+                                                 ([sym-or-syms opts]
+                                                  (record sym-or-syms opts (instrument sym-or-syms opts))))))
+    (try
+      (f)
+      (finally
+        (alter-var-root instrument-var (constantly instrument))))))
+
+(defn recorded-instrument-options
+  "Return the options that [[with-instrument-recording]] recorded for the var `v`, while spec keeps the wrapper they made."
+  [v]
+  (let [{:keys [opts wrapped]} (get @instrument-options v)]
+    (when (= wrapped (:wrapped (spec-entry v)))
+      opts)))
+
+(defn- instrumented?
+  "True when `clojure.spec.test.alpha/instrument` wraps the var `v` now."
+  [v]
+  (let [wrapped (:wrapped (spec-entry v))]
+    (and (some? wrapped) (= @v wrapped))))
+
+(defn- instrument!
+  "Instrument the var `v` again with its recorded options, so the spec check wraps the function it holds now."
+  [v]
+  ((ns-resolve 'clojure.spec.test.alpha 'instrument) (symbol v) (recorded-instrument-options v)))
+
 (defn wrappable?
   "True when the var holds a plain function whose calls a wrapper can record.
 
@@ -163,9 +248,11 @@
   that calls another one, inside its own `binding` or `with-redefs`, is selected too. A call
   made without the var, such as through a value the namespace stored when it loaded, is not
   seen, and a call that a background thread makes after its test ended goes to the test that
-  runs then."
+  runs then. When a test or fixture instruments a wrapped function with spec, the original is
+  instrumented again when it is put back."
   [target def-names test-nss timeout-ms]
   (let [calls (atom {})
+        recorders (atom {})
         reached-outside (atom #{})
         running-tests (atom [])
         vars (->> def-names
@@ -187,10 +274,12 @@
         (alter-meta! test-var assoc :test (fn []
                                             (swap! running-tests conj test-var)
                                             (try (test-fn) (finally (swap! running-tests pop))))))
-      (doseq [[def-name v original] vars]
-        (alter-var-root v (constantly (fn [& args]
-                                        (record def-name)
-                                        (apply original args)))))
+      (doseq [[def-name v original] vars
+              :let [recorder (fn [& args]
+                               (record def-name)
+                               (apply original args))]]
+        (swap! recorders assoc v recorder)
+        (alter-var-root v (constantly recorder)))
       (assoc (run-tests test-nss timeout-ms nil target)
              :tests @calls
              :recorded (set (map first vars))
@@ -199,7 +288,9 @@
              :test-count (count tests))
       (finally
         (doseq [[_ v original] vars]
-          (alter-var-root v (constantly original)))
+          (alter-var-root v (constantly original))
+          (when (= (get @recorders v) (:raw (spec-entry v)))
+            (instrument! v)))
         (doseq [[test-var test-fn] tests]
           (alter-meta! test-var assoc :test test-fn))))))
 
@@ -299,79 +390,6 @@
                                  :tests def-tests}])))))
         def-names))
 
-(defonce ^:private instrument-options
-  (atom {}))
-
-(defn qualified-option-keys
-  "Return `opts` with the symbols that name vars in `:spec`, `:stub` and `:replace` resolved in `ns` to their full names.
-
-  A call inside a namespace may name a var by a short symbol, which a replay by the full name
-  would not match."
-  [opts ns]
-  (let [full (fn [sym]
-               (if-let [v (and (symbol? sym) (ns-resolve ns sym))]
-                 (symbol v)
-                 sym))]
-    (cond-> opts
-      (map? (:spec opts)) (update :spec update-keys full)
-      (map? (:replace opts)) (update :replace update-keys full)
-      (coll? (:stub opts)) (update :stub #(set (map full %))))))
-
-(defn with-instrument-recording
-  "Call `f` while `clojure.spec.test.alpha/instrument` records the options each var gets, and return what `f` returns.
-
-  Spec does not keep the options, such as `:spec`, `:stub` or `:replace`, so the runner records
-  them, and gives them again when it instruments a var after a mutant. It records them while the
-  test namespaces load and while the tests and their fixtures run. Each call records its options
-  for the vars it instrumented, by the symbols it returns, so a call with no arguments changes
-  only the vars it reached. The latest options of a var win. They stay for later runs in the same
-  JVM, whose test namespaces do not load again. Instrumentation done before the first recording
-  is not known, and gets no options."
-  [f]
-  (require 'clojure.spec.test.alpha)
-  (let [instrument-var (resolve 'clojure.spec.test.alpha/instrument)
-        instrument @instrument-var
-        record (fn [opts instrumented]
-                 (let [opts (some-> opts (qualified-option-keys *ns*))]
-                   (doseq [sym instrumented
-                           :let [v (resolve sym)]
-                           :when v]
-                     (swap! instrument-options assoc v opts)))
-                 instrumented)]
-    (alter-var-root instrument-var (constantly (fn
-                                                 ([]
-                                                  (record nil (instrument)))
-                                                 ([sym-or-syms]
-                                                  (record nil (instrument sym-or-syms)))
-                                                 ([sym-or-syms opts]
-                                                  (record opts (instrument sym-or-syms opts))))))
-    (try
-      (f)
-      (finally
-        (alter-var-root instrument-var (constantly instrument))))))
-
-(defn recorded-instrument-options
-  "Return the options that [[with-instrument-recording]] recorded for the var `v`."
-  [v]
-  (get @instrument-options v))
-
-(defn- instrumented?
-  "True when `clojure.spec.test.alpha/instrument` wraps the var `v` now.
-
-  Spec keeps what it wrapped in a private atom. When the spec test namespace is not loaded,
-  nothing is instrumented."
-  [v]
-  (boolean (when-let [wrapped-vars (some-> (find-ns 'clojure.spec.test.alpha)
-                                           (ns-resolve 'instrumented-vars)
-                                           deref)]
-             (let [wrapped (:wrapped (get @wrapped-vars v))]
-               (and (some? wrapped) (= @v wrapped))))))
-
-(defn- instrument!
-  "Instrument the var `v` again with `opts`, so the spec check wraps the function it holds now."
-  [v opts]
-  ((ns-resolve 'clojure.spec.test.alpha 'instrument) (symbol v) opts))
-
 (defn- run-mutant
   "Apply a mutant, run the tests, restore the namespace, and return the mutant with its :outcome.
 
@@ -406,7 +424,7 @@
                   (load-text target text {:file file
                                           :line line})
                   (when instrumented
-                    (instrument! v (recorded-instrument-options v)))))]
+                    (instrument! v))))]
     (if (= :stuck kind)
       (assoc mutant :plan-stuck? true)
       (let [load-result (load-outcome #(load! mutated-text))
