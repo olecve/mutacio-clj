@@ -314,6 +314,21 @@
          (mutate-html/context-rows ["(defn f [x]" "  ; say \"hi" "  (do" "    (when x 1)))"] 4))
       "quote in comment opens no string"))
 
+(deftest context-rows-read-strings-that-start-in-column-one
+  (is (= []
+         (mutate-html/context-rows ["\"open" "(inside" "  (still-inside"] 3))
+      "a quote in column one opens a string"))
+
+(deftest context-rows-read-a-quote-after-an-escaped-backslash
+  (is (= [1 3]
+         (mutate-html/context-rows ["(defn f []" "  \"a\\\\\"" "  (do" "    (inc 1)))"] 4))
+      "an escaped backslash leaves the closing quote unescaped"))
+
+(deftest context-rows-read-a-semicolon-inside-a-string
+  (is (= [1]
+         (mutate-html/context-rows ["(defn f []" "  \";" "  (inside" "    (still-inside"] 4))
+      "a semicolon inside a string does not start a comment"))
+
 (deftest page-keeps-namespace-when-tests-come-from-several
   (let [text (text-of (page (summary [(mutant "label" 5 6 "if" "if-not" :killed :killed-by "other-test/helper")
                                       (mutant "label" 7 8 "first" "last" :survived)]
