@@ -25,7 +25,7 @@ It needs `deps.edn` and `clojure.test`. It does not run ClojureScript.
 Add an alias to your `deps.edn`:
 
 ```clojure
-:mutate {:extra-deps {io.github.olecve/mutacio-clj {:git/tag "v0.1.1" :git/sha "fac13ce"}}
+:mutate {:extra-deps {io.github.olecve/mutacio-clj {:git/tag "v0.1.2" :git/sha "e375608"}}
          :main-opts ["-m" "mutacio.main"]}
 ```
 
@@ -39,12 +39,34 @@ clojure -M:test:mutate my.app.core -s main --html report.html
 # one definition
 clojure -M:test:mutate my.app.core -d parse-line
 
-# the whole namespace, against one test namespace only
+# the whole namespace
+clojure -M:test:mutate my.app.core
+```
+
+The first run runs every test once, to record which tests call each function. A second run on unchanged code reuses its
+outcomes. To run fewer test namespaces, name them with `-t`. For another layout, give the folder and a regex:
+
+```bash
 clojure -M:test:mutate my.app.core -t my.app.core-test
+clojure -M:test:mutate my.app.core --test-dir spec --test-regex '-spec$'
 ```
 
 The run exits 1 when a planted bug survived or no test reached it, 2 when it cannot start or stops early, and 0
 otherwise. Add `.mutate-cache/` and `.mutate-applied.edn` to your `.gitignore`.
+
+## Close a gap
+
+A survivor shows its place, such as `53:39  < -> <=  in parse-line`. Write that planted bug into the file, write a test
+that fails with it, then put your code back:
+
+```bash
+clojure -M:test:mutate my.app.core --apply '53:39:<'
+clojure -M:test                       # the new test fails
+clojure -M:test:mutate --restore
+```
+
+Test the behavior the code is for, not the planted bug itself. [The guide](docs/mutation-testing.md#read-the-report)
+explains how to read the report.
 
 ## Docs
 
@@ -58,6 +80,7 @@ otherwise. Add `.mutate-cache/` and `.mutate-applied.edn` to your `.gitignore`.
 clojure -M:test                       # the tests
 clojure -M:cljfmt check src test      # formatting
 clojure -M:clj-kondo --lint src test  # lint
+clojure -M:test:mutate mutacio.report # mutation-test the runner's own report code
 ```
 
 The runner started in [cljs-patrol](https://github.com/olecve/cljs-patrol). Its history came with it.
