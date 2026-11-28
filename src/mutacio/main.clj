@@ -45,10 +45,8 @@
   records what the run reported as the last run. With `guard-root`, the run stops when a
   mutant that loaded, while it loads or in its tests, adds, changes or deletes a file or folder
   under that folder. Its `.git`, the cache folder, what git ignores, the folders of editors and
-  IDEs, and the swap, lock and backup files of editors do not count. `instrument-options` are
-  the spec instrument options of each var, from [[run/record-instrument-options]]."
-  [target file source test-nss {:keys [defs since timeout report html all-tests cache fresh iterate guard-root
-                                       instrument-options]}]
+  IDEs, and the swap, lock and backup files of editors do not count."
+  [target file source test-nss {:keys [defs since timeout report html all-tests cache fresh iterate guard-root]}]
   (let [lines (when since (git/lines-since file since))
         {:keys [defs-in-scope loaded-once const-defs other-forms selected ignored unused-markers]
          top-forms :forms}
@@ -108,7 +106,6 @@
                  :select? (not all-tests)
                  :covered covered
                  :plans plans
-                 :instrument-options instrument-options
                  :guard file-guard
                  :on-result (fn [result]
                               (cache/record! store result @plans note)
@@ -166,13 +163,11 @@
     summary))
 
 (defn load-namespaces
-  "Load `target`, then `test-nss`, and return the spec instrument options that the test namespaces gave each var.
-
-  A namespace that does not load stops the run with a setup error."
+  "Load `target`, then `test-nss`. A namespace that does not load stops the run with a setup error."
   [target test-nss]
   (try
     (require target)
-    (run/record-instrument-options #(run! require test-nss))
+    (run! require test-nss)
     (catch Exception e
       (throw (error/setup-error (str "Could not load the namespaces: " (ex-message e)))))))
 
@@ -181,17 +176,20 @@
 
   The cache key hashes the files of `cache/source-roots` and the classpath directories under the
   directory the command runs from, and the runner's own sources. The run stops
-  when a test changes a file in the directory the command runs from."
+  when a test changes a file in the directory the command runs from. The spec instrument options
+  are recorded from before the test namespaces load to the end of the run, as
+  [[run/with-instrument-recording]] does."
   [target test-nss {:keys [cache-dir]
                     :as options}]
   (let [file (source-file target)
-        source (slurp file)
-        instrument-options (load-namespaces target test-nss)]
-    (mutate-source target file source test-nss
-                   (assoc options
-                          :instrument-options instrument-options
-                          :cache (cache/project-cache cache-dir "." target test-nss options)
-                          :guard-root "."))))
+        source (slurp file)]
+    (run/with-instrument-recording
+      (fn []
+        (load-namespaces target test-nss)
+        (mutate-source target file source test-nss
+                       (assoc options
+                              :cache (cache/project-cache cache-dir "." target test-nss options)
+                              :guard-root "."))))))
 
 (def ^:private default-test-dirs ["test"])
 

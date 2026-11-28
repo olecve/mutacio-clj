@@ -299,38 +299,61 @@
                                  :tests def-tests}])))))
         def-names))
 
-(defn record-instrument-options
-  "Call `load!` while `clojure.spec.test.alpha/instrument` records the options each var gets, and return {var opts}.
+(defonce ^:private instrument-options
+  (atom {}))
+
+(defn qualified-option-keys
+  "Return `opts` with the symbols that name vars in `:spec`, `:stub` and `:replace` resolved in `ns` to their full names.
+
+  A call inside a namespace may name a var by a short symbol, which a replay by the full name
+  would not match."
+  [opts ns]
+  (let [full (fn [sym]
+               (if-let [v (and (symbol? sym) (ns-resolve ns sym))]
+                 (symbol v)
+                 sym))]
+    (cond-> opts
+      (map? (:spec opts)) (update :spec update-keys full)
+      (map? (:replace opts)) (update :replace update-keys full)
+      (coll? (:stub opts)) (update :stub #(set (map full %))))))
+
+(defn with-instrument-recording
+  "Call `f` while `clojure.spec.test.alpha/instrument` records the options each var gets, and return what `f` returns.
 
   Spec does not keep the options, such as `:spec`, `:stub` or `:replace`, so the runner records
-  them while the test namespaces load, and gives them again when it instruments a var after a
-  mutant. A call with no options records nil, as spec does, and a call with no arguments, which
-  instruments every var with none, forgets what came before."
-  [load!]
+  them, and gives them again when it instruments a var after a mutant. It records them while the
+  test namespaces load and while the tests and their fixtures run. Each call records its options
+  for the vars it instrumented, by the symbols it returns, so a call with no arguments changes
+  only the vars it reached. The latest options of a var win. They stay for later runs in the same
+  JVM, whose test namespaces do not load again. Instrumentation done before the first recording
+  is not known, and gets no options."
+  [f]
   (require 'clojure.spec.test.alpha)
   (let [instrument-var (resolve 'clojure.spec.test.alpha/instrument)
         instrument @instrument-var
-        options (atom {})
-        record (fn [sym-or-syms opts]
-                 (doseq [sym (if (symbol? sym-or-syms) [sym-or-syms] sym-or-syms)
-                         :let [v (resolve sym)]
-                         :when v]
-                   (swap! options assoc v opts)))]
+        record (fn [opts instrumented]
+                 (let [opts (some-> opts (qualified-option-keys *ns*))]
+                   (doseq [sym instrumented
+                           :let [v (resolve sym)]
+                           :when v]
+                     (swap! instrument-options assoc v opts)))
+                 instrumented)]
     (alter-var-root instrument-var (constantly (fn
                                                  ([]
-                                                  (reset! options {})
-                                                  (instrument))
+                                                  (record nil (instrument)))
                                                  ([sym-or-syms]
-                                                  (record sym-or-syms nil)
-                                                  (instrument sym-or-syms))
+                                                  (record nil (instrument sym-or-syms)))
                                                  ([sym-or-syms opts]
-                                                  (record sym-or-syms opts)
-                                                  (instrument sym-or-syms opts)))))
+                                                  (record opts (instrument sym-or-syms opts))))))
     (try
-      (load!)
-      @options
+      (f)
       (finally
         (alter-var-root instrument-var (constantly instrument))))))
+
+(defn recorded-instrument-options
+  "Return the options that [[with-instrument-recording]] recorded for the var `v`."
+  [v]
+  (get @instrument-options v))
 
 (defn- instrumented?
   "True when `clojure.spec.test.alpha/instrument` wraps the var `v` now.
@@ -361,8 +384,8 @@
   mutation is returned as :plan-stuck?, with no outcome, since the mutant never ran. A definition
   that `clojure.spec.test.alpha/instrument` wraps is instrumented again after the mutant loads
   and after the original is back, since loading a form replaces the wrapper, with the options
-  that [[record-instrument-options]] found in the context's :instrument-options."
-  [{:keys [target file test-nss timeout-ms instrument-options]
+  that [[with-instrument-recording]] recorded."
+  [{:keys [target file test-nss timeout-ms]
     :as context}
    {:keys [form-loc wrapper]
     :as mutant}]
@@ -383,7 +406,7 @@
                   (load-text target text {:file file
                                           :line line})
                   (when instrumented
-                    (instrument! v (get instrument-options v)))))]
+                    (instrument! v (recorded-instrument-options v)))))]
     (if (= :stuck kind)
       (assoc mutant :plan-stuck? true)
       (let [load-result (load-outcome #(load! mutated-text))
