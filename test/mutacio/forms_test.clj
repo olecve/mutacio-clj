@@ -45,6 +45,11 @@
       (str "ns form, comment, discarded, quoted, metadata, attr map and cljs-branch code skipped; a hinted form"
            " mutated; forms loaded once and other forms left out; numbers in def values left out")))
 
+(deftest mutants-swap-booleans-both-ways
+  (is (= [["on?" 2 "true" "false"]
+          ["off?" 3 "false" "true"]]
+         (swaps-of (forms/mutants (forms/top-level-forms "(ns app.b)\n(defn on? [] true)\n(defn off? [] false)\n"))))))
+
 (deftest mutants-change-plain-integer-literals
   (let [source (str "(ns app.n)\n"
                     "(defn numbers [] [0 1 7 -1 -5 9223372036854775807"
