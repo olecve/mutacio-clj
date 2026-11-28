@@ -215,12 +215,13 @@
         (doseq [path ["test/my/app_test.clj" "shared/lib_test.clj"]]
           (io/make-parents (io/file base path))
           (spit (io/file base path) ""))
-        (when (and (link! (io/file dir "loop") dir)
-                   (link! (io/file dir "alias") (io/file dir "my"))
-                   (link! (io/file dir "ext") outside)
-                   (link! (io/file outside "back") outside))
-          (is (= '[ext.lib-test my.app-test] (mutate/test-namespaces [(str dir)] "-test$"))
-              "loop and alias inside test folder skipped, link out followed until it loops"))))))
+        (is (every? true? [(link! (io/file dir "loop") dir)
+                           (link! (io/file dir "alias") (io/file dir "my"))
+                           (link! (io/file dir "ext") outside)
+                           (link! (io/file outside "back") outside)])
+            "file system makes links")
+        (is (= '[ext.lib-test my.app-test] (mutate/test-namespaces [(str dir)] "-test$"))
+            "loop and alias inside test folder skipped, link out followed until it loops")))))
 
 (deftest run-cli-applies-restores-and-refuses-run-while-applied
   (fixtures/with-temp-dir
