@@ -151,8 +151,28 @@
   (Files/setPosixFilePermissions (.toPath file)
                                  (PosixFilePermissions/fromString text)))
 
-(deftest write-whole-keeps-the-permissions-of-the-file
+(defn- posix-dir?
+  "Return true when the file system of `dir` names POSIX among its views, asked apart from the code under test."
+  [dir]
+  (contains? (.supportedFileAttributeViews (.getFileSystem (.toPath dir))) "posix"))
+
+(defn- with-posix-dir
+  "Call `f` with a temporary folder, when its file system has POSIX permissions.
+
+  On Windows the permission tests have nothing to check."
+  [f]
   (fixtures/with-temp-dir
+    (fn [dir]
+      (when (posix-dir? dir)
+        (f dir)))))
+
+(deftest posix-permissions?-follows-the-file-system
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (is (= (posix-dir? dir) (apply/posix-permissions? (.toPath dir)))))))
+
+(deftest write-whole-keeps-the-permissions-of-the-file
+  (with-posix-dir
     (fn [dir]
       (let [file (io/file dir "core.clj")]
         (spit file "old")
@@ -160,6 +180,18 @@
         (apply/write-whole (str file) "new")
         (is (= "new" (slurp file)))
         (is (= "rwxr-x---" (permissions file)))))))
+
+(deftest write-whole-writes-a-file-without-posix-permissions
+  (with-posix-dir
+    (fn [dir]
+      (let [file (io/file dir "core.clj")]
+        (spit file "old")
+        (set-permissions! file "rwxr-x---")
+        (with-redefs [apply/posix-permissions? (constantly false)]
+          (apply/write-whole (str file) "new"))
+        (is (= "new" (slurp file)))
+        (is (= "rw-------" (permissions file))
+            "the permissions of the temporary file, since none can be read to copy")))))
 
 (deftest write-whole-makes-a-file-that-is-not-there
   (fixtures/with-temp-dir
@@ -170,7 +202,7 @@
         (is (= ["new.edn"] (map #(.getName %) (.listFiles dir))))))))
 
 (deftest apply-and-restore-keep-the-permissions-of-the-file
-  (fixtures/with-temp-dir
+  (with-posix-dir
     (fn [dir]
       (let [file (io/file dir "core.clj")
             kept (str (io/file dir "applied.edn"))]

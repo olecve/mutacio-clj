@@ -37,12 +37,17 @@
         value
         (throw (error/setup-error (str kept " does not hold what --apply keeps. If no mutant is applied, delete it.")))))))
 
+(defn posix-permissions?
+  "Return true when the file system of `path` has POSIX permissions. Windows has none."
+  [path]
+  (some? (Files/getFileAttributeView path PosixFileAttributeView (make-array LinkOption 0))))
+
 (defn- copy-permissions
   "Give `temp` the permissions of `path`, when `path` exists and its file system has POSIX permissions."
   [path temp]
   (let [no-options (make-array LinkOption 0)]
     (when (and (Files/exists path no-options)
-               (Files/getFileAttributeView path PosixFileAttributeView no-options))
+               (posix-permissions? path))
       (Files/setPosixFilePermissions temp (Files/getPosixFilePermissions path no-options)))))
 
 (defn write-whole
