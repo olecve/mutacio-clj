@@ -1,7 +1,7 @@
 ---
 id: MC-0026
 title: "Keep spec instrumentation when a mutant is evaluated and restored"
-status: Next
+status: Review
 labels: ["run", "bug"]
 priority: high
 created_date: "2026-11-28"

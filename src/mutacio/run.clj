@@ -299,6 +299,22 @@
                                  :tests def-tests}])))))
         def-names))
 
+(defn- instrumented?
+  "True when `clojure.spec.test.alpha/instrument` wraps the var `v` now.
+
+  Spec keeps what it wrapped in a private atom. When the spec test namespace is not loaded,
+  nothing is instrumented."
+  [v]
+  (boolean (when-let [wrapped-vars (some-> (find-ns 'clojure.spec.test.alpha)
+                                           (ns-resolve 'instrumented-vars)
+                                           deref)]
+             (and v (= @v (:wrapped (get @wrapped-vars v)))))))
+
+(defn- instrument!
+  "Instrument the var `v` again, so the spec check wraps the function it holds now."
+  [v]
+  ((ns-resolve 'clojure.spec.test.alpha 'instrument) (symbol v)))
+
 (defn- run-mutant
   "Apply a mutant, run the tests, restore the namespace, and return the mutant with its :outcome.
 
@@ -308,7 +324,9 @@
   compiled is unviable. One that throws while it loads, such as a `def` whose value now fails,
   was caught by loading it, and is killed. A restore that fails is returned as :restore-error,
   since the namespace is then left mutated. A definition whose own tests keep running without a
-  mutation is returned as :plan-stuck?, with no outcome, since the mutant never ran."
+  mutation is returned as :plan-stuck?, with no outcome, since the mutant never ran. A definition
+  that `clojure.spec.test.alpha/instrument` wraps is instrumented again after the mutant loads
+  and after the original is back, since loading a form replaces the wrapper."
   [{:keys [target file test-nss timeout-ms]
     :as context}
    {:keys [form-loc wrapper]
@@ -323,11 +341,17 @@
                        form-text))
         mutated-text (in-wrapper (forms/mutated-text mutant))
         {:keys [kind tests]
-         :as plan} (test-plan context (:def mutant))]
+         :as plan} (test-plan context (:def mutant))
+        v (ns-resolve target (symbol (:def mutant)))
+        load! (let [instrumented (instrumented? v)]
+                (fn [text]
+                  (load-text target text {:file file
+                                          :line line})
+                  (when instrumented
+                    (instrument! v))))]
     (if (= :stuck kind)
       (assoc mutant :plan-stuck? true)
-      (let [load-result (load-outcome #(load-text target mutated-text {:file file
-                                                                       :line line}))
+      (let [load-result (load-outcome #(load! mutated-text))
             result (if load-result
                      (assoc mutant
                             :outcome load-result
@@ -339,8 +363,7 @@
                               :killed-by killed-by
                               :stuck? (stuck? run))))]
         (try
-          (load-text target (in-wrapper original) {:file file
-                                                   :line line})
+          (load! (in-wrapper original))
           result
           (catch Throwable e
             (assoc result :restore-error (ex-message e))))))))

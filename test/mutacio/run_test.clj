@@ -1,5 +1,6 @@
 (ns mutacio.run-test
   (:require
+   [clojure.spec.test.alpha :as stest]
    [clojure.string :as str]
    [clojure.test :refer [deftest is]]
    [mutacio.cache :as cache]
@@ -191,6 +192,45 @@
             (is (= ["true"] (map :from unreached))
                 "later mutant at same position left unreached"))
           (finally (reset! release true)))))))
+
+(deftest run-all-keeps-spec-instrumentation-of-a-mutated-function
+  (fixtures/with-project "instrumented-function"
+    (fn []
+      (try
+        (let [{:keys [results]}
+              (binding [*out* (java.io.StringWriter.)]
+                (run/run-all {:target 'mutacio.fixtures.target
+                              :file "target.clj"
+                              :test-nss ['mutacio.fixtures.target-test]
+                              :timeout-ms 10000
+                              :select? false
+                              :covered {}
+                              :plans (atom {})}
+                             (:selected (forms/scope (fixtures/target-of "instrumented-function") {}))))
+              f @(ns-resolve 'mutacio.fixtures.target 'f)]
+          (is (= [["body" :passed] ["inc" :passed]] (map (juxt :from :outcome) results))
+              "the spec check rejects :bad with every mutant, so no mutant is caught")
+          (is (thrown? clojure.lang.ExceptionInfo (f :bad)) "the original is instrumented after the run")
+          (is (= 2 (f 1)) "and it is the original"))
+        (finally (stest/unstrument 'mutacio.fixtures.target/f))))))
+
+(deftest run-all-leaves-a-function-that-is-not-instrumented-alone
+  (fixtures/with-project "fdef-not-instrumented"
+    (fn []
+      (let [{:keys [results]}
+            (binding [*out* (java.io.StringWriter.)]
+              (run/run-all {:target 'mutacio.fixtures.target
+                            :file "target.clj"
+                            :test-nss ['mutacio.fixtures.target-test]
+                            :timeout-ms 10000
+                            :select? false
+                            :covered {}
+                            :plans (atom {})}
+                           (:selected (forms/scope (fixtures/target-of "fdef-not-instrumented") {}))))
+            f @(ns-resolve 'mutacio.fixtures.target 'f)]
+        (is (every? #(= :failed (:outcome %)) results) "a defmethod, whose name is no var, runs too")
+        (is (thrown? ClassCastException (f :bad))
+            "f has an fdef, but nobody instrumented it, so the run does not either")))))
 
 (deftest of-namespace-matches-functions-and-types-of-that-namespace-only
   (fixtures/sample-ns 'mutacio.fixtures.target.inner)
