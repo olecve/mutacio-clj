@@ -139,7 +139,19 @@
   (is (= [] (mutate/usage-errors {:restore true} nil))
       "restore needs no target")
   (is (= ["Name the target namespace."] (mutate/usage-errors {:test ['a-test]} nil)))
-  (is (= ["Name a test namespace with -t."] (mutate/usage-errors {} 'a)))
+  (is (= [] (mutate/usage-errors {} 'a))
+      "no -t searches the test folder")
+  (is (= [] (mutate/usage-errors {:test-dir ["spec"]
+                                  :test-regex "-spec$"}
+                                 'a)))
+  (is (= ["Give -t, or --test-dir and --test-regex, not both."]
+         (mutate/usage-errors {:test ['a-test]
+                               :test-dir ["spec"]}
+                              'a)))
+  (is (= ["Give -t, or --test-dir and --test-regex, not both."]
+         (mutate/usage-errors {:test ['a-test]
+                               :test-regex "-spec$"}
+                              'a)))
   (is (= ["Give --apply or --restore, not both."] (mutate/usage-errors {:apply "3:8:>"
                                                                         :restore true}
                                                                        'a)))
@@ -147,18 +159,36 @@
                                                                         :fresh true
                                                                         :iterate true}
                                                                        'a)))
-  (doseq [[option value] [[:test ['a-test]] [:def ["f"]] [:since "main"] [:timeout 10] [:report "r.edn"]
+  (doseq [[option value] [[:test ['a-test]] [:test-dir ["spec"]] [:test-regex "-spec$"] [:def ["f"]] [:since "main"] [:timeout 10] [:report "r.edn"]
                           [:html "r.html"] [:all-tests true] [:fresh true] [:iterate true]]]
-    (is (= ["--apply and --restore run no tests, so they take no -t, -d, -s, --timeout, -r, --html, -a, --fresh or --iterate."]
+    (is (= [(str "--apply and --restore run no tests, so they take no -t, --test-dir, --test-regex, -d, -s, --timeout,"
+                 " -r, --html, -a, --fresh or --iterate.")]
            (mutate/usage-errors {:apply "3:8:>"
                                  option value}
                                 'a))
         (str option))
-    (is (= ["--apply and --restore run no tests, so they take no -t, -d, -s, --timeout, -r, --html, -a, --fresh or --iterate."]
+    (is (= [(str "--apply and --restore run no tests, so they take no -t, --test-dir, --test-regex, -d, -s, --timeout,"
+                 " -r, --html, -a, --fresh or --iterate.")]
            (mutate/usage-errors {:restore true
                                  option value}
                                 nil))
         (str option))))
+
+(deftest test-namespaces-names-matching-files-by-path
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (doseq [path ["a/b_test.clj" "a/c.clj" "a/d_test.cljc" "a/e_test.cljs" "a/f_test.txt" "a/h_test" "g_test.clj"]]
+        (io/make-parents (io/file dir path))
+        (spit (io/file dir path) ""))
+      (.mkdirs (io/file dir "a/i_test.clj"))
+      (is (= '[a.b-test a.d-test g-test] (mutate/test-namespaces [(str dir)] "-test$"))
+          "only .clj and .cljc files")
+      (is (= '[a.b-test] (mutate/test-namespaces [(str dir)] "^a\\.b"))
+          "regex picks by name")
+      (is (= '[a.b-test a.d-test g-test] (mutate/test-namespaces [(str dir) (str dir)] "-test$"))
+          "folder given twice names each once")
+      (is (= [] (mutate/test-namespaces [(str (io/file dir "missing"))] "-test$"))
+          "missing folder"))))
 
 (deftest run-cli-applies-restores-and-refuses-run-while-applied
   (fixtures/with-temp-dir
@@ -175,9 +205,18 @@
         (let [[code output] (run "app.core" "app.other" "-t" "app.core-test")]
           (is (= 2 code))
           (is (str/starts-with? output "Give one target namespace, not app.core app.other.")))
-        (let [[code output] (run "app.core")]
+        (let [[code output] (run "app.core" "--test-dir" (str dir))]
           (is (= 2 code))
-          (is (str/starts-with? output "Name a test namespace with -t.")))
+          (is (= (str "No test namespace under " dir " matches -test$. Name one with -t, or use --test-dir and"
+                      " --test-regex.\n")
+                 output)))
+        (let [[code output] (run "app.core" "--test-dir" (str dir) "--test-regex" "-spec$")]
+          (is (= 2 code))
+          (is (str/starts-with? output (str "No test namespace under " dir " matches -spec$."))
+              "valid regex passes the check"))
+        (let [[code output] (run "app.core" "--test-regex" "(")]
+          (is (= 2 code))
+          (is (str/includes? output "Must be a regular expression")))
         (spit kept (pr-str {:file (str (io/file dir "core.clj"))
                             :original "a"
                             :applied "b"}))

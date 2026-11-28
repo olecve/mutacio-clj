@@ -29,17 +29,17 @@ Add an alias to your `deps.edn`:
          :main-opts ["-m" "mutacio.main"]}
 ```
 
-Run it together with the alias that puts your tests on the classpath, here `:test`. Name the namespace to mutate, and
-each test namespace that tests it with `-t`:
+Run it together with the alias that puts your tests on the classpath, here `:test`, and name the namespace to mutate. It
+runs every namespace under `test/` whose name ends in `-test`, but only the tests that call each changed function:
 
 ```bash
 # the lines your branch changed, with a page to read
-clojure -M:test:mutate my.app.core -t my.app.core-test -s main --html report.html
+clojure -M:test:mutate my.app.core -s main --html report.html
 
 # one definition
-clojure -M:test:mutate my.app.core -t my.app.core-test -d parse-line
+clojure -M:test:mutate my.app.core -d parse-line
 
-# the whole namespace
+# the whole namespace, against one test namespace only
 clojure -M:test:mutate my.app.core -t my.app.core-test
 ```
 
