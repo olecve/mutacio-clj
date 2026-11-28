@@ -194,7 +194,8 @@ The key is a hash of:
   the classpath directories under the working directory. In a git work tree it counts only the files git sees. Outside
   git, or where git lists no file, it counts every file but `.git/` and `.mutate-cache/`. Each file counts by its path,
   length and bytes;
-- the sorted `-t` namespaces;
+- the `-t` namespaces, in the order given, since the tests run in that order and one can change the state that a later
+  one reads;
 - a hash of the runner's own sources: `mutacio/main.clj` and the other `mutacio/*.clj` files but the page, `html.clj`;
 - `-a` and `--timeout`.
 

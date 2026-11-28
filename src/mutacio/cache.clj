@@ -169,10 +169,12 @@
        (throw (ex-info (str "reading the runner files failed: " (ex-message e)) {} e))))))
 
 (defn run-key
-  "Return what a cached outcome depends on: the sources, the test namespaces the run names, the runner, and the options."
+  "Return what a cached outcome depends on: the sources, the test namespaces the run names, the runner, and the options.
+
+  The test namespaces keep their order: the tests run in it, and a test can change the state that a later one reads."
   [{:keys [sources test-nss runner timeout all-tests]}]
   {:sources sources
-   :test-nss (->> test-nss (map str) sort vec)
+   :test-nss (mapv str test-nss)
    :runner runner
    :options {:all-tests (boolean all-tests)
              :timeout timeout}})

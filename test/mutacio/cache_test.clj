@@ -71,8 +71,9 @@
 (deftest run-key-changes-with-each-input
   (let [base (cache/run-key key-input)]
     (is (= base (cache/run-key key-input)))
-    (is (= ["a-test" "b-test"] (:test-nss (cache/run-key (assoc key-input :test-nss ['b-test 'a-test]))))
-        "test namespaces in name order")
+    (is (not= (cache/run-key (assoc key-input :test-nss ['a-test 'b-test]))
+              (cache/run-key (assoc key-input :test-nss ['b-test 'a-test])))
+        "the order of the test namespaces, since a test can change the state that a later one reads")
     (doseq [[input-key value] [[:sources "s2"]
                                [:test-nss ['a-test 'b-test]]
                                [:runner "r2"]
@@ -217,7 +218,7 @@
       (let [options {:timeout 5
                      :all-tests true}
             project-key (cache/project-key dir ['b-test 'a-test] options)]
-        (is (= {:test-nss ["a-test" "b-test"]
+        (is (= {:test-nss ["b-test" "a-test"]
                 :runner (cache/runner-version)
                 :options {:all-tests true
                           :timeout 5}}
