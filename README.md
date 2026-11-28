@@ -43,8 +43,10 @@ clojure -M:test:mutate my.app.core -d parse-line
 clojure -M:test:mutate my.app.core
 ```
 
-The first run runs every test once, to record which tests call each function. A second run on unchanged code reuses its
-outcomes. To run fewer test namespaces, name them with `-t`. For another layout, give the folder and a regex:
+The first run runs every test once, to record which tests call each function. While the run goes, it prints a line for
+each function with a mark for each planted bug and its counts, as [the guide](docs/mutation-testing.md#run-it) shows. A
+second run on unchanged code reuses its outcomes. To run fewer test namespaces, name them with `-t`. For another layout,
+give the folder and a regex:
 
 ```bash
 clojure -M:test:mutate my.app.core -t my.app.core-test
