@@ -1,4 +1,4 @@
-(ns cljs-patrol.dev.mutate.error
+(ns mutacio.error
   "The error that stops a run before it starts, or stops it early, with a message for the person who ran it.")
 
 (defn setup-error [message]

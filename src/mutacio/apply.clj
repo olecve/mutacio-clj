@@ -1,11 +1,11 @@
-(ns cljs-patrol.dev.mutate.apply
+(ns mutacio.apply
   "Write one mutant into its file for --apply, and put the file back for --restore."
   (:require
-   [cljs-patrol.dev.mutate.error :as error]
-   [cljs-patrol.dev.mutate.forms :as forms]
    [clojure.edn :as edn]
    [clojure.java.io :as io]
-   [clojure.string :as str]))
+   [clojure.string :as str]
+   [mutacio.error :as error]
+   [mutacio.forms :as forms]))
 
 (defn relative-path
   "Return the path of `file` from the working directory, or the whole path when it lies outside it."

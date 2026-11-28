@@ -1,11 +1,11 @@
-(ns cljs-patrol.dev.mutate.git-test
+(ns mutacio.git-test
   (:require
-   [cljs-patrol.dev.mutate.fixtures :as fixtures]
-   [cljs-patrol.dev.mutate.git :as git]
-   [cljs-patrol.temp-dir :as temp-dir]
    [clojure.java.io]
    [clojure.java.shell]
-   [clojure.test :refer [deftest is]]))
+   [clojure.test :refer [deftest is]]
+   [mutacio.fixtures :as fixtures]
+   [mutacio.git :as git]
+   [mutacio.temp-dir :as temp-dir]))
 
 (deftest changed-lines-read-git-diff-hunks
   (is (= #{3 7 8 9 11}

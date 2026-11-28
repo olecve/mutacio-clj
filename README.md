@@ -1,0 +1,69 @@
+# mutacio-clj
+
+Mutation testing for Clojure. It plants one small bug at a time in your code, such as `when` to `when-not` or `<` to
+`<=`, runs the tests that call that code, and shows each bug that no test caught. Each one is a line that no test really
+checks.
+
+## How it differs
+
+- **One warm JVM.** It evaluates one changed definition over the loaded namespace, runs the tests, and evaluates the
+  original back. No new JVM starts for each mutant, so a mutant costs milliseconds.
+- **Only the tests that call the code.** A first run records which tests call each function. A mutant runs only those
+  tests, and stops at the first failure, with a timeout from their own run.
+- **Only the lines your branch changed.** `-s main` mutates the lines that changed since the branch left `main`. `-d`
+  picks named definitions.
+- **A report that says what to do.** The console and the HTML page lead with the test gaps: the line before and after
+  the change, a likely reason no test caught it, and the tests that ran for it. `--apply` writes one mutant into the
+  file so you can watch a new test fail, and `--restore` puts your code back.
+- **Runs you can stop and resume.** It caches each outcome, so a stopped run goes on where it stopped, and `--iterate`
+  runs again only what your edit touched.
+
+It needs `deps.edn` and `clojure.test`. It does not run ClojureScript.
+
+## Use it
+
+Add an alias to your `deps.edn`:
+
+```clojure
+:mutate {:extra-deps {io.github.olecve/mutacio-clj {:git/tag "v0.1.0" :git/sha "SHA"}}
+         :main-opts ["-m" "mutacio.main"]}
+```
+
+Run it together with the alias that puts your tests on the classpath, here `:test`. Name the namespace to mutate, and
+each test namespace that tests it with `-t`:
+
+```bash
+# the lines your branch changed, with a page to read
+clojure -M:test:mutate my.app.core -t my.app.core-test -s main --html report.html
+
+# one definition
+clojure -M:test:mutate my.app.core -t my.app.core-test -d parse-line
+
+# the whole namespace
+clojure -M:test:mutate my.app.core -t my.app.core-test
+```
+
+The run exits 0 when every planted bug was caught, 1 when there is a test gap, and 2 when it cannot start or stops
+early. Add `.mutate-cache/` and `.mutate-applied.edn` to your `.gitignore`.
+
+## Docs
+
+- [The guide](docs/mutation-testing.md): why, how to run it, and how to read the report.
+- [The reference](docs/reference.md): every option, outcome and file.
+- [Decision records](docs/adr/README.md): why it works this way.
+
+## Develop
+
+```bash
+clojure -M:test                       # the tests
+clojure -M:cljfmt check src test      # formatting
+clojure -M:clj-kondo --lint src test  # lint
+```
+
+The runner started in [cljs-patrol](https://github.com/olecve/cljs-patrol). Its history came with it.
+
+## License
+
+Copyright © 2026 Oleg Tsvetkov
+
+Distributed under the [Eclipse Public License 2.0](LICENSE).

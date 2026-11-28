@@ -1,9 +1,9 @@
-(ns cljs-patrol.dev.mutate-html-test
+(ns mutacio.html-test
   (:require
-   [cljs-patrol.dev.mutate-html :as mutate-html]
-   [cljs-patrol.dev.mutate.forms :as forms]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is]]))
+   [clojure.test :refer [deftest is]]
+   [mutacio.forms :as forms]
+   [mutacio.html :as mutate-html]))
 
 (def ^:private source
   (str "(ns app.core)\n"

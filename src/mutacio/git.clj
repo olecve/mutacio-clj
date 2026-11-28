@@ -1,10 +1,10 @@
-(ns cljs-patrol.dev.mutate.git
+(ns mutacio.git
   "Read from git which lines of a file the branch changed, for -s, and which paths git ignores, for the file guard."
   (:require
-   [cljs-patrol.dev.mutate.error :as error]
    [clojure.java.io :as io]
    [clojure.java.shell :as shell]
-   [clojure.string :as str]))
+   [clojure.string :as str]
+   [mutacio.error :as error]))
 
 (defn changed-lines
   "Return the line numbers `git diff -U0` output adds or changes in the new version of a file.

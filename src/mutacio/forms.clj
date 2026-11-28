@@ -1,9 +1,9 @@
-(ns cljs-patrol.dev.mutate.forms
+(ns mutacio.forms
   "Read the target's source: its top-level forms, the mutants they allow, the skip markers, and what a run covers."
   (:require
-   [cljs-patrol.dev.mutate.error :as error]
-   [cljs-patrol.parser :as parser]
    [clojure.string :as str]
+   [mutacio.error :as error]
+   [mutacio.parser :as parser]
    [rewrite-clj.node :as n]
    [rewrite-clj.zip :as z]))
 

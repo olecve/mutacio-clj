@@ -1,0 +1,7 @@
+.cpcache/
+.clj-kondo/.cache/
+.lsp/
+target/
+.mutate-applied.edn
+.mutate-cache/
+.DS_Store

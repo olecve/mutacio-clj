@@ -2,19 +2,24 @@
 
 [← back to the README](../README.md)
 
-A dev-only runner that checks whether the tests would notice a bug: it plants one small bug at a time in the code under
-test, such as `when` to `when-not`, `<` to `<=`, `0` to `1` or a whole function body to `nil`, and runs the tests. A
-planted bug that every test lets through marks a line no test really checks.
+A runner that checks whether the tests would notice a bug: it plants one small bug at a time in the code under test,
+such as `when` to `when-not`, `<` to `<=`, `0` to `1` or a whole function body to `nil`, and runs the tests. A planted
+bug that every test lets through marks a line no test really checks.
 
 ## Why
 
 Every branch a change adds needs a test that fails when the branch breaks. A test that stays green when its code is
 wrong gives false confidence, and a review cannot see it, because the code and the test both look correct. Breaking each
-branch by hand took about 25 minutes for 38 changes and still missed three branches in pull request 163. The runner does
-the same check in seconds. [ADR 0005](adr/0005-mutation-testing-in-one-jvm.md) records why it works as it does and why
-no existing tool fit.
+branch by hand took about 25 minutes for 38 changes and still missed three branches in
+[cljs-patrol pull request 163](https://github.com/olecve/cljs-patrol/pull/163). The runner does the same check in
+seconds.
+[ADR 0005](https://github.com/olecve/cljs-patrol/blob/c72792bf19b8b49c4ca1eb18bf2e69ce6f62a1d0/docs/adr/0005-mutation-testing-in-one-jvm.md)
+records why it works as it does and why no existing tool fit.
 
 ## Run it
+
+The examples on this page come from [cljs-patrol](https://github.com/olecve/cljs-patrol), the project the runner started
+in.
 
 ```bash
 # the lines your branch changed, with a page to read
@@ -56,7 +61,7 @@ when the line is long. For more, read the page that `--html FILE` writes.
 
 Pass every test namespace that tests the target with `-t`. The run exits 0 when every planted bug was caught, 1 when
 there is a test gap, and 2 when it cannot start or stops early. Every option, what is not mutated, and when every test
-runs instead of the selected ones are in the "Mutation testing" section of [`CLAUDE.md`](../CLAUDE.md#mutation-testing).
+runs instead of the selected ones are in the [reference](reference.md).
 
 The run also looks at the files and folders under the directory it runs from, after each planted bug that loaded. It
 skips `.git/`, the cache folder, what git ignores, such as `target/` and `node_modules/`, and what editors write, such
@@ -67,7 +72,7 @@ changed definition, or putting the original back, changed the files, so look at 
 file that the baseline, the first run of the tests before any planted bug, wrote stops the run only when its bytes
 change. Any other change stops the run too, also a file your editor saved during the run, so run again after it. The
 next run runs that planted bug again. The run does not undo the files. Delete or restore them, then make the test take
-its folder from `cljs-patrol.temp-dir`, not from the code under test: `temp-dir/create-dir` with `temp-dir/delete-dir!`,
+its folder from `mutacio.temp-dir`, not from the code under test: `temp-dir/create-dir` with `temp-dir/delete-dir!`,
 `temp-dir/with-dir`, or `temp-dir/file-path` with the fixture `temp-dir/delete-created`. All of them ask the JDK with
 `Files/createTempDirectory`.
 
@@ -185,30 +190,40 @@ markers do not pile up. Skip only what you have read and judged harmless: a skip
 
 ## Why it works this way
 
-Each choice below has a record in [`docs/adr/`](adr/README.md) with the options it beat and when to look at it again.
+Each choice below has a record with the options it beat and when to look at it again. The records were written in
+cljs-patrol, and [`docs/adr/`](adr/README.md) lists them.
 
-- **One warm JVM, one form at a time** ([ADR 0005](adr/0005-mutation-testing-in-one-jvm.md)). Evaluating one changed
-  form costs milliseconds, where a new JVM for each mutant costs 30 to 60 s. Only the tests that call a function run for
-  its mutants.
+- **One warm JVM, one form at a time**
+  ([ADR 0005](https://github.com/olecve/cljs-patrol/blob/c72792bf19b8b49c4ca1eb18bf2e69ce6f62a1d0/docs/adr/0005-mutation-testing-in-one-jvm.md)).
+  Evaluating one changed form costs milliseconds, where a new JVM for each mutant costs 30 to 60 s. Only the tests that
+  call a function run for its mutants.
 - **Operators and the numbers of function code, never names**
-  ([ADR 0006](adr/0006-mutation-test-which-code-the-runner-changes.md)). A number in data would run every test for a
-  change no test checks on purpose. A changed name or `defmethod` dispatch value would leave a var or a method behind,
-  and a `^:const` value is copied into its callers, so a changed value takes no effect. A harmless mutant is skipped
-  with a reason, which stays next to the code.
-- **`--apply` keeps a copy, not git** ([ADR 0007](adr/0007-mutation-test-undo-apply-with-a-kept-copy.md)). It works on
-  code that is not committed yet, which is when you write the new test, and `--restore` never overwrites a later edit.
-- **A page in plain words** ([ADR 0008](adr/0008-mutation-test-report-in-plain-words.md)). The Stryker viewer showed
-  each mutant but not what to do. The page leads with the gaps and the next step, and uses the same score as the
-  console.
-- **A body replaced by `nil`** ([ADR 0009](adr/0009-mutation-test-replace-a-body-with-nil.md)). A function with no
-  operator and no number gives no swap, so one more mutant per arity shows a function that no test checks at all.
-- **A cache that only trusts unchanged sources** ([ADR 0010](adr/0010-mutation-test-cache-and-resume.md)). A run reuses
-  an outcome only when the source files, the runner and the options are the same as in the last run, so a reused outcome
-  is the one a new run would give. `--iterate` trusts caught outcomes after a change, for the work of adding tests.
-- **Stop when a test changes a file** ([ADR 0011](adr/0011-mutation-test-stop-when-a-test-changes-a-file.md)). A planted
-  bug can turn the temporary folder of a test into the working directory. The runner puts back only the code it changed,
-  so it stops and names the files. A snapshot after every planted bug that loaded finds a file however it was made, and
-  costs less than the run itself.
+  ([ADR 0006](https://github.com/olecve/cljs-patrol/blob/c72792bf19b8b49c4ca1eb18bf2e69ce6f62a1d0/docs/adr/0006-mutation-test-which-code-the-runner-changes.md)).
+  A number in data would run every test for a change no test checks on purpose. A changed name or `defmethod` dispatch
+  value would leave a var or a method behind, and a `^:const` value is copied into its callers, so a changed value takes
+  no effect. A harmless mutant is skipped with a reason, which stays next to the code.
+- **`--apply` keeps a copy, not git**
+  ([ADR 0007](https://github.com/olecve/cljs-patrol/blob/c72792bf19b8b49c4ca1eb18bf2e69ce6f62a1d0/docs/adr/0007-mutation-test-undo-apply-with-a-kept-copy.md)).
+  It works on code that is not committed yet, which is when you write the new test, and `--restore` never overwrites a
+  later edit.
+- **A page in plain words**
+  ([ADR 0008](https://github.com/olecve/cljs-patrol/blob/c72792bf19b8b49c4ca1eb18bf2e69ce6f62a1d0/docs/adr/0008-mutation-test-report-in-plain-words.md)).
+  The Stryker viewer showed each mutant but not what to do. The page leads with the gaps and the next step, and uses the
+  same score as the console.
+- **A body replaced by `nil`**
+  ([ADR 0009](https://github.com/olecve/cljs-patrol/blob/c72792bf19b8b49c4ca1eb18bf2e69ce6f62a1d0/docs/adr/0009-mutation-test-replace-a-body-with-nil.md)).
+  A function with no operator and no number gives no swap, so one more mutant per arity shows a function that no test
+  checks at all.
+- **A cache that only trusts unchanged sources**
+  ([ADR 0010](https://github.com/olecve/cljs-patrol/blob/c72792bf19b8b49c4ca1eb18bf2e69ce6f62a1d0/docs/adr/0010-mutation-test-cache-and-resume.md)).
+  A run reuses an outcome only when the source files, the runner and the options are the same as in the last run, so a
+  reused outcome is the one a new run would give. `--iterate` trusts caught outcomes after a change, for the work of
+  adding tests.
+- **Stop when a test changes a file**
+  ([ADR 0011](https://github.com/olecve/cljs-patrol/blob/c72792bf19b8b49c4ca1eb18bf2e69ce6f62a1d0/docs/adr/0011-mutation-test-stop-when-a-test-changes-a-file.md)).
+  A planted bug can turn the temporary folder of a test into the working directory. The runner puts back only the code
+  it changed, so it stops and names the files. A snapshot after every planted bug that loaded finds a file however it
+  was made, and costs less than the run itself.
 
 ## Words
 
@@ -239,11 +254,10 @@ and the gaps it reaches and still passes, not the planted bugs it caught.
 
 ## More Information
 
-- [ADR 0005: Test The Tests By Mutation In One JVM](adr/0005-mutation-testing-in-one-jvm.md). The decision and the
-  options it was weighed against.
-- The runner: [`dev/cljs_patrol/dev/mutate.clj`](../dev/cljs_patrol/dev/mutate.clj), its command line, with one
-  namespace per job under [`dev/cljs_patrol/dev/mutate/`](../dev/cljs_patrol/dev/mutate/), and its page:
-  [`dev/cljs_patrol/dev/mutate_html.clj`](../dev/cljs_patrol/dev/mutate_html.clj).
+- [ADR 0005: Test The Tests By Mutation In One JVM](https://github.com/olecve/cljs-patrol/blob/c72792bf19b8b49c4ca1eb18bf2e69ce6f62a1d0/docs/adr/0005-mutation-testing-in-one-jvm.md).
+  The decision and the options it was weighed against.
+- The runner: [`src/mutacio/main.clj`](../src/mutacio/main.clj), its command line, with one namespace per job under
+  [`src/mutacio/`](../src/mutacio/), and its page: [`src/mutacio/html.clj`](../src/mutacio/html.clj).
 - Petrović, Ivanković, Fraser, Just.
   [Practical Mutation Testing at Scale: A view from Google](https://arxiv.org/abs/2102.11378). IEEE TSE, 2021. Google
   shows at most one surviving mutant per line, and skips "arid" code such as logging, which raised the share of mutants

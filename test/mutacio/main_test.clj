@@ -1,22 +1,22 @@
-(ns cljs-patrol.dev.mutate-test
+(ns mutacio.main-test
   (:require
-   [cljs-patrol.dev.mutate :as mutate]
-   [cljs-patrol.dev.mutate.cache :as cache]
-   [cljs-patrol.dev.mutate.fixtures :as fixtures]
-   [cljs-patrol.dev.mutate.guard :as guard]
-   [cljs-patrol.dev.mutate.report :as report]
-   [cljs-patrol.dev.mutate.run :as run]
    [clojure.edn :as edn]
    [clojure.java.io :as io]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is]]))
+   [clojure.test :refer [deftest is]]
+   [mutacio.cache :as cache]
+   [mutacio.fixtures :as fixtures]
+   [mutacio.guard :as guard]
+   [mutacio.main :as mutate]
+   [mutacio.report :as report]
+   [mutacio.run :as run]))
 
 (defn- run-target
   ([options] (run-target fixtures/target-source options))
   ([source options]
    (binding [*out* (java.io.StringWriter.)]
-     (mutate/mutate-source 'cljs-patrol.dev.mutate.fixtures.target "target.clj" source
-                           ['cljs-patrol.dev.mutate.fixtures.target-test] options))))
+     (mutate/mutate-source 'mutacio.fixtures.target "target.clj" source
+                           ['mutacio.fixtures.target-test] options))))
 
 (deftest run-kills-and-keeps-mutants-and-restores-the-namespace
   (fixtures/with-target fixtures/target-tests
@@ -41,8 +41,8 @@
                 :timeout 0}
                totals)
             "boundary at 0 is never tested, so > -> >= survives while 0 -> 1 is caught; no test calls unused"))
-      (is (true? (:checked (meta (ns-resolve 'cljs-patrol.dev.mutate.fixtures.target 'positive?)))))
-      (is (= :up ((ns-resolve 'cljs-patrol.dev.mutate.fixtures.target 'label) 1))
+      (is (true? (:checked (meta (ns-resolve 'mutacio.fixtures.target 'positive?)))))
+      (is (= :up ((ns-resolve 'mutacio.fixtures.target 'label) 1))
           "original code is back after the run"))))
 
 (deftest failing-tests-stop-the-run-before-any-mutation
@@ -62,7 +62,7 @@
                 "label" :subset}
                tests-run)
             "plan is made on the unmutated namespace, so a killed first mutant keeps the selection"))
-      (is (= 1 @@(ns-resolve 'cljs-patrol.dev.mutate.fixtures.target-test 'unrelated-runs))
+      (is (= 1 @@(ns-resolve 'mutacio.fixtures.target-test 'unrelated-runs))
           "test that calls nothing of the target runs only in the first run"))))
 
 (def ^:private source-with-handlers (str fixtures/target-source "(def handlers {:label label})\n"))
@@ -97,9 +97,9 @@
   (fixtures/with-target (str fixtures/target-tests "(deftest unrelated (is true))\n")
     (fn []
       (let [{:keys [mutants definitions]} (run-target {:defs ["label"]})]
-        (is (= ["cljs-patrol.dev.mutate.fixtures.target-test/labels" "cljs-patrol.dev.mutate.fixtures.target-test/labels"]
+        (is (= ["mutacio.fixtures.target-test/labels" "mutacio.fixtures.target-test/labels"]
                (keep :killed-by mutants)))
-        (is (= [["label" ["cljs-patrol.dev.mutate.fixtures.target-test/labels"]]]
+        (is (= [["label" ["mutacio.fixtures.target-test/labels"]]]
                (map (juxt :def :tests) definitions)))))))
 
 (deftest run-skips-marked-mutants
@@ -111,14 +111,14 @@
             marked (str marked "; mutate: skip if: stale\n")
             summary (atom nil)
             output (with-out-str
-                     (reset! summary (mutate/mutate-source 'cljs-patrol.dev.mutate.fixtures.target "target.clj" marked
-                                                           ['cljs-patrol.dev.mutate.fixtures.target-test] {})))]
+                     (reset! summary (mutate/mutate-source 'mutacio.fixtures.target "target.clj" marked
+                                                           ['mutacio.fixtures.target-test] {})))]
         (is (= 7 (:mutants (:totals @summary)))
             "marked mutant does not run")
         (is (= [["positive?" ">" "the boundary is checked elsewhere"]]
                (map (juxt :def :from :reason) (:ignored @summary))))
         (is (str/includes? output "Warning: the skip marker on line 5 (if) matches no mutant"))
-        (is (str/includes? output "7 mutants of cljs-patrol.dev.mutate.fixtures.target against"))
+        (is (str/includes? output "7 mutants of mutacio.fixtures.target against"))
         (is (str/includes? output "target-test, 1 ignored, timeout"))
         (is (str/includes? output
                            "Ignored, with a skip marker:\n  2:32  > -> >=  in positive?: the boundary is checked elsewhere")
@@ -128,10 +128,10 @@
   (fixtures/with-target fixtures/target-tests
     (fn []
       (is (str/includes? (with-out-str
-                           (mutate/mutate-source 'cljs-patrol.dev.mutate.fixtures.target "target.clj" fixtures/target-source
-                                                 ['cljs-patrol.dev.mutate.fixtures.target-test] {:defs ["positive?"]}))
+                           (mutate/mutate-source 'mutacio.fixtures.target "target.clj" fixtures/target-source
+                                                 ['mutacio.fixtures.target-test] {:defs ["positive?"]}))
                          (str "To watch a new test fail on a survivor, apply it to the file, such as:\n"
-                              "  clojure -M:test:mutate cljs-patrol.dev.mutate.fixtures.target --apply '2:32:>'"))))))
+                              "  clojure -M:test:mutate mutacio.fixtures.target --apply '2:32:>'"))))))
 
 (deftest usage-errors-keep-apply-and-restore-apart-from-runs
   (is (= [] (mutate/usage-errors {:test ['a-test]} 'a)))
@@ -169,7 +169,7 @@
                         output (with-out-str (reset! code (mutate/run-cli args kept (str (io/file dir "cache")))))]
                     [@code output]))]
         (is (= [2 "No mutant is applied, so there is nothing to restore.\n"] (run "--restore")))
-        (let [[code output] (run "cljs-patrol.dev.mutate-html" "--apply" "999:1:if")]
+        (let [[code output] (run "mutacio.html" "--apply" "999:1:if")]
           (is (= 2 code))
           (is (str/starts-with? output "No mutant at 999:1.")))
         (let [[code output] (run "app.core" "app.other" "-t" "app.core-test")]
@@ -181,7 +181,7 @@
         (spit kept (pr-str {:file (str (io/file dir "core.clj"))
                             :original "a"
                             :applied "b"}))
-        (let [[code output] (run "cljs-patrol.dev.mutate.fixtures.target" "-t" "cljs-patrol.dev.mutate.fixtures.target-test")]
+        (let [[code output] (run "mutacio.fixtures.target" "-t" "mutacio.fixtures.target-test")]
           (is (= 2 code))
           (is (str/includes? output "A mutant is still applied to") output)
           (is (str/includes? output "Put the code back with --restore before a run. If --restore cannot finish, delete")))))))
@@ -194,8 +194,8 @@
    (let [summary (atom nil)
          output (with-out-str
                   (reset! summary
-                          (mutate/mutate-source 'cljs-patrol.dev.mutate.fixtures.target "target.clj" source
-                                                ['cljs-patrol.dev.mutate.fixtures.target-test]
+                          (mutate/mutate-source 'mutacio.fixtures.target "target.clj" source
+                                                ['mutacio.fixtures.target-test]
                                                 (merge {:cache {:file file
                                                                 :make-key #(cache/run-key
                                                                             {:sources (cache/text-hash (str source tests))
@@ -219,7 +219,7 @@
       (fixtures/with-target counted-tests
         (fn []
           (let [file (io/file dir "cache" "target.edn")
-                runs @(ns-resolve 'cljs-patrol.dev.mutate.fixtures.target-test 'runs)
+                runs @(ns-resolve 'mutacio.fixtures.target-test 'runs)
                 [first-run] (run-cached file counted-tests)
                 runs-after-first @runs
                 [second-run output] (run-cached file counted-tests)]
@@ -260,12 +260,12 @@
                 "mutants keep source order")))))))
 
 (def ^:private looping-source
-  (str "(ns cljs-patrol.dev.mutate.fixtures.target)\n"
+  (str "(ns mutacio.fixtures.target)\n"
        "(defn done? [] true)\n"))
 
 (def ^:private looping-tests
-  (str "(ns cljs-patrol.dev.mutate.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-       " [cljs-patrol.dev.mutate.fixtures.target :as target]))\n"
+  (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
+       " [mutacio.fixtures.target :as target]))\n"
        "(def release (atom false))\n"
        "(deftest waits (while (not (or (target/done?) @release))) (is true))\n"))
 
@@ -274,7 +274,7 @@
     (fn [dir]
       (fixtures/with-target looping-source looping-tests
         (fn []
-          (let [release @(ns-resolve 'cljs-patrol.dev.mutate.fixtures.target-test 'release)
+          (let [release @(ns-resolve 'mutacio.fixtures.target-test 'release)
                 file (io/file dir "target.edn")
                 run (fn [] (run-cached looping-source file looping-tests {:timeout 300}))]
             (try
@@ -301,13 +301,13 @@
 (deftest stopped-run-without-cache-promises-no-resume
   (fixtures/with-target looping-source looping-tests
     (fn []
-      (let [release @(ns-resolve 'cljs-patrol.dev.mutate.fixtures.target-test 'release)]
+      (let [release @(ns-resolve 'mutacio.fixtures.target-test 'release)]
         (try
           (let [summary (atom nil)
                 output (with-out-str
-                         (reset! summary (mutate/mutate-source 'cljs-patrol.dev.mutate.fixtures.target "target.clj"
+                         (reset! summary (mutate/mutate-source 'mutacio.fixtures.target "target.clj"
                                                                looping-source
-                                                               ['cljs-patrol.dev.mutate.fixtures.target-test]
+                                                               ['mutacio.fixtures.target-test]
                                                                {:timeout 300})))]
             (is (str/ends-with? (:stopped @summary) "or raise --timeout."))
             (is (not (str/includes? output "The next run runs it again"))
@@ -322,7 +322,7 @@
           (let [file (io/file dir "target.edn")
                 new-test "(deftest zero-is-not-positive (is (false? (target/positive? 0))))\n"
                 _ (run-cached file fixtures/target-tests {})
-                _ (run/load-text 'cljs-patrol.dev.mutate.fixtures.target-test new-test)
+                _ (run/load-text 'mutacio.fixtures.target-test new-test)
                 [summary output] (run-cached file (str fixtures/target-tests new-test) {:iterate true})]
             (is (str/includes? output (str "Reused the last run's outcome for 4 of 8 mutants (4 caught, 0 did not compile),"
                                            " as --iterate asks; running the rest.")))
@@ -408,7 +408,7 @@
           (let [file (io/file dir "target.edn")
                 _ (run-cached file fixtures/target-tests {})
                 before (slurp file)]
-            (run/load-text 'cljs-patrol.dev.mutate.fixtures.target-test "(deftest broken (is (= 1 2)))")
+            (run/load-text 'mutacio.fixtures.target-test "(deftest broken (is (= 1 2)))")
             (is (thrown-with-msg? clojure.lang.ExceptionInfo #"The tests fail before any mutation"
                                   (run-cached file "changed tests" {})))
             (is (= before (slurp file)))))))))
@@ -483,8 +483,8 @@
         (fn []
           (let [file (io/file dir "target.edn")
                 edited (str/replace fixtures/target-source
-                                    "(ns cljs-patrol.dev.mutate.fixtures.target)\n"
-                                    "(ns cljs-patrol.dev.mutate.fixtures.target)\n\n(def added 1)\n")
+                                    "(ns mutacio.fixtures.target)\n"
+                                    "(ns mutacio.fixtures.target)\n\n(def added 1)\n")
                 _ (run-cached file fixtures/target-tests {})
                 [summary output] (run-cached edited file fixtures/target-tests {})]
             (is (str/includes? output "Running every mutant, since the sources changed"))
@@ -497,12 +497,12 @@
                    (:progress summary)))))))))
 
 (def ^:private waiting-source
-  (str "(ns cljs-patrol.dev.mutate.fixtures.target)\n"
+  (str "(ns mutacio.fixtures.target)\n"
        "(defn wait? [] false)\n"))
 
 (def ^:private waiting-tests
-  (str "(ns cljs-patrol.dev.mutate.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-       " [cljs-patrol.dev.mutate.fixtures.target :as target]))\n"
+  (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
+       " [mutacio.fixtures.target :as target]))\n"
        "(deftest waits (when (target/wait?) (Thread/sleep 1500)) (is true))\n"
        "(deftest other (is true))\n"))
 
@@ -548,10 +548,10 @@
 (deftest run-with-nothing-in-scope-makes-no-key
   (fixtures/with-temp-dir
     (fn [dir]
-      (let [source (str "(ns cljs-patrol.dev.mutate.fixtures.target)\n"
+      (let [source (str "(ns mutacio.fixtures.target)\n"
                         "(def table {:a :b})\n")]
         (fixtures/with-target source
-          (str "(ns cljs-patrol.dev.mutate.fixtures.target-test (:require [clojure.test :refer [deftest is]]))\n"
+          (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]))\n"
                "(deftest passes (is true))\n")
           (fn []
             (let [file (io/file dir "target.edn")
@@ -559,22 +559,22 @@
               (spit file (pr-str {:key {:old true}
                                   :results {}}))
               (let [output (with-out-str
-                             (mutate/mutate-source 'cljs-patrol.dev.mutate.fixtures.target "target.clj" source
-                                                   ['cljs-patrol.dev.mutate.fixtures.target-test]
+                             (mutate/mutate-source 'mutacio.fixtures.target "target.clj" source
+                                                   ['mutacio.fixtures.target-test]
                                                    {:cache {:file file
                                                             :make-key #(do (swap! key-calls inc) {:new true})}}))]
                 (is (zero? @key-calls))
                 (is (not (str/includes? output "Running every mutant")))))))))))
 
 (def ^:private folder-source
-  (str "(ns cljs-patrol.dev.mutate.fixtures.target)\n"
+  (str "(ns mutacio.fixtures.target)\n"
        "(defn folder [temp root] (if (string? temp) temp root))\n"))
 
 (defn- folder-tests
   "Return tests that write `file-name` into the folder the target picks, and delete it from `temp` only."
   [temp root file-name]
-  (str "(ns cljs-patrol.dev.mutate.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-       " [cljs-patrol.dev.mutate.fixtures.target :as target]))\n"
+  (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
+       " [mutacio.fixtures.target :as target]))\n"
        "(deftest writes (let [folder (or (target/folder " (pr-str temp) " " (pr-str root) ") " (pr-str temp) ")]"
        " (spit (java.io.File. folder " (pr-str file-name) ") \"x\")"
        " (.delete (java.io.File. " (pr-str temp) " " (pr-str file-name) "))"
@@ -589,7 +589,7 @@
   (fixtures/with-temp-dir
     (fn [dir]
       (let [root (doto (io/file dir "root") .mkdirs)
-            file-name (str "cljs-patrol-guard-" (System/nanoTime) ".txt")
+            file-name (str "mutacio-guard-" (System/nanoTime) ".txt")
             tests (folder-tests (System/getProperty "java.io.tmpdir") (str root) file-name)]
         (fixtures/with-target folder-source tests
           (fn []
@@ -608,8 +608,8 @@
                   "mutant that wrote file is not cached"))))))))
 
 (defn- writes-only-when-mutated-tests [root]
-  (str "(ns cljs-patrol.dev.mutate.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-       " [cljs-patrol.dev.mutate.fixtures.target :as target]))\n"
+  (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
+       " [mutacio.fixtures.target :as target]))\n"
        "(deftest writes (when-not (= \"temp\" (target/folder \"temp\" " (pr-str (str root)) "))"
        " (spit (java.io.File. " (pr-str (str root)) " \"note.txt\") \"x\")) (is true))\n"))
 
@@ -627,12 +627,12 @@
               (is (empty? mutants)))))))))
 
 (def ^:private logging-source
-  (str "(ns cljs-patrol.dev.mutate.fixtures.target)\n"
+  (str "(ns mutacio.fixtures.target)\n"
        "(defn up? [x] (> x 0)) ; mutate: skip body: a mutant that logs the same text comes first\n"))
 
 (defn- logging-tests [logs]
-  (str "(ns cljs-patrol.dev.mutate.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-       " [cljs-patrol.dev.mutate.fixtures.target :as target]))\n"
+  (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
+       " [mutacio.fixtures.target :as target]))\n"
        "(deftest logs (spit (java.io.File. " (pr-str (str logs)) " \"log.txt\") (str (target/up? 1))) (is true))\n"))
 
 (deftest run-whose-baseline-writes-file-looks-after-every-mutant
@@ -652,8 +652,8 @@
                   "mutant that writes same bytes again goes on"))))))))
 
 (defn- deletes-only-when-mutated-tests [root]
-  (str "(ns cljs-patrol.dev.mutate.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-       " [cljs-patrol.dev.mutate.fixtures.target :as target]))\n"
+  (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
+       " [mutacio.fixtures.target :as target]))\n"
        "(deftest deletes (when-not (= \"temp\" (target/folder \"temp\" " (pr-str (str root)) "))"
        " (.delete (java.io.File. " (pr-str (str root)) " \"kept.txt\"))) (is true))\n"))
 
@@ -712,8 +712,8 @@
     (fn [root]
       (fixtures/git-repo! root "out/")
       (let [out (io/file root "out")
-            tests (str "(ns cljs-patrol.dev.mutate.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-                       " [cljs-patrol.dev.mutate.fixtures.target :as target]))\n"
+            tests (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
+                       " [mutacio.fixtures.target :as target]))\n"
                        "(deftest writes (when-not (= \"temp\" (target/folder \"temp\" " (pr-str (str root)) "))"
                        " (.mkdirs (java.io.File. " (pr-str (str out)) "))"
                        " (spit (java.io.File. " (pr-str (str out)) " \"note.txt\") \"x\")) (is true))\n")]

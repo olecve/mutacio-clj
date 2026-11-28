@@ -1,4 +1,4 @@
-(ns cljs-patrol.dev.mutate.report
+(ns mutacio.report
   "Summarize a run, print its report to the console, and turn it into an exit code."
   (:require
    [clojure.pprint :as pprint]

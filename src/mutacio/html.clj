@@ -1,16 +1,16 @@
-(ns cljs-patrol.dev.mutate-html
+(ns mutacio.html
   "An HTML page for a mutation run that leads with the test gaps and what to do about each.
 
   The page needs no network: its style and its one script are inline. Its words follow
   docs/mutation-testing.md: a planted bug is a mutant, caught means killed, and a test gap is a
   mutant that survived or that no test reaches."
   (:require
-   [cljs-patrol.dev.mutate.report :as report]
    [clojure.java.io :as io]
    [clojure.string :as str]
-   [hiccup2.core :as h]))
+   [hiccup2.core :as h]
+   [mutacio.report :as report]))
 
-(def ^:private css (slurp (io/resource "cljs_patrol/dev/mutate_report.css")))
+(def ^:private css (slurp (io/resource "mutacio/report.css")))
 
 (def ^:private script
   "Open the source at the line that a `#L<row>` link names, with every line shown, also when the link is followed again."
@@ -28,7 +28,7 @@
 (def hints
   "The likely reason a test misses a swap, by the two operators it swaps.
 
-  It has one hint for each pair of `cljs-patrol.dev.mutate.forms/swaps`. A swap of integer
+  It has one hint for each pair of `mutacio.forms/swaps`. A swap of integer
   literals has one hint of its own, `number-hint`, and a body replaced by `nil` has `body-hint`."
   {#{"<" "<="} "no test uses the boundary value, where both sides are equal."
    #{">" ">="} "no test uses the boundary value, where both sides are equal."

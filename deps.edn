@@ -1,0 +1,23 @@
+{:paths ["src" "resources"]
+ :deps
+ {hiccup/hiccup {:mvn/version "2.0.0-RC3"}
+  org.clojure/tools.cli {:mvn/version "1.1.230"}
+  rewrite-clj/rewrite-clj {:mvn/version "1.1.47"}}
+
+ :aliases
+ {:mutate
+  {:main-opts ["-m" "mutacio.main"]}
+
+  :test
+  {:extra-paths ["test"]
+   :extra-deps {io.github.cognitect-labs/test-runner {:git/tag "v0.5.1" :git/sha "dfb30dd"}}
+   :main-opts ["-m" "cognitect.test-runner"]
+   :exec-fn cognitect.test-runner.api/test}
+
+  :cljfmt
+  {:extra-deps {dev.weavejester/cljfmt {:mvn/version "0.16.4"}}
+   :main-opts ["-m" "cljfmt.main"]}
+
+  :clj-kondo
+  {:extra-deps {clj-kondo/clj-kondo {:mvn/version "2026.08.04"}}
+   :main-opts ["-m" "clj-kondo.main"]}}}

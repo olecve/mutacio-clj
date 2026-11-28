@@ -1,12 +1,12 @@
-(ns cljs-patrol.dev.mutate.run
+(ns mutacio.run
   "Load mutants into the target namespace and run its tests on each: coverage, test plans, timeouts and stuck threads."
   (:require
-   [cljs-patrol.dev.mutate.error :as error]
-   [cljs-patrol.dev.mutate.forms :as forms]
-   [cljs-patrol.dev.mutate.guard :as guard]
-   [cljs-patrol.parser :as parser]
    [clojure.string :as str]
    [clojure.test :as t]
+   [mutacio.error :as error]
+   [mutacio.forms :as forms]
+   [mutacio.guard :as guard]
+   [mutacio.parser :as parser]
    [rewrite-clj.zip :as z]))
 
 (defn load-text

@@ -1,10 +1,10 @@
-(ns cljs-patrol.dev.mutate.apply-test
+(ns mutacio.apply-test
   (:require
-   [cljs-patrol.dev.mutate.apply :as apply]
-   [cljs-patrol.dev.mutate.fixtures :as fixtures]
    [clojure.java.io]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is]]))
+   [clojure.test :refer [deftest is]]
+   [mutacio.apply :as apply]
+   [mutacio.fixtures :as fixtures]))
 
 (deftest relative-path-starts-from-the-working-directory
   (is (= "src/app.clj" (apply/relative-path "src/app.clj")))

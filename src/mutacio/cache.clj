@@ -1,4 +1,4 @@
-(ns cljs-patrol.dev.mutate.cache
+(ns mutacio.cache
   "Keep each mutant's outcome in a file, so the next run of the same code reuses it.
 
   A run that stopped goes on where it ended, --iterate runs only the gaps again after a change,
@@ -7,12 +7,12 @@
   records; --iterate allows other sources. The run writes the whole file again after each
   outcome."
   (:require
-   [cljs-patrol.dev.mutate.apply :as apply]
-   [cljs-patrol.dev.mutate.git :as git]
-   [cljs-patrol.parser :as parser]
    [clojure.edn :as edn]
    [clojure.java.io :as io]
    [clojure.string :as str]
+   [mutacio.apply :as apply]
+   [mutacio.git :as git]
+   [mutacio.parser :as parser]
    [rewrite-clj.zip :as z]))
 
 (def default-dir
@@ -143,22 +143,21 @@
     (catch Exception e
       (throw (ex-info (str "reading the sources under " root " failed: " (ex-message e)) {} e)))))
 
-(def ^:private runner-src-files
-  "The files under src/ that the runner reads forms through: the parser and what it requires."
-  ["cljs_patrol/fs.clj" "cljs_patrol/group.clj" "cljs_patrol/parser.clj" "cljs_patrol/timings.clj"])
+(def ^:private page-file
+  "The runner file that only draws the page, and so changes no outcome."
+  "html.clj")
 
 (defn runner-files
-  "Find the runner's source files on the classpath, and the src files it reads forms through.
+  "Find the runner's source files on the classpath: the command line, then each other namespace under `mutacio.`.
 
-  They are the command line, each namespace under `cljs-patrol.dev.mutate.`, and the parser with
-  what it requires. The page code is left out, since it changes no outcome."
+  The page code is left out, since it changes no outcome."
   []
-  (let [command-line (io/file (io/resource "cljs_patrol/dev/mutate.clj"))]
+  (let [command-line (io/file (io/resource "mutacio/main.clj"))]
     (concat [command-line]
-            (->> (.listFiles (io/file (.getParentFile command-line) "mutate"))
+            (->> (.listFiles (.getParentFile command-line))
                  (filter #(str/ends-with? (.getName ^java.io.File %) ".clj"))
-                 (sort-by #(.getName ^java.io.File %)))
-            (map #(io/file (io/resource %)) runner-src-files))))
+                 (remove #(contains? #{(.getName command-line) page-file} (.getName ^java.io.File %)))
+                 (sort-by #(.getName ^java.io.File %))))))
 
 (defn runner-version
   "Hash the runner's source files, so a change to the runner makes the next run start over, also with --iterate."

@@ -1,8 +1,8 @@
-(ns cljs-patrol.dev.mutate
+(ns mutacio.main
   "Run mutation testing from the command line: plant one bug in a namespace at a time, and check its tests notice.
 
   This namespace holds the command line and ties the jobs together; each job has its own
-  namespace under `cljs-patrol.dev.mutate.`, named in CLAUDE.md.
+  namespace under `mutacio.`.
 
   The code under test changes, never the tests. A first run records which tests call each
   function. Each mutant changes one definition: it swaps one symbol or literal, such as `when`
@@ -13,18 +13,18 @@
   that cannot be read or compiled is unviable, and one whose tests run too long timed out;
   neither is scored."
   (:require
-   [cljs-patrol.dev.mutate.apply :as apply]
-   [cljs-patrol.dev.mutate.cache :as cache]
-   [cljs-patrol.dev.mutate.error :as error]
-   [cljs-patrol.dev.mutate.forms :as forms]
-   [cljs-patrol.dev.mutate.git :as git]
-   [cljs-patrol.dev.mutate.guard :as guard]
-   [cljs-patrol.dev.mutate.report :as report]
-   [cljs-patrol.dev.mutate.run :as run]
    [clojure.java.io :as io]
    [clojure.pprint :as pprint]
    [clojure.string :as str]
-   [clojure.tools.cli :as cli])
+   [clojure.tools.cli :as cli]
+   [mutacio.apply :as apply]
+   [mutacio.cache :as cache]
+   [mutacio.error :as error]
+   [mutacio.forms :as forms]
+   [mutacio.git :as git]
+   [mutacio.guard :as guard]
+   [mutacio.report :as report]
+   [mutacio.run :as run])
   (:gen-class))
 
 (defn- source-file [ns-sym]
@@ -137,14 +137,14 @@
                                                        :since since))))
       (println (str "Report written to " report)))
     (when html
-      (spit html ((requiring-resolve 'cljs-patrol.dev.mutate-html/page) summary {:target target
-                                                                                 :file (apply/relative-path file)
-                                                                                 :source source
-                                                                                 :test-nss test-nss
-                                                                                 :test-names (->> (run/test-vars-of test-nss)
-                                                                                                  (map report/test-name)
-                                                                                                  sort)
-                                                                                 :since since}))
+      (spit html ((requiring-resolve 'mutacio.html/page) summary {:target target
+                                                                  :file (apply/relative-path file)
+                                                                  :source source
+                                                                  :test-nss test-nss
+                                                                  :test-names (->> (run/test-vars-of test-nss)
+                                                                                   (map report/test-name)
+                                                                                   sort)
+                                                                  :since since}))
       (println (str "HTML report written to " html)))
     summary))
 

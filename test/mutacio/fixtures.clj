@@ -1,11 +1,11 @@
-(ns cljs-patrol.dev.mutate.fixtures
+(ns mutacio.fixtures
   "A target namespace and its tests loaded from text, and a temporary directory, for the mutation runner's tests."
   (:require
-   [cljs-patrol.dev.mutate.git :as git]
-   [cljs-patrol.dev.mutate.run :as run]
-   [cljs-patrol.temp-dir :as temp-dir]
    [clojure.java.io :as io]
-   [clojure.java.shell :as shell]))
+   [clojure.java.shell :as shell]
+   [mutacio.git :as git]
+   [mutacio.run :as run]
+   [mutacio.temp-dir :as temp-dir]))
 
 (defn sample-ns
   "Create a namespace that refers clojure.core, as a file's ns form would."
@@ -15,28 +15,28 @@
   ns-sym)
 
 (def target-source
-  (str "(ns cljs-patrol.dev.mutate.fixtures.target)\n"
+  (str "(ns mutacio.fixtures.target)\n"
        "(defn ^:checked positive? [x] (> x 0))\n"
        "(defn label [x] (if (positive? x) :up :down))\n"
        "(defn unused [x] (when x 1))\n"))
 
 (def target-tests
-  (str "(ns cljs-patrol.dev.mutate.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-       " [cljs-patrol.dev.mutate.fixtures.target :as target]))\n"
+  (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
+       " [mutacio.fixtures.target :as target]))\n"
        "(deftest labels (is (= :up (target/label 1))))\n"))
 
 (defn with-target
   ([tests f] (with-target target-source tests f))
   ([source tests f]
-   (sample-ns 'cljs-patrol.dev.mutate.fixtures.target)
-   (sample-ns 'cljs-patrol.dev.mutate.fixtures.target-test)
+   (sample-ns 'mutacio.fixtures.target)
+   (sample-ns 'mutacio.fixtures.target-test)
    (try
-     (run/load-text 'cljs-patrol.dev.mutate.fixtures.target source)
-     (run/load-text 'cljs-patrol.dev.mutate.fixtures.target-test tests)
+     (run/load-text 'mutacio.fixtures.target source)
+     (run/load-text 'mutacio.fixtures.target-test tests)
      (f)
      (finally
-       (remove-ns 'cljs-patrol.dev.mutate.fixtures.target)
-       (remove-ns 'cljs-patrol.dev.mutate.fixtures.target-test)))))
+       (remove-ns 'mutacio.fixtures.target)
+       (remove-ns 'mutacio.fixtures.target-test)))))
 
 (defn with-temp-dir
   "Call `f` with a new temporary directory, and delete the directory after."

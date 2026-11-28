@@ -1,4 +1,4 @@
-(ns cljs-patrol.dev.mutate.guard
+(ns mutacio.guard
   "Find the files that a mutant adds, changes or deletes in the working directory, which the runner cannot undo.
 
   The tests of a mutant can change files, and so can its form while it loads. After each mutant
@@ -6,10 +6,10 @@
   change of each file, with the reference: the last snapshot with no change, which is the one
   after the baseline at first. The snapshot skips what git ignores."
   (:require
-   [cljs-patrol.dev.mutate.cache :as cache]
-   [cljs-patrol.dev.mutate.git :as git]
    [clojure.java.io :as io]
-   [clojure.string :as str])
+   [clojure.string :as str]
+   [mutacio.cache :as cache]
+   [mutacio.git :as git])
   (:import
    [java.io IOException]
    [java.nio.file AccessDeniedException DirectoryIteratorException Files LinkOption NoSuchFileException Path]

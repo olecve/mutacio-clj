@@ -1,48 +1,48 @@
-(ns cljs-patrol.dev.mutate.run-test
+(ns mutacio.run-test
   (:require
-   [cljs-patrol.dev.mutate.cache :as cache]
-   [cljs-patrol.dev.mutate.fixtures :as fixtures]
-   [cljs-patrol.dev.mutate.forms :as forms]
-   [cljs-patrol.dev.mutate.guard :as guard]
-   [cljs-patrol.dev.mutate.run :as run]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is]]))
+   [clojure.test :refer [deftest is]]
+   [mutacio.cache :as cache]
+   [mutacio.fixtures :as fixtures]
+   [mutacio.forms :as forms]
+   [mutacio.guard :as guard]
+   [mutacio.run :as run]))
 
 (deftest load-outcome-tells-unviable-from-killed
-  (fixtures/sample-ns 'cljs-patrol.dev.mutate.fixtures.load)
+  (fixtures/sample-ns 'mutacio.fixtures.load)
   (try
-    (is (= :unviable (run/load-outcome #(run/load-text 'cljs-patrol.dev.mutate.fixtures.load "(foo")))
+    (is (= :unviable (run/load-outcome #(run/load-text 'mutacio.fixtures.load "(foo")))
         "unreadable")
-    (is (= :unviable (run/load-outcome #(run/load-text 'cljs-patrol.dev.mutate.fixtures.load
+    (is (= :unviable (run/load-outcome #(run/load-text 'mutacio.fixtures.load
                                                        "(defn f [x] (case x true :a true :b))")))
         "uncompilable")
-    (is (= :failed (run/load-outcome #(run/load-text 'cljs-patrol.dev.mutate.fixtures.load "(def x (/ 1 0))")))
+    (is (= :failed (run/load-outcome #(run/load-text 'mutacio.fixtures.load "(def x (/ 1 0))")))
         "throws while it loads")
-    (is (nil? (run/load-outcome #(run/load-text 'cljs-patrol.dev.mutate.fixtures.load "(def y 1)"))))
-    (finally (remove-ns 'cljs-patrol.dev.mutate.fixtures.load))))
+    (is (nil? (run/load-outcome #(run/load-text 'mutacio.fixtures.load "(def y 1)"))))
+    (finally (remove-ns 'mutacio.fixtures.load))))
 
 (deftest reader-conditionals-load-as-clojure
-  (fixtures/sample-ns 'cljs-patrol.dev.mutate.fixtures.sample)
+  (fixtures/sample-ns 'mutacio.fixtures.sample)
   (try
-    (run/load-text 'cljs-patrol.dev.mutate.fixtures.sample "(def platform #?(:clj :jvm :cljs :js))")
-    (is (= :jvm @(ns-resolve 'cljs-patrol.dev.mutate.fixtures.sample 'platform)))
-    (finally (remove-ns 'cljs-patrol.dev.mutate.fixtures.sample))))
+    (run/load-text 'mutacio.fixtures.sample "(def platform #?(:clj :jvm :cljs :js))")
+    (is (= :jvm @(ns-resolve 'mutacio.fixtures.sample 'platform)))
+    (finally (remove-ns 'mutacio.fixtures.sample))))
 
 (def ^:private validation-tests
   "A test namespace whose only assertion catches every exception, as `(thrown? Throwable …)` does."
-  (str "(ns cljs-patrol.dev.mutate.fixtures.thrown (:require [clojure.test :refer [deftest is]]))\n"
+  (str "(ns mutacio.fixtures.thrown (:require [clojure.test :refer [deftest is]]))\n"
        "(def validate (fn [x] (when-not (pos? x) (throw (ex-info \"no\" {})))))\n"
        "(deftest rejects-zero (is (thrown? Throwable (validate 0))))\n"))
 
 (deftest failure-inside-thrown-assertion-still-kills
-  (fixtures/sample-ns 'cljs-patrol.dev.mutate.fixtures.thrown)
+  (fixtures/sample-ns 'mutacio.fixtures.thrown)
   (try
-    (run/load-text 'cljs-patrol.dev.mutate.fixtures.thrown validation-tests)
-    (is (= :passed (:outcome (run/run-tests ['cljs-patrol.dev.mutate.fixtures.thrown] 10000))))
-    (run/load-text 'cljs-patrol.dev.mutate.fixtures.thrown "(def validate (fn [_] nil))")
-    (is (= :failed (:outcome (run/run-tests ['cljs-patrol.dev.mutate.fixtures.thrown] 10000)))
+    (run/load-text 'mutacio.fixtures.thrown validation-tests)
+    (is (= :passed (:outcome (run/run-tests ['mutacio.fixtures.thrown] 10000))))
+    (run/load-text 'mutacio.fixtures.thrown "(def validate (fn [_] nil))")
+    (is (= :failed (:outcome (run/run-tests ['mutacio.fixtures.thrown] 10000)))
         "thrown? assertion that fails is recorded before its catch can swallow it")
-    (finally (remove-ns 'cljs-patrol.dev.mutate.fixtures.thrown))))
+    (finally (remove-ns 'mutacio.fixtures.thrown))))
 
 (deftest coverage-records-calls-made-on-worker-threads
   (fixtures/with-target (str fixtures/target-tests
@@ -50,16 +50,16 @@
                              " (.start (Thread. #(deliver p (target/label 0))))"
                              " (is (= :down @p))))\n")
     (fn []
-      (let [{:keys [tests recorded]} (run/coverage 'cljs-patrol.dev.mutate.fixtures.target
+      (let [{:keys [tests recorded]} (run/coverage 'mutacio.fixtures.target
                                                    ["positive?" "label" "unused"]
-                                                   ['cljs-patrol.dev.mutate.fixtures.target-test]
+                                                   ['mutacio.fixtures.target-test]
                                                    10000)
-            test-var #(ns-resolve 'cljs-patrol.dev.mutate.fixtures.target-test %)]
+            test-var #(ns-resolve 'mutacio.fixtures.target-test %)]
         (is (= #{"positive?" "label" "unused"} recorded))
         (is (= #{(test-var 'labels) (test-var 'on-thread)} (get tests "label"))
             "call on a raw thread is recorded")
         (is (nil? (get tests "unused")))
-        (is (= :up ((ns-resolve 'cljs-patrol.dev.mutate.fixtures.target 'label) 1))
+        (is (= :up ((ns-resolve 'mutacio.fixtures.target 'label) 1))
             "vars are restored")
         (is (fn? (:test (meta (test-var 'labels))))
             "tests are restored")))))
@@ -92,14 +92,14 @@
        "(deftest all-labels (labels) (is (= :up (target/label 2))))\n"))
 
 (defn- coverage-of []
-  (run/coverage 'cljs-patrol.dev.mutate.fixtures.target ["positive?" "label" "unused"]
-                ['cljs-patrol.dev.mutate.fixtures.target-test] 10000))
+  (run/coverage 'mutacio.fixtures.target ["positive?" "label" "unused"]
+                ['mutacio.fixtures.target-test] 10000))
 
 (deftest coverage-tells-fixture-calls-and-nested-tests
   (fixtures/with-target coverage-tests
     (fn []
       (let [{:keys [tests reached-outside hooked?]} (coverage-of)
-            test-var #(ns-resolve 'cljs-patrol.dev.mutate.fixtures.target-test %)]
+            test-var #(ns-resolve 'mutacio.fixtures.target-test %)]
         (is (contains? reached-outside "positive?")
             "call from a fixture is reached outside a test")
         (is (contains? (get tests "label") (test-var 'all-labels))
@@ -116,8 +116,8 @@
 (deftest test-plan-runs-every-test-when-selection-is-unsafe
   (fixtures/with-target state-tests
     (fn []
-      (let [test-var #(ns-resolve 'cljs-patrol.dev.mutate.fixtures.target-test %)
-            context (fn [covered] {:test-nss ['cljs-patrol.dev.mutate.fixtures.target-test]
+      (let [test-var #(ns-resolve 'mutacio.fixtures.target-test %)
+            context (fn [covered] {:test-nss ['mutacio.fixtures.target-test]
                                    :timeout-ms 10000
                                    :select? true
                                    :covered covered
@@ -152,25 +152,25 @@
 (deftest coverage-notices-a-test-ns-hook
   (fixtures/with-target (str fixtures/target-tests "(defn test-ns-hook [] (labels))\n")
     (fn []
-      (fixtures/sample-ns 'cljs-patrol.dev.mutate.fixtures.plain-test)
+      (fixtures/sample-ns 'mutacio.fixtures.plain-test)
       (try
-        (is (true? (:hooked? (run/coverage 'cljs-patrol.dev.mutate.fixtures.target ["label"]
-                                           ['cljs-patrol.dev.mutate.fixtures.plain-test
-                                            'cljs-patrol.dev.mutate.fixtures.target-test]
+        (is (true? (:hooked? (run/coverage 'mutacio.fixtures.target ["label"]
+                                           ['mutacio.fixtures.plain-test
+                                            'mutacio.fixtures.target-test]
                                            10000)))
             "one hooked namespace among several is enough")
-        (finally (remove-ns 'cljs-patrol.dev.mutate.fixtures.plain-test))))))
+        (finally (remove-ns 'mutacio.fixtures.plain-test))))))
 
 (deftest test-plan-notices-tests-that-loop-without-a-mutation
   (fixtures/with-target (str fixtures/target-tests
                              "(def release (atom false))\n"
                              "(deftest spins (while (not @release)) (is true))\n")
     (fn []
-      (let [release @(ns-resolve 'cljs-patrol.dev.mutate.fixtures.target-test 'release)
-            spins (ns-resolve 'cljs-patrol.dev.mutate.fixtures.target-test 'spins)]
+      (let [release @(ns-resolve 'mutacio.fixtures.target-test 'release)
+            spins (ns-resolve 'mutacio.fixtures.target-test 'spins)]
         (try
           (is (= {:kind :stuck}
-                 (run/test-plan {:test-nss ['cljs-patrol.dev.mutate.fixtures.target-test]
+                 (run/test-plan {:test-nss ['mutacio.fixtures.target-test]
                                  :timeout-ms 200
                                  :select? true
                                  :covered {:tests {"label" #{spins}}
@@ -184,32 +184,32 @@
                              "(deftest inner (is (= :down (target/label 1))))\n"
                              "(deftest outer (inner))\n")
     (fn []
-      (is (= "cljs-patrol.dev.mutate.fixtures.target-test/inner"
-             (-> (run/run-tests ['cljs-patrol.dev.mutate.fixtures.target-test]
+      (is (= "mutacio.fixtures.target-test/inner"
+             (-> (run/run-tests ['mutacio.fixtures.target-test]
                                 5000
-                                [(ns-resolve 'cljs-patrol.dev.mutate.fixtures.target-test 'outer)])
+                                [(ns-resolve 'mutacio.fixtures.target-test 'outer)])
                  :killed-by
                  symbol
                  str))
           "failure inside nested test names that test"))))
 
 (deftest run-all-stops-at-mutant-whose-tests-keep-running
-  (fixtures/with-target (str "(ns cljs-patrol.dev.mutate.fixtures.target)\n"
+  (fixtures/with-target (str "(ns mutacio.fixtures.target)\n"
                              "(defn done? [] true)\n")
-    (str "(ns cljs-patrol.dev.mutate.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-         " [cljs-patrol.dev.mutate.fixtures.target :as target]))\n"
+    (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
+         " [mutacio.fixtures.target :as target]))\n"
          "(def release (atom false))\n"
          "(deftest waits (while (not (or (target/done?) @release))) (is true))\n")
     (fn []
-      (let [release @(ns-resolve 'cljs-patrol.dev.mutate.fixtures.target-test 'release)
-            source (str "(ns cljs-patrol.dev.mutate.fixtures.target)\n"
+      (let [release @(ns-resolve 'mutacio.fixtures.target-test 'release)
+            source (str "(ns mutacio.fixtures.target)\n"
                         "(defn done? [] true)\n")]
         (try
           (let [{:keys [stopped unreached stop-reason]}
                 (binding [*out* (java.io.StringWriter.)]
-                  (run/run-all {:target 'cljs-patrol.dev.mutate.fixtures.target
+                  (run/run-all {:target 'mutacio.fixtures.target
                                 :file "target.clj"
-                                :test-nss ['cljs-patrol.dev.mutate.fixtures.target-test]
+                                :test-nss ['mutacio.fixtures.target-test]
                                 :timeout-ms 200
                                 :select? false
                                 :covered {}
@@ -227,14 +227,14 @@
                              "(def release (atom false))\n"
                              "(deftest spins (while (not @release)) (is true))\n")
     (fn []
-      (let [release @(ns-resolve 'cljs-patrol.dev.mutate.fixtures.target-test 'release)
-            spins (ns-resolve 'cljs-patrol.dev.mutate.fixtures.target-test 'spins)]
+      (let [release @(ns-resolve 'mutacio.fixtures.target-test 'release)
+            spins (ns-resolve 'mutacio.fixtures.target-test 'spins)]
         (try
           (let [{:keys [stop-reason results unreached]}
                 (binding [*out* (java.io.StringWriter.)]
-                  (run/run-all {:target 'cljs-patrol.dev.mutate.fixtures.target
+                  (run/run-all {:target 'mutacio.fixtures.target
                                 :file "target.clj"
-                                :test-nss ['cljs-patrol.dev.mutate.fixtures.target-test]
+                                :test-nss ['mutacio.fixtures.target-test]
                                 :timeout-ms 200
                                 :select? true
                                 :covered {:tests {"label" #{spins}}
@@ -283,15 +283,15 @@
     (guard/start root #{} snapshot snapshot false)))
 
 (def ^:private arming-source
-  (str "(ns cljs-patrol.dev.mutate.fixtures.target)\n"
+  (str "(ns mutacio.fixtures.target)\n"
        "(def armed (atom false))\n"
        "(def step (do (when @armed (throw (ex-info \"restore fails\" {}))) inc))\n"))
 
 (defn- arming-tests
   "Return tests that arm the target, so restoring `step` fails, and write a file into `root` when `write?`."
   [root write?]
-  (str "(ns cljs-patrol.dev.mutate.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-       " [cljs-patrol.dev.mutate.fixtures.target :as target]))\n"
+  (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
+       " [mutacio.fixtures.target :as target]))\n"
        "(deftest arms (reset! target/armed true)"
        (when write? (str " (spit (java.io.File. " (pr-str (str root)) " \"note.txt\") \"x\")"))
        " (is true))\n"))
@@ -303,9 +303,9 @@
   [root {:keys [mutants]
          :as options}]
   (binding [*out* (java.io.StringWriter.)]
-    (run/run-all (merge {:target 'cljs-patrol.dev.mutate.fixtures.target
+    (run/run-all (merge {:target 'mutacio.fixtures.target
                          :file "target.clj"
-                         :test-nss ['cljs-patrol.dev.mutate.fixtures.target-test]
+                         :test-nss ['mutacio.fixtures.target-test]
                          :timeout-ms 5000
                          :select? false
                          :covered {}
@@ -353,15 +353,15 @@
                 "no test ran, so no test folder to fix")))))))
 
 (def ^:private unviable-source
-  (str "(ns cljs-patrol.dev.mutate.fixtures.target)\n"
+  (str "(ns mutacio.fixtures.target)\n"
        "(defn pick [x] (case x true :yes false :no))\n"))
 
 (deftest run-all-takes-no-snapshot-after-unviable-mutant
   (fixtures/with-temp-dir
     (fn [root]
       (fixtures/with-target unviable-source
-        (str "(ns cljs-patrol.dev.mutate.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-             " [cljs-patrol.dev.mutate.fixtures.target :as target]))\n"
+        (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
+             " [mutacio.fixtures.target :as target]))\n"
              "(deftest picks (is (= :yes (target/pick true))))\n")
         (fn []
           (let [guard (guard-on root)
@@ -384,20 +384,20 @@
             (is (str/starts-with? stopped "restoring step failed"))))))))
 
 (def ^:private done-source
-  (str "(ns cljs-patrol.dev.mutate.fixtures.target)\n"
+  (str "(ns mutacio.fixtures.target)\n"
        "(defn done? [] true)\n"))
 
 (deftest run-all-tells-changed-files-of-mutant-whose-tests-still-run
   (fixtures/with-temp-dir
     (fn [root]
       (fixtures/with-target done-source
-        (str "(ns cljs-patrol.dev.mutate.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
-             " [cljs-patrol.dev.mutate.fixtures.target :as target]))\n"
+        (str "(ns mutacio.fixtures.target-test (:require [clojure.test :refer [deftest is]]"
+             " [mutacio.fixtures.target :as target]))\n"
              "(def release (atom false))\n"
              "(deftest waits (spit (java.io.File. " (pr-str (str root)) " \"note.txt\") \"x\")"
              " (while (not (or (target/done?) @release))) (is true))\n")
         (fn []
-          (let [release @(ns-resolve 'cljs-patrol.dev.mutate.fixtures.target-test 'release)]
+          (let [release @(ns-resolve 'mutacio.fixtures.target-test 'release)]
             (try
               (let [{:keys [stop-reason stopped]}
                     (run-guarded root {:timeout-ms 200

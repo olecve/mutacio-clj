@@ -1,12 +1,12 @@
-(ns cljs-patrol.dev.mutate.guard-test
+(ns mutacio.guard-test
   (:require
-   [cljs-patrol.dev.mutate.fixtures :as fixtures]
-   [cljs-patrol.dev.mutate.git :as git]
-   [cljs-patrol.dev.mutate.guard :as guard]
    [clojure.java.io :as io]
    [clojure.java.shell :as shell]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is]]))
+   [clojure.test :refer [deftest is]]
+   [mutacio.fixtures :as fixtures]
+   [mutacio.git :as git]
+   [mutacio.guard :as guard]))
 
 (defn- set-time! [dir path millis] (.setLastModified (io/file dir path) millis))
 

@@ -1,8 +1,8 @@
-(ns cljs-patrol.dev.mutate.report-test
+(ns mutacio.report-test
   (:require
-   [cljs-patrol.dev.mutate.report :as report]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is]]))
+   [clojure.test :refer [deftest is]]
+   [mutacio.report :as report]))
 
 (deftest summary-counts-each-definition-and-names-the-rest
   (let [summary (report/summarize {:defs-in-scope ["a" "b" "c" "e"]
