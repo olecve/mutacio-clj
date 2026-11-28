@@ -50,7 +50,7 @@
                   :outcome :timeout}]]
     (is (= ["a   .   1/1 killed  [1/3]"
             "bb  .   1/1 killed  [2/3]"
-            "a   T   0/1 killed, 1 timed out  [3/3]"]
+            "a   T   1/2 killed, 1 timed out  [3/3]"]
            (take 3 (str/split-lines (run-output results results)))))))
 
 (deftest a-run-that-stops-early-ends-its-line-and-counts-what-ran
@@ -107,3 +107,16 @@
                                                 [{:def "a"
                                                   :outcome :failed}]))))
         "a result from the cache counts, for its own definition only")))
+
+(deftest a-definition-that-comes-back-ends-with-the-counts-of-the-report
+  (let [results [{:def "a"
+                  :outcome :no-coverage}
+                 {:def "b"
+                  :outcome :passed}
+                 {:def "a"
+                  :outcome :timeout}]]
+    (is (= ["a  N   0/1 killed, 1 no coverage  [1/3]"
+            "b  S   0/1 killed, 1 survived  [2/3]"
+            "a  T   0/2 killed, 1 survived, 1 timed out  [3/3]"]
+           (take 3 (str/split-lines (run-output results results))))
+        "the timeout shows the tests reach a, after its first line ended")))

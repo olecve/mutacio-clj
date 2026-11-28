@@ -51,13 +51,13 @@
            :done 0
            :def nil
            :outcomes []
+           :by-def {}
            :reached (report/reached-defs reused)})))
 
 (defn- end-line! [state]
-  (let [{:keys [def outcomes marks-width done total reached]} @state
-        counted (if (contains? reached def)
-                  (replace {:no-coverage :passed} outcomes)
-                  outcomes)]
+  (let [{:keys [def outcomes by-def marks-width done total reached]} @state
+        counted (cond->> (get by-def def)
+                  (contains? reached def) (replace {:no-coverage :passed}))]
     (when def
       (println (str (str/join (repeat (- marks-width (count outcomes)) " "))
                     "  " (counts-text counted) "  [" done "/" total "]")))))
@@ -65,9 +65,11 @@
 (defn record!
   "Print the mark of `result`, after the name of its definition when it starts a new line.
 
-  The counts at the end of a line follow the report: in a definition that the tests reach, a
-  mutant with no coverage survived. Its mark stays `N`: a later mutant may show that the tests reach
-  the definition only after the mark is printed."
+  The counts at the end of a line are of all the mutants of its definition so far, so a
+  definition that comes back on a later line, such as for a stuck mutant that runs last, ends
+  with the counts of the report. They follow the report too: in a definition that the tests
+  reach, a mutant with no coverage survived. Its mark stays `N`: a later mutant may show that the
+  tests reach the definition only after the mark is printed."
   [state {:keys [def outcome]
           :as result}]
   (when (not= def (:def @state))
@@ -78,6 +80,7 @@
   (flush)
   (swap! state #(-> %
                     (update :outcomes conj outcome)
+                    (update-in [:by-def def] (fnil conj []) outcome)
                     (update :done inc)
                     (update :reached into (report/reached-defs [result])))))
 

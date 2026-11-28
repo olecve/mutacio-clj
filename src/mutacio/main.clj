@@ -18,7 +18,8 @@
    [mutacio.run :as run])
   (:import
    (java.io File)
-   (java.nio.file LinkOption))
+   (java.nio.file LinkOption)
+   (java.util Locale))
   (:gen-class))
 
 (defn- source-file [ns-sym]
@@ -77,7 +78,8 @@
         {:keys [ms covered note]} (when baseline?
                                     (run/baseline target def-names test-nss timeout))
         _ (when ms
-            (println (format "Baseline passed in %.1f s." (/ (- (System/nanoTime) baseline-start) 1e9))))
+            (println (String/format Locale/ROOT "Baseline passed in %.1f s."
+                                    (to-array [(/ (- (System/nanoTime) baseline-start) 1e9)]))))
         git-ignored (when before-baseline (git/ignored-paths guard-root))
         _ (when (and before-baseline (nil? git-ignored)) (println guard/no-git-note))
         file-guard (when before-baseline
