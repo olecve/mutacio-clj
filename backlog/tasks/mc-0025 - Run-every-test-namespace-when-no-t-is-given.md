@@ -1,11 +1,12 @@
 ---
 id: MC-0025
 title: "Run every test namespace when no -t is given"
-status: Next
+status: Done
 labels: ["cli"]
 created_date: "2026-11-28"
 updated_date: "2026-11-28"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/1
 ---
 
 ## Description
