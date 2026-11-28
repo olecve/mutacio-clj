@@ -118,15 +118,12 @@ up to 10 paths, files first, says when that mutant's tests still run after the t
 not undo them. That mutant is not listed as unreached, and the cache drops its outcome: from the store, and from the
 cache file when the file holds one with the mutant's id or place, which `--iterate` matches. The file is then written
 again without that outcome, the rest as it was, also in a `--fresh` or start-over run; it is not written when it holds
-none.
-[ADR 0011](https://github.com/olecve/cljs-patrol/blob/c72792b2ccad935207813dbfaec48e953aab07cc/docs/adr/0011-mutation-test-stop-when-a-test-changes-a-file.md)
-and
-[ADR 0012](https://github.com/olecve/cljs-patrol/blob/c72792b2ccad935207813dbfaec48e953aab07cc/docs/adr/0012-mutation-test-guard-skips-what-git-ignores.md)
-record why. The runner's own tests take a temporary folder from `mutacio.temp-dir`, which asks the JDK for a new one
-each call, so a mutant cannot change where it is: `create-dir` with `delete-dir!`, `with-dir`, or `file-path` with the
-fixture `delete-created`. A run exits 0 when nothing survives, 1 when something survives or has no coverage, and 2 when
-it cannot start or stops early. A value a `def` computes when the namespace loads keeps the original, so a mutant only
-it reaches survives.
+none. [ADR 0007](adr/0007-mutation-test-stop-when-a-test-changes-a-file.md) and
+[ADR 0008](adr/0008-mutation-test-guard-skips-what-git-ignores.md) record why. The runner's own tests take a temporary
+folder from `mutacio.temp-dir`, which asks the JDK for a new one each call, so a mutant cannot change where it is:
+`create-dir` with `delete-dir!`, `with-dir`, or `file-path` with the fixture `delete-created`. A run exits 0 when
+nothing survives, 1 when something survives or has no coverage, and 2 when it cannot start or stops early. A value a
+`def` computes when the namespace loads keeps the original, so a mutant only it reaches survives.
 
 ## Code
 

@@ -24,11 +24,11 @@ The runner reads and writes real files and runs git, so the choice matters for i
 ### Fix
 
 ```text
-ADR 0001: keep java.io, or move to java.nio.file.Path as cljs-patrol did
+ADR 0009: keep java.io, or move to java.nio.file.Path as cljs-patrol did
 ```
 
 ### Notes
 
-Record the decision as this repository's ADR 0001.
+Record the decision as this repository's ADR 0009.
 
 <!-- SECTION:DESCRIPTION:END -->
