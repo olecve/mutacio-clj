@@ -1,12 +1,13 @@
 ---
 id: MC-0028
 title: "Skip #_ forms when finding a definition's name, dispatch value and arities"
-status: Review
+status: Done
 labels: ["operators", "bug"]
 priority: medium
 created_date: "2026-11-28"
 updated_date: "2026-11-28"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/7
 ---
 
 ## Description
