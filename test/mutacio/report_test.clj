@@ -355,6 +355,27 @@
                      "\nStopped early: A test kept running.\n"))
   (is (not (str/includes? (report-of {}) "Stopped early:"))))
 
+(deftest report-lists-ignored-mutants-only-when-there-are-some
+  (is (str/includes? (report-of {:ignored [{:def "f"
+                                            :row 3
+                                            :col 4
+                                            :from "if"
+                                            :to "if-not"
+                                            :reason "wraps a JDK call"}]})
+                     "\nIgnored, with a skip marker:\n  3:4  if -> if-not  in f: wraps a JDK call\n"))
+  (is (not (str/includes? (report-of {:ignored []}) "Ignored, with a skip marker:"))))
+
+(deftest apply-command-names-the-target-and-the-mutant-for-a-shell
+  (is (= "clojure -M:test:mutate x.target --apply '3:4:if'"
+         (report/apply-command "x.target" {:row 3
+                                           :col 4
+                                           :from "if"}))))
+
+(deftest format-percent-gives-a-whole-percent-or-n-a
+  (is (= "67%" (report/format-percent 2/3)))
+  (is (= "100%" (report/format-percent 1)))
+  (is (= "n/a" (report/format-percent nil))))
+
 (deftest report-tags-functions-without-coverage
   (let [never-run (fn [function tag] {:def function
                                       :row 1
