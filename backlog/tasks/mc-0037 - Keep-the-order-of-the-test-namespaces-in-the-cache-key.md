@@ -1,12 +1,13 @@
 ---
 id: MC-0037
 title: "Keep the order of the test namespaces in the cache key"
-status: Review
+status: Done
 labels: ["cache", "bug"]
 priority: medium
 created_date: "2026-11-28"
 updated_date: "2026-11-28"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/9
 ---
 
 ## Description
