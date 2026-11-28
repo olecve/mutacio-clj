@@ -1,11 +1,12 @@
 ---
 id: MC-0047
 title: "Kill the surviving mutants of html"
-status: Review
+status: Done
 labels: ["tests"]
 created_date: "2026-11-28"
 updated_date: "2026-11-28"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/8
 ---
 
 ## Description
