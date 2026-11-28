@@ -1,12 +1,13 @@
 ---
 id: MC-0026
 title: "Keep spec instrumentation when a mutant is evaluated and restored"
-status: Review
+status: Done
 labels: ["run", "bug"]
 priority: high
 created_date: "2026-11-28"
 updated_date: "2026-11-28"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/6
 ---
 
 ## Description
