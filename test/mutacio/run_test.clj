@@ -225,7 +225,8 @@
 (deftest of-namespace-matches-functions-and-types-of-that-namespace-only
   (fixtures/with-target (str "(ns mutacio.fixtures.target)\n"
                              "(deftype Runner [])\n"
-                             "(defrecord Point [x])\n")
+                             "(defrecord Point [x])\n"
+                             "(deftype Worker$Impl [])\n")
     "(ns mutacio.fixtures.target-test)\n"
     (fn []
       (let [code (run/namespace-code 'mutacio.fixtures.target)
@@ -235,6 +236,8 @@
         (is (of-target? "mutacio.fixtures.target.Runner") "a deftype")
         (is (of-target? "mutacio.fixtures.target.Point") "a defrecord")
         (is (of-target? "mutacio.fixtures.target.Runner$fn__12") "a function in a type's method")
+        (is (of-target? "mutacio.fixtures.target.Worker$Impl") "a type with a $ in its name")
+        (is (not (of-target? "mutacio.fixtures.target.Point2")) "a class whose name only starts like a type's")
         (is (not (of-target? "mutacio.fixtures.target.inner$f")) "a function of a child namespace")
         (is (not (of-target? "mutacio.fixtures.target.Other")) "a class the namespace does not define")
         (is (not (of-target? "mutacio.fixtures.target_test$f")) "a namespace whose name only starts the same")

@@ -61,7 +61,7 @@
   "True when the class named `class-name` holds code of a namespace, given its [[namespace-code]]."
   [class-name {:keys [fn-prefix types]}]
   (or (str/starts-with? class-name fn-prefix)
-      (contains? types (first (str/split class-name #"\$")))))
+      (some #(or (= class-name %) (str/starts-with? class-name (str % "$"))) types)))
 
 (defn- busy-threads
   "Return the threads, other than this one, that run code of a namespace in `watched`, from [[namespace-code]]."
