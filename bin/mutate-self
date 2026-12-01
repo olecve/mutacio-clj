@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+# Mutation-test mutacio's own code with the runner, one namespace at a time, against every test.
+# Extra options, such as --fresh, go to each run. Exit 1 when any run has a survivor or fails.
+#
+# A mutant of run, cache, guard or git can break the runner that tests it (MC-0024), so those are
+# left out. MC-0006 is to replace this script with several targets in the runner.
+
+set -u
+cd "$(dirname "$0")/.." || exit 2
+
+targets=(
+  "mutacio.apply"
+  "mutacio.error"
+  "mutacio.forms"
+  "mutacio.html"
+  "mutacio.parser"
+  "mutacio.progress"
+  "mutacio.report"
+  "mutacio.main"
+)
+
+failed=()
+for run in "${targets[@]}"; do
+  echo "== $run"
+  if ! clojure -M:test:mutate "$run" "$@"; then
+    failed+=("$run")
+  fi
+done
+
+echo
+if ((${#failed[@]})); then
+  echo "Not every mutant was caught in: ${failed[*]}"
+  exit 1
+fi
+echo "Every mutant was caught."
