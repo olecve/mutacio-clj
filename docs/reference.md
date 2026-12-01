@@ -140,6 +140,14 @@ plain text, so CI logs read the same as a terminal.
 The console report has a row per definition with its counts and the two scores. It names what was not mutated or has no
 coverage and why, and lists every survivor, unviable and timed-out mutant with its source line.
 
+It also lists, under "Killed only by the tests of other namespaces", each killed mutant that the target's own test
+namespace does not kill, with the test that did. The own test namespace is the target's name with `-test`, such as
+`app.core-test` for `app.core`, when `-t` or `-d` gives it. When a test of another namespace kills a mutant, the runner
+runs the own namespace's tests on it again: the ones selected for its function, or all of them when the function runs
+every test. When they pass, the mutant gets `:own-tests-passed? true` in the EDN report and the cache. A run of every
+test skips the second run when the own namespace came first and passed. Such a mutant still counts as killed, and the
+page lists it under "Caught only by the tests of other namespaces". A run without the own test namespace lists none.
+
 Survivors are grouped by line. On the first 10 lines, the line shows once before the swaps as a `- ` line, and each
 survivor shows the line after its swap as a `+ ` line, both without the indent. A line longer than 100 characters is cut
 to 100, from 40 before the swap, or earlier so the cut ends at the line end. The `- ` line shows again when a swap needs
@@ -213,8 +221,8 @@ outcomes are all reused shows the tests the baseline saw call it. The cache keep
 later run with no baseline still shows them.
 
 On unchanged sources, `--iterate` resumes: it keeps reusing the outcomes it trusts and runs no baseline when nothing is
-left. It marks those outcomes `:trusted?` and drops the name of the test that caught them. A run without `--iterate`
-runs them again.
+left. It marks those outcomes `:trusted?` and drops the name of the test that caught them, and whether only a test of
+another namespace did. A run without `--iterate` runs them again.
 
 ### Compare with the last run
 

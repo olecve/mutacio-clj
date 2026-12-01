@@ -95,6 +95,13 @@
             "call inside a nested test also belongs to the test that called it")
         (is (false? hooked?))))))
 
+(deftest own-test-ns-is-the-target-name-with-test
+  (is (= 'app.core-test (run/own-test-ns 'app.core ['app.other-test 'app.core-test])))
+  (is (= 'app.core-test (run/own-test-ns 'app.core ["app.core-test"]))
+      "a name given as a string")
+  (is (nil? (run/own-test-ns 'app.core ['app.other-test])))
+  (is (nil? (run/own-test-ns 'app.core []))))
+
 (deftest test-plan-runs-every-test-when-selection-is-unsafe
   (fixtures/with-project "state-between-tests"
     (fn []

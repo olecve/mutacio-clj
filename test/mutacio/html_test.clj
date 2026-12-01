@@ -469,3 +469,17 @@
                                        :still-open 1
                                        :not-run-before 0}))]
     (is (str/includes? (text-of html) "unused never run Still open"))))
+
+(deftest page-lists-mutants-that-only-other-namespaces-caught
+  (let [html (page (summary [(mutant "label" 5 6 "if" "if-not" :killed :killed-by "app.page-test/wide"
+                                     :own-tests-passed? true)
+                             (mutant "label" 7 8 "first" "last" :killed :killed-by "app.core-test/labels")])
+                   {:target "app.core"})
+        text (text-of html)]
+    (is (str/includes? text "Caught only by the tests of other namespaces: 1"))
+    (is (str/includes? text "The tests of app.core-test pass with these planted bugs."))
+    (is (str/includes? html "<td><a href=\"#L5\">line 5</a></td><td><code>if</code> to <code>if-not</code></td>"))
+    (is (str/includes? text "by app.page-test/wide"))
+    (is (not (str/includes? text "by app.core-test/labels"))
+        "a mutant its own tests caught is not listed"))
+  (is (not (str/includes? (page (summary mutants)) "Caught only by the tests of other namespaces"))))

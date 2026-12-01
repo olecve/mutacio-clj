@@ -109,6 +109,10 @@ gap when no test checks those effects. The [reference](reference.md#what-it-muta
 Below the gaps are tables by function and by test, then, folded, the source with every planted bug marked, all the
 numbers, and the terms and sources.
 
+A planted bug that only a test of another namespace caught, such as an end-to-end test, is caught, but the namespace's
+own tests miss it. Both the console and the page list these under "Killed only by the tests of other namespaces". Give
+each one a test in the namespace's own test file, so the gap does not open when the far test changes.
+
 ## Watch a new test fail
 
 A test that closes a gap must fail with the planted bug in place. `--apply` writes one planted bug into the file, at the

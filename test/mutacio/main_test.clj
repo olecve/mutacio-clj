@@ -141,6 +141,51 @@
         (is (= [["label" ["mutacio.fixtures.target-test/labels"]]]
                (map (juxt :def :tests) definitions)))))))
 
+(defn- with-far-tests
+  "Load the test project `killed-elsewhere` with its second test namespace, `page-test`, call `f`, and remove them."
+  [f]
+  (fixtures/with-project "killed-elsewhere"
+    (fn []
+      (fixtures/sample-ns 'mutacio.fixtures.page-test)
+      (try
+        (run/load-text 'mutacio.fixtures.page-test
+                       (fixtures/project-file "killed-elsewhere" "test/mutacio/fixtures/page_test.clj"))
+        (f)
+        (finally
+          (remove-ns 'mutacio.fixtures.page-test))))))
+
+(defn- run-far [test-nss options]
+  (let [output (StringWriter.)
+        summary (binding [*out* output]
+                  (mutate/mutate-source 'mutacio.fixtures.target "target.clj" (fixtures/target-of "killed-elsewhere")
+                                        test-nss options))]
+    [summary (str output)]))
+
+(deftest run-marks-mutants-that-only-another-namespace-kills
+  (with-far-tests
+    (fn []
+      (doseq [test-nss [['mutacio.fixtures.target-test 'mutacio.fixtures.page-test]
+                        ['mutacio.fixtures.page-test 'mutacio.fixtures.target-test]]
+              all-tests [false true]
+              :let [[{:keys [mutants totals]} output] (run-far test-nss {:all-tests all-tests})
+                    case-name (str test-nss (when all-tests " with -a"))]]
+        (is (= {:mutants 4
+                :killed 4} (select-keys totals [:mutants :killed])) case-name)
+        (is (= [["width" "80" "mutacio.fixtures.page-test/page-is-80-wide"]]
+               (map (juxt :def :from :killed-by) (filter :own-tests-passed? mutants)))
+            case-name)
+        (is (str/includes? output (str "\nKilled only by the tests of other namespaces, not by mutacio.fixtures.target-test:\n"
+                                       "  5:16  80 -> 81  in width, by mutacio.fixtures.page-test/page-is-80-wide\n"))
+            case-name)))))
+
+(deftest run-marks-no-far-kill-without-the-own-test-namespace
+  (with-far-tests
+    (fn []
+      (let [[{:keys [mutants totals]} output] (run-far ['mutacio.fixtures.page-test] {})]
+        (is (pos? (:killed totals)))
+        (is (not-any? :own-tests-passed? mutants))
+        (is (not (str/includes? output "Killed only by the tests of other namespaces")))))))
+
 (deftest run-skips-marked-mutants
   (fixtures/with-target fixtures/target-tests
     (fn []
