@@ -51,10 +51,9 @@ clojure -M:test:mutate mutacio.main -d test-namespaces --fresh
 With no `-t`, it loads every test namespace under `test/`. Kill every mutant of the new code, or skip it with a reason.
 Delete `.mutate-cache/` after a check run if it is not wanted.
 
-A mutant counts as killed when any test fails, so a run against every test namespace hides a mutant that only an
-end-to-end test in `main_test` or `html_test` kills. Run again with `-t` set to the namespace's own test file, such as
-`clojure -M:test:mutate mutacio.report -t mutacio.report-test --fresh`, and give each mutant that survives there a test
-of its own, or a reason.
+A mutant counts as killed when any test fails. The report lists, under "Killed only by the tests of other namespaces",
+each mutant that only an end-to-end test in `main_test` or `html_test` kills, not the namespace's own test file. Give
+each one a test of its own, or a reason.
 
 Running the runner on itself is safe for `report`, `html`, `parser`, most of `forms`, and the parts of `main` that run
 before the mutation loop. A mutant in `run`, `cache`, `guard`, `git` or the loop in `main` can break the runner that
