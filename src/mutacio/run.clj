@@ -93,11 +93,13 @@
   `thrown?`, cannot hide it, and a run that failed before it timed out counts as failed. A
   timed-out thread is interrupted, but a loop that never checks for it keeps running. A
   timed-out run also returns :watched, the test namespaces and `target`, and :busy-before, the threads that already ran their code before the tests, so
-  [[stuck?]] can find a thread the tests started, such as a `future`."
+  [[stuck?]] can find a thread the tests started, such as a `future`. Given `watched-nss`, those
+  namespaces are watched in place of `test-nss`."
   ([test-nss timeout-ms] (run-tests test-nss timeout-ms nil))
   ([test-nss timeout-ms test-vars] (run-tests test-nss timeout-ms test-vars nil))
-  ([test-nss timeout-ms test-vars target]
-   (let [watched (cond-> (vec test-nss) target (conj target))
+  ([test-nss timeout-ms test-vars target] (run-tests test-nss timeout-ms test-vars target test-nss))
+  ([test-nss timeout-ms test-vars target watched-nss]
+   (let [watched (cond-> (vec watched-nss) target (conj target))
          busy-before (busy-threads watched)
          failed (atom false)
          killed-by (atom nil)
@@ -403,14 +405,17 @@
 (defn- own-tests-run
   "Run the tests of `own-ns` on the loaded mutant, and return the run.
 
-  These are the tests of `own-ns` that the mutant ran, `tests`, or every one of them when every
-  test ran. None is a pass. Every test namespace stays watched, as in the first run, since an own
-  test may start a thread that runs the code of another. They run again even when `own-ns` came
-  first, since the test that failed first may be one that a test of a later namespace called."
+  These are the tests of `own-ns` among the ones the mutant ran, `tests`, and none there is a
+  pass. With every test, the whole namespace runs, through its `test-ns-hook` when it has one.
+  Every test namespace stays watched, as in the first run, since an own test may start a thread
+  that runs the code of another. They run again even when `own-ns` came first, since the test
+  that failed first may be one that a test of a later namespace called."
   [{:keys [target test-nss]} own-ns tests timeout-ms]
-  (if-let [own-tests (seq (filter #(= own-ns (ns-of-var %)) (or tests (test-vars-of [own-ns]))))]
-    (run-tests test-nss timeout-ms own-tests target)
-    {:outcome :passed}))
+  (if tests
+    (if-let [own-tests (seq (filter #(= own-ns (ns-of-var %)) tests))]
+      (run-tests test-nss timeout-ms own-tests target)
+      {:outcome :passed})
+    (run-tests [own-ns] timeout-ms nil target test-nss)))
 
 (defn- run-mutant
   "Apply a mutant, run the tests, restore the namespace, and return the mutant with its :outcome.

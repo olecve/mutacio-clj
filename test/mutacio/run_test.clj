@@ -107,12 +107,13 @@
        (-> (str ns-sym) (str/replace "-" "_") (str/replace "." "/"))
        ".clj"))
 
-(defn- run-every-test
-  "Load the namespaces `nss` of the test project `project` in order, run every test on its mutants, call `check` with the run, and remove them.
+(defn- run-project
+  "Load the namespaces `nss` of the test project `project` in order, run its mutants, call `check` with the run, and remove them.
 
-  The tests run in the order of `test-nss`. `release` names an atom of a test namespace that ends
-  a wait of its tests, set after the run."
-  [project {:keys [nss test-nss release]} check]
+  The tests run in the order of `test-nss`: every test, or for `width` only the tests that
+  `width-tests` names. `release` names an atom of a test namespace that ends a wait of its
+  tests, set after the run."
+  [project {:keys [nss test-nss width-tests release]} check]
   (try
     (doseq [n nss]
       (fixtures/sample-ns n)
@@ -124,7 +125,10 @@
                            :timeout-ms 200
                            :select? false
                            :covered {}
-                           :plans (atom {})}
+                           :plans (atom (if width-tests
+                                          {"width" {:kind :subset
+                                                    :tests (mapv resolve width-tests)}}
+                                          {}))}
                           (:selected (forms/scope (fixtures/target-of project) {})))))
     (finally
       (when release
@@ -133,37 +137,67 @@
         (remove-ns n)))))
 
 (deftest run-all-runs-the-own-tests-again-after-a-kill-by-a-nested-test
-  (run-every-test "killed-by-nested-test"
-                  {:nss '[mutacio.fixtures.target mutacio.fixtures.helper-test
-                          mutacio.fixtures.page-test mutacio.fixtures.target-test]
-                   :test-nss '[mutacio.fixtures.page-test mutacio.fixtures.target-test mutacio.fixtures.helper-test]}
-                  (fn [{:keys [results]}]
-                    (is (seq results))
-                    (is (every? #(= 'mutacio.fixtures.helper-test/checks-the-width (symbol (:killed-by %))) results)
-                        "page-test calls the test that fails, so the run never reached target-test")
-                    (is (not-any? :own-tests-passed? results)
-                        "target-test kills each mutant too"))))
+  (run-project "killed-by-nested-test"
+               {:nss '[mutacio.fixtures.target mutacio.fixtures.helper-test
+                       mutacio.fixtures.page-test mutacio.fixtures.target-test]
+                :test-nss '[mutacio.fixtures.page-test mutacio.fixtures.target-test mutacio.fixtures.helper-test]}
+               (fn [{:keys [results]}]
+                 (is (seq results))
+                 (is (every? #(= 'mutacio.fixtures.helper-test/checks-the-width (symbol (:killed-by %))) results)
+                     "page-test calls the test that fails, so the run never reached target-test")
+                 (is (not-any? :own-tests-passed? results)
+                     "target-test kills each mutant too"))))
+
+(deftest run-all-runs-the-selected-own-tests-again
+  (run-project "killed-elsewhere"
+               {:nss '[mutacio.fixtures.target mutacio.fixtures.page-test mutacio.fixtures.target-test]
+                :test-nss '[mutacio.fixtures.page-test mutacio.fixtures.target-test]
+                :width-tests '[mutacio.fixtures.page-test/page-is-80-wide mutacio.fixtures.target-test/has-a-width]}
+               (fn [{:keys [results]}]
+                 (is (= [["body" nil] ["80" true]]
+                        (map (juxt :from :own-tests-passed?) (filter #(= "width" (:def %)) results)))
+                     "has-a-width kills nil, not 81, and page-is-80-wide does not run again"))))
+
+(deftest run-all-marks-no-far-kill-that-the-selected-own-tests-catch
+  (run-project "killed-by-nested-test"
+               {:nss '[mutacio.fixtures.target mutacio.fixtures.helper-test
+                       mutacio.fixtures.page-test mutacio.fixtures.target-test]
+                :test-nss '[mutacio.fixtures.page-test mutacio.fixtures.target-test mutacio.fixtures.helper-test]
+                :width-tests '[mutacio.fixtures.page-test/page-checks-the-width mutacio.fixtures.target-test/is-80-wide]}
+               (fn [{:keys [results]}]
+                 (is (seq results))
+                 (is (not-any? :own-tests-passed? results)))))
+
+(deftest run-all-runs-the-own-tests-again-through-their-test-ns-hook
+  (run-project "far-kill-test-ns-hook"
+               {:nss '[mutacio.fixtures.target mutacio.fixtures.wide-test mutacio.fixtures.target-test]
+                :test-nss '[mutacio.fixtures.wide-test mutacio.fixtures.target-test]}
+               (fn [{:keys [results]}]
+                 (is (seq results))
+                 (is (every? #(= 'mutacio.fixtures.wide-test/is-80-wide (symbol (:killed-by %))) results))
+                 (is (not-any? :own-tests-passed? results)
+                     "the hook of target-test makes its test check the exact width"))))
 
 (deftest run-all-skips-the-own-tests-while-the-first-run-is-stuck
-  (run-every-test "far-kill-cleanup-hangs"
-                  {:nss '[mutacio.fixtures.target mutacio.fixtures.hanging-test mutacio.fixtures.target-test]
-                   :test-nss '[mutacio.fixtures.hanging-test mutacio.fixtures.target-test]
-                   :release 'mutacio.fixtures.hanging-test/release}
-                  (fn [{:keys [results stop-reason]}]
-                    (is (= :stuck stop-reason))
-                    (is (= [[:failed true nil]] (map (juxt :outcome :stuck? :own-tests-passed?) results)))
-                    (is (false? @@(resolve 'mutacio.fixtures.target-test/ran))
-                        "the own tests never ran while the cleanup of the first run still ran"))))
+  (run-project "far-kill-cleanup-hangs"
+               {:nss '[mutacio.fixtures.target mutacio.fixtures.hanging-test mutacio.fixtures.target-test]
+                :test-nss '[mutacio.fixtures.hanging-test mutacio.fixtures.target-test]
+                :release 'mutacio.fixtures.hanging-test/release}
+               (fn [{:keys [results stop-reason]}]
+                 (is (= :stuck stop-reason))
+                 (is (= [[:failed true nil]] (map (juxt :outcome :stuck? :own-tests-passed?) results)))
+                 (is (false? @@(resolve 'mutacio.fixtures.target-test/ran))
+                     "the own tests never ran while the cleanup of the first run still ran"))))
 
 (deftest run-all-watches-every-test-namespace-while-the-own-tests-run-again
-  (run-every-test "own-test-waits-on-other-namespace"
-                  {:nss '[mutacio.fixtures.target mutacio.fixtures.waiting-test mutacio.fixtures.target-test]
-                   :test-nss '[mutacio.fixtures.waiting-test mutacio.fixtures.target-test]
-                   :release 'mutacio.fixtures.waiting-test/release}
-                  (fn [{:keys [results stop-reason]}]
-                    (is (= :stuck stop-reason)
-                        "the worker that the own test started runs the code of waiting-test")
-                    (is (= [[:failed true]] (map (juxt :outcome :stuck?) results))))))
+  (run-project "own-test-waits-on-other-namespace"
+               {:nss '[mutacio.fixtures.target mutacio.fixtures.waiting-test mutacio.fixtures.target-test]
+                :test-nss '[mutacio.fixtures.waiting-test mutacio.fixtures.target-test]
+                :release 'mutacio.fixtures.waiting-test/release}
+               (fn [{:keys [results stop-reason]}]
+                 (is (= :stuck stop-reason)
+                     "the worker that the own test started runs the code of waiting-test")
+                 (is (= [[:failed true]] (map (juxt :outcome :stuck?) results))))))
 
 (deftest test-plan-runs-every-test-when-selection-is-unsafe
   (fixtures/with-project "state-between-tests"

@@ -144,9 +144,10 @@ It also lists, under "Killed only by the tests of other namespaces", each killed
 namespace does not kill, with the test that did. The own test namespace is the target's name with `-test`, such as
 `app.core-test` for `app.core`, when `-t` or `-d` gives it. When a test of another namespace kills a mutant, the runner
 runs the own namespace's tests on it again: the ones selected for its function, or all of them when the function runs
-every test. When they pass, the mutant gets `:own-tests-passed? true` in the EDN report and the cache. A mutant whose
-first run still runs after its timeout gets no second run. Such a mutant still counts as killed, and the page lists it
-under "Caught only by the tests of other namespaces". A run without the own test namespace lists none.
+every test, through the namespace's `test-ns-hook` when it has one. When they pass, the mutant gets
+`:own-tests-passed? true` in the EDN report and the cache. Such a mutant still counts as killed, and the page lists it
+under "Caught only by the tests of other namespaces". A mutant whose first run still runs after its timeout gets no
+second run, so neither list has it. A run without the own test namespace lists none.
 
 Survivors are grouped by line. On the first 10 lines, the line shows once before the swaps as a `- ` line, and each
 survivor shows the line after its swap as a `+ ` line, both without the indent. A line longer than 100 characters is cut
