@@ -401,21 +401,16 @@
   (ns-name (:ns (meta v))))
 
 (defn- own-tests-run
-  "Run the tests of `own-ns` on the loaded mutant that `killed-by`, a test of another namespace, killed, and return the run.
+  "Run the tests of `own-ns` on the loaded mutant, and return the run.
 
-  With a subset, only its tests of `own-ns` run, and none there is a pass. With every test, the
-  run that killed the mutant already passed `own-ns` when it comes before the namespace of
-  `killed-by` in `test-nss`, since a run stops at its first failure."
-  [{:keys [target test-nss]} own-ns {:keys [kind tests]} killed-by timeout-ms]
-  (if (= :subset kind)
-    (if-let [own-tests (seq (filter #(= own-ns (ns-of-var %)) tests))]
-      (run-tests [own-ns] timeout-ms own-tests target)
-      {:outcome :passed})
-    (let [names (mapv #(symbol (str %)) test-nss)]
-      ; mutate: skip <: the killer's namespace is never the own one, so the two indexes are never equal
-      (if (< (.indexOf names own-ns) (.indexOf names (ns-of-var killed-by)))
-        {:outcome :passed}
-        (run-tests [own-ns] timeout-ms nil target)))))
+  These are the tests of `own-ns` that the mutant ran, `tests`, or every one of them when every
+  test ran. None is a pass. Every test namespace stays watched, as in the first run, since an own
+  test may start a thread that runs the code of another. They run again even when `own-ns` came
+  first, since the test that failed first may be one that a test of a later namespace called."
+  [{:keys [target test-nss]} own-ns tests timeout-ms]
+  (if-let [own-tests (seq (filter #(= own-ns (ns-of-var %)) (or tests (test-vars-of [own-ns]))))]
+    (run-tests test-nss timeout-ms own-tests target)
+    {:outcome :passed}))
 
 (defn- run-mutant
   "Apply a mutant, run the tests, restore the namespace, and return the mutant with its :outcome.
@@ -431,7 +426,7 @@
   and after the original is back, since loading a form replaces the wrapper, with the options
   that [[with-instrument-recording]] recorded. A mutant that only a test of another namespace than
   the target's own test namespace, [[own-test-ns]], kills is returned with :own-tests-passed?, so
-  the report can tell a far kill from a near one."
+  the report can tell a far kill from a near one. A first run that is still stuck skips the second."
   [{:keys [target file test-nss timeout-ms]
     :as context}
    {:keys [form-loc wrapper]
@@ -464,13 +459,15 @@
                      (let [mutant-timeout-ms (:timeout-ms plan timeout-ms)
                            {:keys [outcome killed-by]
                             :as run} (run-tests test-nss mutant-timeout-ms tests target)
+                           stuck (stuck? run)
                            own-ns (own-test-ns target test-nss)
-                           own-run (when (and own-ns (= :failed outcome) killed-by (not= own-ns (ns-of-var killed-by)))
-                                     (own-tests-run context own-ns plan killed-by mutant-timeout-ms))]
+                           own-run (when (and own-ns (= :failed outcome) (not stuck) killed-by
+                                              (not= own-ns (ns-of-var killed-by)))
+                                     (own-tests-run context own-ns tests mutant-timeout-ms))]
                        (cond-> (assoc mutant
                                       :outcome (if (and (= :passed outcome) (= :uncovered kind)) :no-coverage outcome)
                                       :killed-by killed-by
-                                      :stuck? (or (stuck? run) (stuck? own-run)))
+                                      :stuck? (or stuck (stuck? own-run)))
                          (= :passed (:outcome own-run)) (assoc :own-tests-passed? true))))]
         (try
           (load! (in-wrapper original))
