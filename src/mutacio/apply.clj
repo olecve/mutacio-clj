@@ -103,6 +103,7 @@
     (when-not mutant
       (throw (error/setup-error (str "At " row ":" col " the operator is now " (str/join " or " (map :from at-col))
                                      ", not " operator ". Run the report again for the current positions."))))
+    ; mutate: skip -1: offset reads only the lines before a mutant, and 0 drops only empty lines after the last text
     (let [lines (str/split source #"\n" -1)
           start (offset lines row col)
           end (offset lines end-row end-col)]
