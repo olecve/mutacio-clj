@@ -1,7 +1,7 @@
 ---
 id: MC-0051
 title: "Show mutants that only other namespaces' tests kill"
-status: Idea
+status: Review
 labels: ["report"]
 created_date: "2026-11-28"
 updated_date: "2026-11-28"

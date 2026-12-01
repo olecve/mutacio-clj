@@ -86,7 +86,7 @@
      :score (when (pos? scored) (double (/ (:killed counts) scored)))
      :covered-score (when (pos? covered) (double (/ (:killed counts) covered)))
      :mutants (mapv #(-> %
-                         (select-keys [:id :def :row :col :end-row :end-col :from :swap :at-load?])
+                         (select-keys [:id :def :row :col :end-row :end-col :from :swap :at-load? :own-tests-passed?])
                          (assoc :to (pr-str (:to %))
                                 :outcome (outcome-key (:outcome %)))
                          (cond->
@@ -193,10 +193,10 @@
                       :else "--html FILE shows every survivor's line, and -r FILE writes them all as EDN."))))))
 
 (defn print-report
-  "Print the console report of `summary`: the counts, what was not mutated, the survivors, and the score.
+  "Print the console report of `summary`: the counts, what was not mutated, the survivors, far kills, and the score.
 
   The survivors on the first 10 lines show the line before and after each swap. `source-lines` are the target's lines,
-  `since` is the ref of `-s` or nil, `target` names the namespace for the example --apply command, `report` and
+  `since` is the ref of `-s` or nil, `target` names the namespace for the example --apply command and its test namespace, `report` and
   `html` are the files of `-r` and `--html`, or nil, and `cached?` is true when the run keeps a cache."
   [{:keys [definitions not-mutated not-covered loaded-once const-defs other-forms unreached totals score
            covered-score mutants ignored stopped note progress]}
@@ -230,6 +230,10 @@
         (when (and stuck? cached?)
           (println (str "      Its tests kept running after the timeout, so the run stopped here. The next run runs it"
                         " again, after every other mutant.")))))
+    (when-let [far (seq (filter #(and (= :killed (:outcome %)) (:own-tests-passed? %)) mutants))]
+      (println (str "\nKilled only by the tests of other namespaces, not by " target "-test:"))
+      (doseq [{:keys [def row col from to killed-by]} far]
+        (println (format "  %d:%d  %s -> %s  in %s, by %s" row col from to def killed-by))))
     ; mutate: skip first: any survivor makes a fine example
     (when-let [mutant (first survivors)]
       (println (str "\nTo watch a new test fail on a survivor, apply it to the file, such as:\n"

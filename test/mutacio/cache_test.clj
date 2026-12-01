@@ -280,6 +280,7 @@
 (def ^:private old-results
   {"f/1:1/when->when-not" {:outcome :failed
                            :killed-by "a-test/t"
+                           :own-tests-passed? true
                            :place "p1"}
    "f/1:2/if->if-not" {:outcome :passed
                        :place "p2"}
@@ -373,7 +374,8 @@
                                :stuck? true
                                :place "p6"}}
                (:results @(:entry store)))
-            "caught and loop kept under new id, unviable gone from target dropped, gaps and timeout run again")
+            (str "caught and loop kept under new id, without its killing test and far kill mark; unviable gone from"
+                 " target dropped, gaps and timeout run again"))
         (is (= {} (cache/cached-plans store))
             "plans of other sources dropped")
         (is (nil? (cache/run-note store nil ["f"])))))))
@@ -601,7 +603,8 @@
                         :outcome :failed
                         :killed-by #'clojure.core/inc
                         :at-load? false
-                        :stuck? false}
+                        :stuck? false
+                        :own-tests-passed? false}
                        {"f" {:kind :subset
                              :tests #{#'clojure.core/inc}
                              :timeout-ms 10}}
@@ -617,14 +620,15 @@
                (read-cache file))
             "test vars as names, false flags left out, last run kept until run ends")
         (cache/record! store (outcome "g/1" "pg" :def "g" :outcome :timeout :at-load? true :stuck? true) {} "a note")
-        (cache/record! store (outcome "h/1" "ph" :def "h") {} "other note")
+        (cache/record! store (outcome "h/1" "ph" :def "h" :own-tests-passed? true) {} "other note")
         (cache/record! store (outcome "h/2" "ph2" :def "h") {} nil)
         (is (= {"g/1" {:outcome :timeout
                        :place "pg"
                        :at-load? true
                        :stuck? true}
                 "h/1" {:outcome :failed
-                       :place "ph"}}
+                       :place "ph"
+                       :own-tests-passed? true}}
                (-> file read-cache :results (select-keys ["g/1" "h/1"]))))
         (is (= {"f" "a note"
                 "g" "a note"

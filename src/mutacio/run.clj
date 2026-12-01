@@ -93,11 +93,13 @@
   `thrown?`, cannot hide it, and a run that failed before it timed out counts as failed. A
   timed-out thread is interrupted, but a loop that never checks for it keeps running. A
   timed-out run also returns :watched, the test namespaces and `target`, and :busy-before, the threads that already ran their code before the tests, so
-  [[stuck?]] can find a thread the tests started, such as a `future`."
+  [[stuck?]] can find a thread the tests started, such as a `future`. Given `watched-nss`, those
+  namespaces are watched in place of `test-nss`."
   ([test-nss timeout-ms] (run-tests test-nss timeout-ms nil))
   ([test-nss timeout-ms test-vars] (run-tests test-nss timeout-ms test-vars nil))
-  ([test-nss timeout-ms test-vars target]
-   (let [watched (cond-> (vec test-nss) target (conj target))
+  ([test-nss timeout-ms test-vars target] (run-tests test-nss timeout-ms test-vars target test-nss))
+  ([test-nss timeout-ms test-vars target watched-nss]
+   (let [watched (cond-> (vec watched-nss) target (conj target))
          busy-before (busy-threads watched)
          failed (atom false)
          killed-by (atom nil)
@@ -390,6 +392,31 @@
                                  :tests def-tests}])))))
         def-names))
 
+(defn own-test-ns
+  "Return the test namespace named after `target`, such as `app.core-test` for `app.core`, when `test-nss` has it, or nil."
+  [target test-nss]
+  (let [own (symbol (str target "-test"))]
+    (when (some #(= own (symbol (str %))) test-nss)
+      own)))
+
+(defn- ns-of-var [v]
+  (ns-name (:ns (meta v))))
+
+(defn- own-tests-run
+  "Run the tests of `own-ns` on the loaded mutant, and return the run.
+
+  These are the tests of `own-ns` among the ones the mutant ran, `tests`, and none there is a
+  pass. With every test, the whole namespace runs, through its `test-ns-hook` when it has one.
+  Every test namespace stays watched, as in the first run, since an own test may start a thread
+  that runs the code of another. They run again even when `own-ns` came first, since the test
+  that failed first may be one that a test of a later namespace called."
+  [{:keys [target test-nss]} own-ns tests timeout-ms]
+  (if tests
+    (if-let [own-tests (seq (filter #(= own-ns (ns-of-var %)) tests))]
+      (run-tests test-nss timeout-ms own-tests target)
+      {:outcome :passed})
+    (run-tests [own-ns] timeout-ms nil target test-nss)))
+
 (defn- run-mutant
   "Apply a mutant, run the tests, restore the namespace, and return the mutant with its :outcome.
 
@@ -402,7 +429,9 @@
   mutation is returned as :plan-stuck?, with no outcome, since the mutant never ran. A definition
   that `clojure.spec.test.alpha/instrument` wraps is instrumented again after the mutant loads
   and after the original is back, since loading a form replaces the wrapper, with the options
-  that [[with-instrument-recording]] recorded."
+  that [[with-instrument-recording]] recorded. A mutant that only a test of another namespace than
+  the target's own test namespace, [[own-test-ns]], kills is returned with :own-tests-passed?, so
+  the report can tell a far kill from a near one. A first run that is still stuck skips the second."
   [{:keys [target file test-nss timeout-ms]
     :as context}
    {:keys [form-loc wrapper]
@@ -432,12 +461,19 @@
                      (assoc mutant
                             :outcome load-result
                             :at-load? true)
-                     (let [{:keys [outcome killed-by]
-                            :as run} (run-tests test-nss (:timeout-ms plan timeout-ms) tests target)]
-                       (assoc mutant
-                              :outcome (if (and (= :passed outcome) (= :uncovered kind)) :no-coverage outcome)
-                              :killed-by killed-by
-                              :stuck? (stuck? run))))]
+                     (let [mutant-timeout-ms (:timeout-ms plan timeout-ms)
+                           {:keys [outcome killed-by]
+                            :as run} (run-tests test-nss mutant-timeout-ms tests target)
+                           stuck (stuck? run)
+                           own-ns (own-test-ns target test-nss)
+                           own-run (when (and own-ns (= :failed outcome) (not stuck) killed-by
+                                              (not= own-ns (ns-of-var killed-by)))
+                                     (own-tests-run context own-ns tests mutant-timeout-ms))]
+                       (cond-> (assoc mutant
+                                      :outcome (if (and (= :passed outcome) (= :uncovered kind)) :no-coverage outcome)
+                                      :killed-by killed-by
+                                      :stuck? (or stuck (stuck? own-run)))
+                         (= :passed (:outcome own-run)) (assoc :own-tests-passed? true))))]
         (try
           (load! (in-wrapper original))
           result

@@ -426,6 +426,21 @@
     [:ol (for [[authors title link note] sources]
            [:li authors [:a {:href link} title] note])]]])
 
+(defn- far-kills-table
+  "Return the planted bugs that only the tests of other namespaces caught, with the test that did, or nil when none."
+  [target mutants]
+  (when-let [far (seq (filter #(and (= :killed (:outcome %)) (:own-tests-passed? %)) mutants))]
+    [:details {:class "fold"}
+     [:summary (str "Caught only by the tests of other namespaces: " (count far))]
+     [:p {:class "note"} "The tests of " [:code (str target "-test")] " pass with these planted bugs. A test"
+      " further away caught each one, so a change there can let it through. Give each one a test of its own."]
+     [:table
+      [:tbody
+       (for [{function :def
+              :keys [row from to killed-by]} far]
+         [:tr [:td [:a {:href (str "#L" row)} (str "line " row)]] [:td [:code from] " to " [:code to]]
+          [:td [:code function]] [:td "by " [:code killed-by]]])]]]))
+
 (defn- ignored-table
   "Return the planted bugs a skip marker left out, each with its reason, or nil when there are none."
   [ignored]
@@ -576,6 +591,7 @@
               [:p {:class "note"} "A test reaches a planted bug when it runs for the changed function. Tests that"
                " reach a gap and still pass are the ones to sharpen."]
               (test-table mutants tests-of)]
+             (far-kills-table target mutants)
              (ignored-table (:ignored summary))
              (source-view lines mutants (:ignored summary))
              (numbers-table summary)

@@ -66,6 +66,15 @@
                                                                :outcome :no-coverage}]}))))
       "passing mutant of a definition a test reached is a survivor, not uncovered"))
 
+(deftest summary-keeps-the-mark-of-a-far-kill
+  (is (= [true nil]
+         (map :own-tests-passed? (:mutants (report/summarize {:defs-in-scope ["a"]
+                                                              :results [{:def "a"
+                                                                         :outcome :failed
+                                                                         :own-tests-passed? true}
+                                                                        {:def "a"
+                                                                         :outcome :failed}]}))))))
+
 (deftest exit-code-counts-mutants-without-coverage
   (is (= 1 (report/exit-code {:totals {:survived 0
                                        :no-coverage 1}}))))
@@ -364,6 +373,23 @@
                                             :reason "wraps a JDK call"}]})
                      "\nIgnored, with a skip marker:\n  3:4  if -> if-not  in f: wraps a JDK call\n"))
   (is (not (str/includes? (report-of {:ignored []}) "Ignored, with a skip marker:"))))
+
+(deftest report-lists-mutants-that-only-other-namespaces-killed
+  (let [killed (fn [from own-passed?]
+                 {:def "f"
+                  :row 3
+                  :col 4
+                  :from from
+                  :to "x"
+                  :outcome :killed
+                  :killed-by "x.page-test/wide"
+                  :own-tests-passed? own-passed?})]
+    (is (str/includes? (report-of {:mutants [(killed "far" true) (killed "near" nil)]})
+                       (str "\nKilled only by the tests of other namespaces, not by x.target-test:\n"
+                            "  3:4  far -> x  in f, by x.page-test/wide\n\n")))
+    (is (not (str/includes? (report-of {:mutants [(killed "near" nil)]}) "Killed only by")))
+    (is (not (str/includes? (report-of {:mutants [(assoc (killed "far" true) :outcome :survived)]}) "Killed only by"))
+        "only a killed mutant")))
 
 (deftest apply-command-names-the-target-and-the-mutant-for-a-shell
   (is (= "clojure -M:test:mutate x.target --apply '3:4:if'"

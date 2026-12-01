@@ -254,14 +254,14 @@
 
   `current-places` maps the :place of each mutant the target has now to its id. An outcome whose
   place no mutant has now is dropped, and a kept one that is no loop is marked :trusted? and loses the name of the
-  test that caught it, which may be gone."
+  test that caught it, which may be gone, and whether the target's own tests passed, which may have changed."
   [old-results current-places]
   (into {}
         (keep (fn [[_ {:keys [place stuck?]
                        :as result}]]
                 (when-let [id (get current-places place)]
                   (when (kept-by-iterate? result)
-                    [id (cond-> result (not stuck?) (-> (dissoc :killed-by) (assoc :trusted? true)))]))))
+                    [id (cond-> result (not stuck?) (-> (dissoc :killed-by :own-tests-passed?) (assoc :trusted? true)))]))))
         old-results))
 
 (def ^:private key-parts
@@ -384,12 +384,13 @@
     :files-changed " The cache has no outcome of this mutant, so the next run runs it again."
     nil))
 
-(defn- result-entry [{:keys [outcome killed-by at-load? stuck? place]}]
+(defn- result-entry [{:keys [outcome killed-by at-load? stuck? own-tests-passed? place]}]
   (cond-> {:outcome outcome
            :place place}
     killed-by (assoc :killed-by (str (symbol killed-by)))
     at-load? (assoc :at-load? true)
-    stuck? (assoc :stuck? true)))
+    stuck? (assoc :stuck? true)
+    own-tests-passed? (assoc :own-tests-passed? true)))
 
 (defn- plan-entries [plans]
   (update-vals plans (fn [{:keys [kind tests]}]
