@@ -1,11 +1,12 @@
 ---
 id: MC-0051
 title: "Show mutants that only other namespaces' tests kill"
-status: Review
+status: Done
 labels: ["report"]
 created_date: "2026-11-28"
-updated_date: "2026-11-28"
-references: []
+updated_date: "2026-12-01"
+references:
+  - https://github.com/olecve/mutacio-clj/pull/12
 ---
 
 ## Description
