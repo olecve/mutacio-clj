@@ -4,6 +4,7 @@
    [clojure.java.io :as io]
    [clojure.string :as str]
    [clojure.test :refer [deftest is]]
+   [clojure.tools.cli :as cli]
    [mutacio.cache :as cache]
    [mutacio.fixtures :as fixtures]
    [mutacio.guard :as guard]
@@ -369,6 +370,62 @@
           (is (= 2 code))
           (is (str/includes? output "A mutant is still applied to") output)
           (is (str/includes? output "Put the code back with --restore before a run. If --restore cannot finish, delete")))))))
+
+(defn- run-cli-on-labels
+  "Call `f` with a function that runs the command line on the `labels` target, kept in a file of its own under `dir`.
+
+  It returns [exit-code output]."
+  [dir f]
+  (let [file (io/file dir "target.clj")]
+    (spit file (fixtures/target-of "labels"))
+    (fixtures/with-project "labels"
+      (fn []
+        (with-redefs [mutate/source-file (constantly file)]
+          (f (fn [& args]
+               (let [code (atom nil)
+                     output (with-out-str (reset! code (mutate/run-cli args
+                                                                       (str (io/file dir "applied.edn"))
+                                                                       (str (io/file dir "cache")))))]
+                 [@code output]))))))))
+
+(deftest options-repeat-tests-and-definitions
+  (is (= {:test '[a.core-test a.other-test]
+          :def ["f" "g"]}
+         (select-keys (:options (cli/parse-opts ["-t" "a.core-test" "-t" "a.other-test" "-d" "f" "-d" "g"]
+                                                @#'mutate/cli-options))
+                      [:test :def]))))
+
+(deftest run-cli-runs-the-definitions-it-names
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [test-dir (str (io/file dir "test"))
+            find-tests mutate/test-namespaces]
+        (fixtures/write! test-dir "mutacio/fixtures/target_test.clj" (fixtures/tests-of "labels"))
+        ; A mutant that drops --test-dir or -t would find main-test, which runs this test again, without end.
+        (with-redefs [mutate/test-namespaces (fn [dirs regex]
+                                               (if (= [test-dir] dirs)
+                                                 (find-tests dirs regex)
+                                                 (throw (ex-info (str "The run looked for tests in " dirs) {}))))]
+          (run-cli-on-labels dir
+                             (fn [run]
+                               (let [[code output] (run "mutacio.fixtures.target" "--test-dir" test-dir "-d" "label")]
+                                 (is (= 0 code) output)
+                                 (is (str/includes? output
+                                                    "of mutacio.fixtures.target in 1 definition against 1 test namespace")
+                                     output)))))))))
+
+(deftest run-cli-applies-and-restores-with-exit-0
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (run-cli-on-labels dir
+                         (fn [run]
+                           (let [[code output] (run "mutacio.fixtures.target" "--apply" "3:18:if")]
+                             (is (= 0 code) output)
+                             (is (str/starts-with? output "Applied 3:18  if -> if-not  in label")))
+                           (is (str/includes? (slurp (io/file dir "target.clj")) "(if-not (positive? x)"))
+                           (let [[code output] (run "--restore")]
+                             (is (= 0 code) output))
+                           (is (= (fixtures/target-of "labels") (slurp (io/file dir "target.clj")))))))))
 
 (defn- run-cached
   "Run `source`, by default the fixture target, with a cache in `file` under a key made from `source` and `tests`.

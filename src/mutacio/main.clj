@@ -374,5 +374,6 @@
 
 (defn -main
   "Run the command line `args` as [[run-cli]] does, and exit with its code."
+  {:mutate/skip "it exits the JVM, so no test calls it, and run-cli holds what it does"}
   [& args]
   (System/exit (run-cli args apply/applied-file cache/default-dir)))
