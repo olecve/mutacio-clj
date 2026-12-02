@@ -4,7 +4,7 @@ title: "Run a mutant's tests in a worker JVM that can be stopped after a hang"
 status: Idea
 labels: ["run"]
 created_date: "2026-11-28"
-updated_date: "2026-11-28"
+updated_date: "2026-12-02"
 references: []
 ---
 
@@ -29,7 +29,8 @@ target in a worker that the main process can stop.
 
 ### Notes
 
-This changes the one-JVM decision of ADR 0001. Record it in a new ADR.
+This changes the one-JVM decision of ADR 0001. Record it in a new ADR. MC-0053 adds a child JVM for each target, which
+this can build on.
 
 A worker would also catch the threads that MC-0027 cannot find by their stack: a thread that runs only code of another
 namespace, such as a function the target passes to a `future`, and a thread that already ran the tests' or the target's
