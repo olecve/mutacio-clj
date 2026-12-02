@@ -292,8 +292,8 @@
     (fn [dir]
       (doseq [path ["data_readers.clj" "data_readers.cljc" "app/data_readers.clj" "app/core.clj"]]
         (fixtures/write! dir path ""))
-      (is (= '[app.core] (mutate/namespaces-in [(str dir)]))
-          "data_readers maps reader tags, at the root, where Clojure reads it, or anywhere"))))
+      (is (= '[app.core app.data-readers] (mutate/namespaces-in [(str dir)]))
+          "only a data_readers file at the root maps reader tags, as Clojure reads it"))))
 
 (defn- link! [link target]
   (try

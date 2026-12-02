@@ -277,12 +277,12 @@
   "Find the namespaces of the `.clj` and `.cljc` files under `dirs`, sorted.
 
   The name comes from the file's path, as `require` finds it: `test/my/app_test.clj` holds
-  `my.app-test`. A folder that is not there gives none. A `data_readers` file maps reader tags,
-  so it is no namespace."
+  `my.app-test`. A folder that is not there gives none. A `data_readers` file at the root of a
+  folder maps reader tags, so it is no namespace."
   [dirs]
   (->> dirs
        (mapcat clojure-file-paths)
-       (remove #(re-matches #"data_readers\.cljc?" (peek %)))
+       (remove #(and (= 1 (count %)) (re-matches #"data_readers\.cljc?" (first %))))
        (map #(-> (str/join "." %)
                  (str/replace #"\.cljc?$" "")
                  (str/replace "_" "-")
