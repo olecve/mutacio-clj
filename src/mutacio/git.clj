@@ -1,5 +1,6 @@
 (ns mutacio.git
   "Read from git which lines of a file the branch changed, for -s, and which paths git ignores, for the file guard."
+  {:mutate/skip "a mutant here can break the runner that tests it (MC-0024)"}
   (:require
    [clojure.java.io :as io]
    [clojure.java.shell :as shell]

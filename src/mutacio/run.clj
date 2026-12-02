@@ -1,5 +1,6 @@
 (ns mutacio.run
   "Load mutants into the target namespace and run its tests on each: coverage, test plans, timeouts and stuck threads."
+  {:mutate/skip "a mutant here can break the runner that tests it (MC-0024)"}
   (:require
    [clojure.string :as str]
    [clojure.test :as t]
