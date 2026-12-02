@@ -23,13 +23,13 @@
      (mutate/mutate-source 'mutacio.fixtures.target "target.clj" source
                            ['mutacio.fixtures.target-test] options))))
 
-(deftest load-namespaces-loads-the-target-first
+(deftest load-namespaces-loads-the-targets-first
   (let [loaded (atom [])]
     (with-redefs [require #(swap! loaded conj %)]
-      (mutate/load-namespaces 'my.app ['my.app-test]))
-    (is (= ['my.app 'my.app-test] @loaded)))
+      (mutate/load-namespaces ['my.app 'my.util] ['my.app-test]))
+    (is (= ['my.app 'my.util 'my.app-test] @loaded)))
   (let [e (try
-            (mutate/load-namespaces 'clojure.set ['mutacio.no-such-namespace])
+            (mutate/load-namespaces ['clojure.set] ['mutacio.no-such-namespace])
             (catch clojure.lang.ExceptionInfo e e))]
     (is (str/starts-with? (ex-message e) "Could not load the namespaces: "))
     (is (:mutacio.error/setup (ex-data e)))))
@@ -221,44 +221,54 @@
                               "  clojure -M:test:mutate mutacio.fixtures.target --apply '2:32:>'"))))))
 
 (deftest usage-errors-keep-apply-and-restore-apart-from-runs
-  (is (= [] (mutate/usage-errors {:test ['a-test]} 'a)))
-  (is (= [] (mutate/usage-errors {:apply "3:8:>"} 'a)))
-  (is (= [] (mutate/usage-errors {:restore true} nil))
+  (is (= [] (mutate/usage-errors {:test ['a-test]} ['a])))
+  (is (= [] (mutate/usage-errors {:apply "3:8:>"} ['a])))
+  (is (= [] (mutate/usage-errors {:restore true} []))
       "restore needs no target")
-  (is (= ["Name the target namespace."] (mutate/usage-errors {:test ['a-test]} nil)))
-  (is (= [] (mutate/usage-errors {} 'a))
+  (is (= [] (mutate/usage-errors {:test ['a-test]} []))
+      "no target finds them under src")
+  (is (= [] (mutate/usage-errors {:test ['a-test]} '[a b])))
+  (is (= [] (mutate/usage-errors {:src-dir ["lib"]} [])))
+  (is (= ["Name the target namespaces, or give --src-dir to find them, not both."]
+         (mutate/usage-errors {:src-dir ["lib"]} ['a])))
+  (is (= ["--apply takes one target namespace."] (mutate/usage-errors {:apply "3:8:>"} [])))
+  (is (= ["--apply takes one target namespace."] (mutate/usage-errors {:apply "3:8:>"} '[a b])))
+  (is (= [] (mutate/usage-errors {:def ["f"]} ['a])))
+  (is (= ["-d takes one target namespace, named before it."] (mutate/usage-errors {:def ["f"]} [])))
+  (is (= ["-d takes one target namespace, named before it."] (mutate/usage-errors {:def ["f"]} '[a b])))
+  (is (= [] (mutate/usage-errors {} ['a]))
       "no -t searches the test folder")
   (is (= [] (mutate/usage-errors {:test-dir ["spec"]
                                   :test-regex "-spec$"}
-                                 'a)))
+                                 ['a])))
   (is (= ["Give -t, or --test-dir and --test-regex, not both."]
          (mutate/usage-errors {:test ['a-test]
                                :test-dir ["spec"]}
-                              'a)))
+                              ['a])))
   (is (= ["Give -t, or --test-dir and --test-regex, not both."]
          (mutate/usage-errors {:test ['a-test]
                                :test-regex "-spec$"}
-                              'a)))
+                              ['a])))
   (is (= ["Give --apply or --restore, not both."] (mutate/usage-errors {:apply "3:8:>"
                                                                         :restore true}
-                                                                       'a)))
+                                                                       ['a])))
   (is (= ["Give --fresh or --iterate, not both."] (mutate/usage-errors {:test ['a-test]
                                                                         :fresh true
                                                                         :iterate true}
-                                                                       'a)))
-  (doseq [[option value] [[:test ['a-test]] [:test-dir ["spec"]] [:test-regex "-spec$"] [:def ["f"]] [:since "main"] [:timeout 10] [:report "r.edn"]
+                                                                       ['a])))
+  (doseq [[option value] [[:test ['a-test]] [:test-dir ["spec"]] [:test-regex "-spec$"] [:src-dir ["lib"]] [:def ["f"]] [:since "main"] [:timeout 10] [:report "r.edn"]
                           [:html "r.html"] [:all-tests true] [:fresh true] [:iterate true]]]
-    (is (= [(str "--apply and --restore run no tests, so they take no -t, --test-dir, --test-regex, -d, -s, --timeout,"
-                 " -r, --html, -a, --fresh or --iterate.")]
+    (is (= [(str "--apply and --restore run no tests, so they take no -t, --test-dir, --test-regex, --src-dir, -d, -s,"
+                 " --timeout, -r, --html, -a, --fresh or --iterate.")]
            (mutate/usage-errors {:apply "3:8:>"
                                  option value}
-                                'a))
+                                ['a]))
         (str option))
-    (is (= [(str "--apply and --restore run no tests, so they take no -t, --test-dir, --test-regex, -d, -s, --timeout,"
-                 " -r, --html, -a, --fresh or --iterate.")]
+    (is (= [(str "--apply and --restore run no tests, so they take no -t, --test-dir, --test-regex, --src-dir, -d, -s,"
+                 " --timeout, -r, --html, -a, --fresh or --iterate.")]
            (mutate/usage-errors {:restore true
                                  option value}
-                                nil))
+                                []))
         (str option))))
 
 (deftest test-namespaces-names-matching-files-by-path
@@ -348,9 +358,9 @@
         (let [[code output] (run "mutacio.html" "--apply" "999:1:if")]
           (is (= 2 code))
           (is (str/starts-with? output "No mutant at 999:1.")))
-        (let [[code output] (run "app.core" "app.other" "-t" "app.core-test")]
+        (let [[code output] (run "app.core" "app.other" "-d" "f")]
           (is (= 2 code))
-          (is (str/starts-with? output "Give one target namespace, not app.core app.other.")))
+          (is (str/starts-with? output "-d takes one target namespace, named before it.")))
         (let [[code output] (run "app.core" "--test-dir" (str dir))]
           (is (= 2 code))
           (is (= (str "No test namespace under " dir " matches -test$. Name one with -t, or use --test-dir and"
@@ -395,24 +405,141 @@
                                                 @#'mutate/cli-options))
                       [:test :def]))))
 
+(defn- finding-only-in
+  "Call `f` while the run may look for namespaces only in `dirs`.
+
+  A mutant that makes the run look anywhere else, such as in `src` or `test` here, would mutate or
+  run this project from inside its own tests, without end."
+  [dirs f]
+  (let [find-in mutate/namespaces-in]
+    (with-redefs [mutate/namespaces-in (fn [asked]
+                                         (if (every? (set dirs) asked)
+                                           (find-in asked)
+                                           (throw (ex-info (str "The run looked for namespaces in " asked) {}))))]
+      (f))))
+
 (deftest run-cli-runs-the-definitions-it-names
   (fixtures/with-temp-dir
     (fn [dir]
-      (let [test-dir (str (io/file dir "test"))
-            find-tests mutate/test-namespaces]
+      (let [test-dir (str (io/file dir "test"))]
         (fixtures/write! test-dir "mutacio/fixtures/target_test.clj" (fixtures/tests-of "labels"))
-        ; A mutant that drops --test-dir or -t would find main-test, which runs this test again, without end.
-        (with-redefs [mutate/test-namespaces (fn [dirs regex]
-                                               (if (= [test-dir] dirs)
-                                                 (find-tests dirs regex)
-                                                 (throw (ex-info (str "The run looked for tests in " dirs) {}))))]
-          (run-cli-on-labels dir
-                             (fn [run]
-                               (let [[code output] (run "mutacio.fixtures.target" "--test-dir" test-dir "-d" "label")]
-                                 (is (= 0 code) output)
-                                 (is (str/includes? output
-                                                    "of mutacio.fixtures.target in 1 definition against 1 test namespace")
-                                     output)))))))))
+        (finding-only-in [test-dir]
+                         #(run-cli-on-labels dir
+                                             (fn [run]
+                                               (let [[code output] (run "mutacio.fixtures.target" "--test-dir" test-dir "-d" "label")]
+                                                 (is (= 0 code) output)
+                                                 (is (str/includes? output
+                                                                    "of mutacio.fixtures.target in 1 definition against 1 test namespace")
+                                                     output)))))))))
+
+(def ^:private two-targets
+  '[mutacio.fixtures.target mutacio.fixtures.other mutacio.fixtures.target-test mutacio.fixtures.other-test])
+
+(defn- run-cli-on-two-targets
+  "Call `f` with `dir` and a function that runs the command line on the `two-targets` project, copied into `dir`.
+
+  The function returns [exit-code output]. `edit` changes the text of each copied file, by its path."
+  ([dir f] (run-cli-on-two-targets dir {} f))
+  ([dir edit f]
+   (doseq [n two-targets
+           :let [path (fixtures/project-path n)]]
+     (fixtures/write! dir path ((get edit path identity) (fixtures/project-file "two-targets" path))))
+   (fixtures/with-namespaces "two-targets" two-targets
+     (fn []
+       (with-redefs [mutate/source-file #(io/file dir (fixtures/project-path %))]
+         (finding-only-in [(str (io/file dir "src")) (str (io/file dir "test")) (str (io/file dir "empty"))]
+                          #(f (fn [& args]
+                                (let [code (atom nil)
+                                      output (with-out-str (reset! code (mutate/run-cli (concat args ["--test-dir" (str (io/file dir "test"))])
+                                                                                        (str (io/file dir "applied.edn"))
+                                                                                        (str (io/file dir "cache")))))]
+                                  [@code output])))))))))
+
+(deftest run-cli-runs-several-targets-one-after-the-other
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (run-cli-on-two-targets dir
+                              (fn [run]
+                                (let [reports (io/file dir "reports")
+                                      pages (io/file dir "pages")
+                                      [code output] (run "mutacio.fixtures.target" "mutacio.fixtures.other"
+                                                         "-r" (str reports) "--html" (str pages))]
+                                  (is (= 1 code)
+                                      "the survivor of other gives 1, though target gives 0")
+                                  (is (< (str/index-of output "of mutacio.fixtures.target in")
+                                         (str/index-of output "of mutacio.fixtures.other in"))
+                                      "in the order given")
+                                  (is (str/ends-with? output (str "\nTotals of 2 targets:\n"
+                                                                  "  mutacio.fixtures.target: 2 mutants: 2 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
+                                                                  "  mutacio.fixtures.other: 2 mutants: 1 killed, 1 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
+                                                                  "4 mutants: 3 killed, 1 survived, 0 no coverage, 0 unviable, 0 timed out.\n"))
+                                      output)
+                                  (doseq [file ["reports/mutacio.fixtures.target.edn" "reports/mutacio.fixtures.other.edn"
+                                                "pages/mutacio.fixtures.target.html" "pages/mutacio.fixtures.other.html"]]
+                                    (is (.isFile (io/file dir file)) file))))))))
+
+(deftest run-cli-finds-the-targets-under-the-source-folder
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (run-cli-on-two-targets dir
+                              {"src/mutacio/fixtures/other.clj" #(str/replace % "(ns mutacio.fixtures.other)"
+                                                                              "(ns mutacio.fixtures.other {:mutate/skip \"draws\"})")}
+                              (fn [run]
+                                (let [[code output] (run "--src-dir" (str (io/file dir "src")))]
+                                  (is (= 0 code) output)
+                                  (is (str/starts-with? output "Skipped mutacio.fixtures.other: draws\n") output)
+                                  (is (str/includes? output "of mutacio.fixtures.target in") output)
+                                  (is (not (str/includes? output "of mutacio.fixtures.other in")))
+                                  (is (not (str/includes? output "Totals of"))
+                                      "one target gets no totals")))))))
+
+(deftest run-cli-stops-when-the-source-folder-has-no-target
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [skip #(str/replace % #"\(ns (\S+)\)" "(ns $1 {:mutate/skip \"draws\"})")]
+        (run-cli-on-two-targets dir
+                                {"src/mutacio/fixtures/target.clj" skip
+                                 "src/mutacio/fixtures/other.clj" skip}
+                                (fn [run]
+                                  (let [src (io/file dir "src")
+                                        [code output] (run "--src-dir" (str src))]
+                                    (is (= 2 code))
+                                    (is (str/ends-with? output (str "No target namespace under " src " but those with :mutate/skip. Name one,"
+                                                                    " or use --src-dir.\n"))
+                                        output))
+                                  (let [empty-dir (io/file dir "empty")]
+                                    (.mkdirs empty-dir)
+                                    (let [[code output] (run "--src-dir" (str empty-dir))]
+                                      (is (= 2 code))
+                                      (is (= (str "No target namespace under " empty-dir ". Name one, or use --src-dir.\n") output))))))))))
+
+(deftest mutate-stops-at-a-target-that-stops-early
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [ran (atom [])
+            totals (fn [mutants killed survived]
+                     {:mutants mutants
+                      :killed killed
+                      :survived survived
+                      :no-coverage 0
+                      :unviable 0
+                      :timeout 0})
+            summaries {'a {:totals (totals 2 1 1)}
+                       'b {:totals (totals 1 0 0)
+                           :stopped "stuck"}
+                       'c {:totals (totals 1 1 0)}}]
+        (spit (io/file dir "x.clj") "(ns x)")
+        (with-redefs [mutate/source-file (constantly (io/file dir "x.clj"))
+                      mutate/load-namespaces (fn [_ _])
+                      mutate/mutate-source (fn [target & _]
+                                             (swap! ran conj target)
+                                             (summaries target))]
+          (let [output (with-out-str
+                         (is (= 2 (mutate/mutate '[a b c] [] {}))))]
+            (is (= '[a b] @ran)
+                "c does not run")
+            (is (str/ends-with? output "  b: 1 mutants: 0 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out. Stopped early.\n3 mutants: 1 killed, 1 survived, 0 no coverage, 0 unviable, 0 timed out.\n")
+                output)))))))
 
 (deftest run-cli-applies-and-restores-with-exit-0
   (fixtures/with-temp-dir

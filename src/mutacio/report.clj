@@ -192,6 +192,14 @@
                       report (str "--html FILE shows every survivor's line, and " report " has them all as EDN.")
                       :else "--html FILE shows every survivor's line, and -r FILE writes them all as EDN."))))))
 
+(defn totals-sentence
+  "Return the counts of `totals` as a sentence.
+
+  Such as \"3 mutants: 2 killed, 1 survived, 0 no coverage, 0 unviable, 0 timed out.\""
+  [{:keys [mutants killed survived no-coverage unviable timeout]}]
+  (format "%d mutants: %d killed, %d survived, %d no coverage, %d unviable, %d timed out."
+          mutants killed survived no-coverage unviable timeout))
+
 (defn print-report
   "Print the console report of `summary`: the counts, what was not mutated, the survivors, far kills, and the score.
 
@@ -242,9 +250,7 @@
       (println "\nIgnored, with a skip marker:")
       (doseq [{:keys [def row col from to reason]} ignored]
         (println (format "  %d:%d  %s -> %s  in %s: %s" row col from to def reason))))
-    (println (format "\n%d mutants: %d killed, %d survived, %d no coverage, %d unviable, %d timed out."
-                     (:mutants totals) (:killed totals) (:survived totals) (:no-coverage totals) (:unviable totals)
-                     (:timeout totals)))
+    (println (str "\n" (totals-sentence totals)))
     (println (str "Score " (format-percent score) ", covered score " (format-percent covered-score) "."))
     (when-let [{:keys [closed]} progress]
       (println (str (progress-sentence progress) "."))

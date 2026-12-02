@@ -163,33 +163,71 @@
     summary))
 
 (defn load-namespaces
-  "Load `target`, then `test-nss`. A namespace that does not load stops the run with a setup error."
-  [target test-nss]
+  "Load `targets`, then `test-nss`. A namespace that does not load stops the run with a setup error."
+  [targets test-nss]
   (try
-    (require target)
+    (run! require targets)
     (run! require test-nss)
     (catch Exception e
       (throw (error/setup-error (str "Could not load the namespaces: " (ex-message e)))))))
 
+(defn- output-file
+  "Return where the report of `target` goes: `path` itself for a run of one target, or `<target><ext>` in the folder `path`."
+  [path target ext one-target?]
+  (when path
+    (if one-target?
+      path
+      (let [file (io/file path (str target ext))]
+        (io/make-parents file)
+        (str file)))))
+
+(defn- print-totals
+  "Print a line for the totals of each target in `summaries`, and the totals of all of them."
+  [summaries]
+  (println (str "\nTotals of " (counted (count summaries) "target") ":"))
+  (doseq [[target {:keys [totals stopped]}] summaries]
+    (println (str "  " target ": " (report/totals-sentence totals) (when stopped " Stopped early."))))
+  (println (report/totals-sentence (apply merge-with + (map (comp :totals second) summaries)))))
+
 (defn mutate
-  "Mutate `target`, found on the classpath, against `test-nss`, as [[mutate-source]] does, cached in `cache-dir`.
+  "Mutate each of `targets`, found on the classpath, against `test-nss`, as [[mutate-source]] does, and return the exit code.
+
+  The targets and the tests load once, and the targets run one after the other in this JVM, each
+  cached in `cache-dir` under its own name. A target that stops early stops the run, since what it
+  left running or mutated would change the later ones. With more than one target, `report` and
+  `html` name a folder that gets a file for each target, and the run ends with the totals.
 
   The cache key hashes the files of `cache/source-roots` and the classpath directories under the
   directory the command runs from, and the runner's own sources. The run stops
   when a test changes a file in the directory the command runs from. The spec instrument options
   are recorded from before the test namespaces load to the end of the run, as
   [[run/with-instrument-recording]] does."
-  [target test-nss {:keys [cache-dir]
-                    :as options}]
-  (let [file (source-file target)
-        source (slurp file)]
+  [targets test-nss {:keys [cache-dir report html]
+                     :as options}]
+  (let [files (mapv source-file targets)
+        one-target? (= 1 (count targets))]
     (run/with-instrument-recording
       (fn []
-        (load-namespaces target test-nss)
-        (mutate-source target file source test-nss
-                       (assoc options
-                              :cache (cache/project-cache cache-dir "." target test-nss options)
-                              :guard-root "."))))))
+        (load-namespaces targets test-nss)
+        (let [summaries (reduce (fn [done [target file]]
+                                  (when (seq done)
+                                    (println))
+                                  (let [summary (mutate-source target file (slurp file) test-nss
+                                                               (assoc options
+                                                                      :report (output-file report target ".edn" one-target?)
+                                                                      :html (output-file html target ".html" one-target?)
+                                                                      :cache (cache/project-cache cache-dir "." target test-nss
+                                                                                                  options)
+                                                                      :guard-root "."))
+                                        done (conj done [target summary])]
+                                    (if (= 2 (report/exit-code summary))
+                                      (reduced done)
+                                      done)))
+                                []
+                                (map vector targets files))]
+          (when-not one-target?
+            (print-totals summaries))
+          (apply max (map (comp report/exit-code second) summaries)))))))
 
 (def ^:private default-test-dirs ["test"])
 
@@ -235,23 +273,27 @@
                                        [])))))))]
           (vec (walk root-file [] #{root-real})))))))
 
-(defn test-namespaces
-  "Find the namespaces of the `.clj` and `.cljc` files under `dirs` whose names match `regex`, sorted.
+(defn namespaces-in
+  "Find the namespaces of the `.clj` and `.cljc` files under `dirs`, sorted.
 
   The name comes from the file's path, as `require` finds it: `test/my/app_test.clj` holds
   `my.app-test`. A folder that is not there gives none."
+  [dirs]
+  (->> dirs
+       (mapcat clojure-file-paths)
+       (map #(-> (str/join "." %)
+                 (str/replace #"\.cljc?$" "")
+                 (str/replace "_" "-")
+                 symbol))
+       distinct
+       sort
+       vec))
+
+(defn test-namespaces
+  "Find the namespaces under `dirs` whose names match `regex`, sorted, as [[namespaces-in]] finds them."
   [dirs regex]
   (let [pattern (re-pattern regex)]
-    (->> dirs
-         (mapcat clojure-file-paths)
-         (map #(-> (str/join "." %)
-                   (str/replace #"\.cljc?$" "")
-                   (str/replace "_" "-")
-                   symbol))
-         (filter #(re-find pattern (str %)))
-         distinct
-         sort
-         vec)))
+    (filterv #(re-find pattern (str %)) (namespaces-in dirs))))
 
 (defn- regex? [text]
   (try
@@ -270,7 +312,11 @@
     :update-fn conj]
    [nil "--test-regex REGEX" "With no -t, run only the test namespaces whose names match; -test$ by default"
     :validate [#(regex? %) "Must be a regular expression"]]
-   ["-d" "--def NAME" "Mutate only inside this top-level definition, given once per name"
+   [nil "--src-dir DIR" "With no target, a folder that holds the target namespaces, given once per folder; src by default"
+    :multi true
+    :default []
+    :update-fn conj]
+   ["-d" "--def NAME" "Mutate only inside this top-level definition of the one target, given once per name"
     :multi true
     :default []
     :update-fn conj]
@@ -287,19 +333,21 @@
    [nil "--restore" "Put back the code that --apply replaced; needs no target"]])
 
 (def ^:private usage
-  (str "Usage: clojure -M:test:mutate TARGET-NS [-t TEST-NS … | --test-dir DIR … --test-regex REGEX] [-d DEF …]"
+  (str "Usage: clojure -M:test:mutate [TARGET-NS … | --src-dir DIR …] [-t TEST-NS … | --test-dir DIR … --test-regex REGEX]"
+       " [-d DEF …]"
        " [-s REF] [--timeout MS]"
        " [-r FILE] [--html FILE] [-a] [--fresh | --iterate]\n"
        "       clojure -M:test:mutate TARGET-NS --apply 'ROW:COL:OPERATOR'\n"
        "       clojure -M:test:mutate --restore"))
 
 (defn usage-errors
-  "Return what is wrong with the parsed command-line `options` and `target`, each as a sentence; none means it can run."
-  [options target]
+  "Return what is wrong with the parsed command-line `options` and `targets`, each as a sentence; none means it can run."
+  [options targets]
   (let [editing? (or (:apply options) (:restore options))
         test-search? (or (seq (:test-dir options)) (:test-regex options))
         run-option? (or (seq (:test options))
                         test-search?
+                        (seq (:src-dir options))
                         (seq (:def options))
                         (some #(some? (get options %)) [:since :timeout :report :html :all-tests :fresh :iterate]))]
     (cond-> []
@@ -307,14 +355,20 @@
       (conj "Give --apply or --restore, not both.")
 
       (and editing? run-option?)
-      (conj (str "--apply and --restore run no tests, so they take no -t, --test-dir, --test-regex, -d, -s, --timeout,"
-                 " -r, --html, -a, --fresh or --iterate."))
+      (conj (str "--apply and --restore run no tests, so they take no -t, --test-dir, --test-regex, --src-dir, -d, -s,"
+                 " --timeout, -r, --html, -a, --fresh or --iterate."))
 
       (and (:fresh options) (:iterate options))
       (conj "Give --fresh or --iterate, not both.")
 
-      (and (not (:restore options)) (nil? target))
-      (conj "Name the target namespace.")
+      (and (:apply options) (not (:restore options)) (not= 1 (count targets)))
+      (conj "--apply takes one target namespace.")
+
+      (and (seq (:def options)) (not editing?) (not= 1 (count targets)))
+      (conj "-d takes one target namespace, named before it.")
+
+      (and (seq (:src-dir options)) (not editing?) (seq targets))
+      (conj "Name the target namespaces, or give --src-dir to find them, not both.")
 
       (and (seq (:test options)) test-search?)
       (conj "Give -t, or --test-dir and --test-regex, not both."))))
@@ -330,6 +384,23 @@
           (throw (error/setup-error (str "No test namespace under " (str/join ", " dirs) " matches " regex
                                          ". Name one with -t, or use --test-dir and --test-regex.")))))))
 
+(def ^:private default-src-dirs ["src"])
+
+(defn- found-targets
+  "Return the namespaces under `src-dirs`, or under `src`, less those whose `ns` form has `:mutate/skip`, each printed with its reason."
+  [src-dirs]
+  (let [dirs (or (not-empty src-dirs) default-src-dirs)
+        found (namespaces-in dirs)
+        skips (into {} (keep #(some->> (forms/namespace-skip (slurp (source-file %))) (vector %))) found)]
+    (doseq [target found
+            :let [reason (skips target)]
+            :when reason]
+      (println (str "Skipped " target ": " reason)))
+    (or (not-empty (vec (remove skips found)))
+        (throw (error/setup-error (str "No target namespace under " (str/join ", " dirs)
+                                       (when (seq skips) " but those with :mutate/skip")
+                                       ". Name one, or use --src-dir."))))))
+
 (defn run-cli
   "Run the command line `args`, print what happened, and return the exit code.
 
@@ -341,9 +412,8 @@
   outcome of applied code is cached."
   [args kept cache-dir]
   (let [{:keys [options arguments errors summary]} (cli/parse-opts args cli-options)
-        target (some-> (first arguments) symbol) ; mutate: skip first: more than one target stops the run
-        errors (cond-> (into (vec errors) (usage-errors options target))
-                 (next arguments) (conj (str "Give one target namespace, not " (str/join " " arguments) ".")))]
+        targets (mapv symbol arguments)
+        errors (into (vec errors) (usage-errors options targets))]
     (if (seq errors)
       (do (println (str/join "\n" (concat errors [usage summary])))
           2)
@@ -351,7 +421,7 @@
         (cond
           (:restore options) (do (println (apply/restore-mutant kept))
                                  0)
-          (:apply options) (do (println (apply/apply-mutant (source-file target) (:apply options) kept))
+          (:apply options) (do (println (apply/apply-mutant (source-file (first targets)) (:apply options) kept))
                                0)
           (apply/applied-mutant kept) (throw (error/setup-error
                                               (str "A mutant is still applied to "
@@ -359,15 +429,17 @@
                                                    ". Put the code back with --restore before a run. If --restore"
                                                    " cannot finish, delete " kept " once you have what you need"
                                                    " from it.")))
-          :else (report/exit-code (mutate target (run-test-namespaces options) {:defs (:def options)
-                                                                                :since (:since options)
-                                                                                :timeout (:timeout options)
-                                                                                :report (:report options)
-                                                                                :html (:html options)
-                                                                                :all-tests (:all-tests options)
-                                                                                :fresh (:fresh options)
-                                                                                :iterate (:iterate options)
-                                                                                :cache-dir cache-dir})))
+          :else (mutate (or (not-empty targets) (found-targets (:src-dir options)))
+                        (run-test-namespaces options)
+                        {:defs (:def options)
+                         :since (:since options)
+                         :timeout (:timeout options)
+                         :report (:report options)
+                         :html (:html options)
+                         :all-tests (:all-tests options)
+                         :fresh (:fresh options)
+                         :iterate (:iterate options)
+                         :cache-dir cache-dir}))
         (catch Throwable e
           (println (if (::error/setup (ex-data e)) (ex-message e) (str "The run failed: " e)))
           2)))))

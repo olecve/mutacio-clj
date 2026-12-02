@@ -328,6 +328,26 @@
     (is (= ["name"] (reasons "(defn ^{:mutate/skip \"name\"} f {:added 1} [x] (inc x))\n"))
         "a map without the key leaves the name's reason")))
 
+(deftest namespace-skip-reads-the-ns-form
+  (is (= "starts a server" (forms/namespace-skip "(ns app.x \"Doc.\" {:mutate/skip \"starts a server\"} (:require [a]))\n")))
+  (is (= "starts a server" (forms/namespace-skip "(ns app.x {:mutate/skip \"starts a server\"})\n"))
+      "with no docstring")
+  (is (= "name" (forms/namespace-skip "(ns ^{:mutate/skip \"name\"} app.x)\n")))
+  (is (= "map" (forms/namespace-skip "(ns ^{:mutate/skip \"name\"} app.x {:mutate/skip \"map\"})\n"))
+      "the attribute map wins over the name's metadata")
+  (is (= "map" (forms/namespace-skip ";; A comment.\n(ns app.x {:mutate/skip \"map\"})\n"))
+      "a comment before the ns form")
+  (is (nil? (forms/namespace-skip "(ns app.x {:added 1})\n(defn f {:mutate/skip \"f\"} [x] x)\n"))
+      "a definition's skip is no namespace skip")
+  (is (nil? (forms/namespace-skip "(ns app.x)\n")))
+  (is (nil? (forms/namespace-skip "(defn f [x] x)\n"))
+      "no ns form")
+  (doseq [reason ["true" "\"\"" "\"  \""]]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo
+                          #"^The :mutate/skip metadata of the ns form needs a reason as a string, such as"
+                          (forms/namespace-skip (str "(ns app.x {:mutate/skip " reason "})\n")))
+        reason)))
+
 (deftest a-reader-conditional-that-does-not-splice-keeps-its-vector-whole
   (is (= [] (:defs-in-scope (forms/scope "(ns app.x)\n#?(:clj [(defn a [x] (inc x))])\n" {})))
       "only #?@ splices its vector into top-level forms"))
