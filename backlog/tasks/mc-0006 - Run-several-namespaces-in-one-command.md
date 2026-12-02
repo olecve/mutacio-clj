@@ -1,7 +1,7 @@
 ---
 id: MC-0006
 title: "Run several namespaces in one command"
-status: Next
+status: Review
 labels: ["cli"]
 created_date: "2026-11-25"
 updated_date: "2026-12-02"
