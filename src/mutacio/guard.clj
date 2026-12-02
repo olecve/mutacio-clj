@@ -5,7 +5,7 @@
   that loaded, the guard compares a snapshot of every file and folder, with the size and time of
   change of each file, with the reference: the last snapshot with no change, which is the one
   after the baseline at first. The snapshot skips what git ignores."
-  {:mutate/skip "a mutant here can break the runner that tests it (MC-0024)"}
+  {:mutate/skip "the runner uses it to test each mutant, so a mutant here can break the run"}
   (:require
    [clojure.java.io :as io]
    [clojure.string :as str]

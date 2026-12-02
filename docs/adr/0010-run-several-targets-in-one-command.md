@@ -108,7 +108,7 @@ This is `--jobs N` (MC-0016), on top of the child JVMs.
 
 - `clojure -M:test:mutate` with no target is a full run of the project.
 - `bin/mutate-self` goes away. `CLAUDE.md` points to the new command.
-- `run`, `cache`, `guard` and `git` get `:mutate/skip` in their `ns` forms, with the reason MC-0024.
+- `run`, `cache`, `guard` and `git` get `:mutate/skip` in their `ns` forms, with the reason in plain words (MC-0024).
 - The error "Give one target namespace" goes away. `-d` and `--apply` get the error instead when the run has more or
   less than one named target.
 - A run over all targets still has one baseline for each target, until MC-0054.
