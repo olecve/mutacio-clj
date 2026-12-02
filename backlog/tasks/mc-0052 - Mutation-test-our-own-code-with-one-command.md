@@ -1,11 +1,12 @@
 ---
 id: MC-0052
 title: "Mutation-test our own code with one command"
-status: Review
+status: Done
 labels: ["tests"]
 created_date: "2026-12-01"
-updated_date: "2026-12-01"
-references: []
+updated_date: "2026-12-02"
+references:
+  - https://github.com/olecve/mutacio-clj/pull/13
 ---
 
 ## Description
