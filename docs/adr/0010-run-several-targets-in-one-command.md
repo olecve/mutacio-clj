@@ -145,7 +145,8 @@ This is `--jobs N` (MC-0016), on top of the child JVMs.
   [MC-0054](../../backlog/tasks/mc-0054%20-%20Share-one-baseline-across-targets.md),
   [MC-0016](../../backlog/tasks/mc-0016%20-%20Run-mutants-in-parallel.md), and the worker JVM after a hang,
   [MC-0010](../../backlog/tasks/mc-0010%20-%20Run-a-mutant-s-tests-in-a-worker-JVM-that-can-be-stopped-after-a-hang.md).
-- The script that this replaces: [`bin/mutate-self`](../../bin/mutate-self), from
-  [#13](https://github.com/olecve/mutacio-clj/pull/13).
+- The script that this replaces:
+  [`bin/mutate-self`](https://github.com/olecve/mutacio-clj/blob/8bbdc7cc196e72a9c35b4c3614f5bdbbb26a1a07/bin/mutate-self),
+  from [#13](https://github.com/olecve/mutacio-clj/pull/13).
 - The run of one target: `run-cli`, `mutate` and `mutate-source` in
   [`src/mutacio/main.clj`](../../src/mutacio/main.clj).

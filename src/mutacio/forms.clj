@@ -225,12 +225,15 @@
 (defn namespace-skip
   "Return the reason of `:mutate/skip` on the name or in the attribute map of the `ns` form of `source`, or nil when it has none.
 
-  A run that finds its targets leaves such a namespace out. A reason that is no string, or a
-  blank one, stops the run."
+  The `ns` form is found as Clojure reads it: under metadata, or in the branch of a reader
+  conditional that Clojure takes. A run that finds its targets leaves such a namespace out. A
+  reason that is no string, or a blank one, stops the run."
   [source]
   (when-let [ns-loc (->> (z/of-string source)
                          (iterate z/right)
                          (take-while some?)
+                         (mapcat unwrapped)
+                         (map :loc)
                          (filter #(and (= :list (z/tag %)) (= "ns" (parser/sym-name (parser/written-child % 0)))))
                          first)]
     (let [name-slot (parser/written-child ns-loc 1)

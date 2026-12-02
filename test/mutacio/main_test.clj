@@ -287,6 +287,14 @@
       (is (= [] (mutate/test-namespaces [(str (io/file dir "missing"))] "-test$"))
           "missing folder"))))
 
+(deftest namespaces-in-leaves-out-data-readers
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (doseq [path ["data_readers.clj" "data_readers.cljc" "app/data_readers.clj" "app/core.clj"]]
+        (fixtures/write! dir path ""))
+      (is (= '[app.core] (mutate/namespaces-in [(str dir)]))
+          "data_readers maps reader tags, at the root, where Clojure reads it, or anywhere"))))
+
 (defn- link! [link target]
   (try
     (Files/createSymbolicLink (.toPath (io/file link))
@@ -538,6 +546,9 @@
                          (is (= 2 (mutate/mutate '[a b c] [] {}))))]
             (is (= '[a b] @ran)
                 "c does not run")
+            (reset! ran [])
+            (is (= 1 (mutate/mutate '[a c] [] {}))
+                "the survivor of a gives 1, though c comes last with 0")
             (is (str/ends-with? output "  b: 1 mutants: 0 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out. Stopped early.\n3 mutants: 1 killed, 1 survived, 0 no coverage, 0 unviable, 0 timed out.\n")
                 output)))))))
 
