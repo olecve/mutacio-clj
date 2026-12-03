@@ -240,9 +240,9 @@
 (defn jvm-options
   "Return the JVM options of `input-arguments` that a child JVM can take: all but those that start a debugger or JMX.
 
-  Such an option can name a port, which the parent JVM already holds."
+  Such an option, or the management config file it names, can hold a port that the parent JVM already holds."
   [input-arguments]
-  (vec (remove #(re-find #"^-(agentlib:jdwp|Xrunjdwp|Xdebug|Dcom\.sun\.management\.jmxremote)" %) input-arguments)))
+  (vec (remove #(re-find #"^-(agentlib:jdwp|Xrunjdwp|Xdebug|Dcom\.sun\.management\.)" %) input-arguments)))
 
 (defn absolute-classpath
   "Return `classpath` with each of its entries as an absolute path, so it works in any folder.

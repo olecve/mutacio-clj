@@ -23,16 +23,17 @@ than one target, `-r` and `--html` name a folder, and each target gets `<target>
 `--jvm-per-target` runs each target in a JVM of its own, one after the other, so a target cannot change the outcomes of
 the next one. Each child JVM gets the classpath and the JVM options of the command, such as `-J-Dapp.env=test` or the
 `:jvm-opts` of an alias, but not the options that start a debugger (`-agentlib:jdwp`, `-Xrunjdwp` and `-Xdebug`) or JMX
-(`-Dcom.sun.management.jmxremote…`), since the parent JVM holds their port. The options of `JAVA_TOOL_OPTIONS`,
-`JDK_JAVA_OPTIONS` and `_JAVA_OPTIONS` are among them, so the child does not get these variables, and gets each option
-once. Each child prints its output as it runs, in the default charset of the command's JVM, and writes its EDN report,
-and the run ends with the totals. A target that stops early ends only its own JVM, and the next target runs, but the
-exit code is 2. A child counts as stopped early when it ends without a report, such as when it crashes, when its exit
-code does not match its report, or when it still runs 30 s after it wrote its report, and the run ends it. When a
-process that a child started still holds the child's output 30 s after the child ended, the run goes on without the rest
-of that output. A target that stops because a test changed a file stops the whole run, since every child works in the
-same folder. Each child starts the JVM, loads the namespaces and runs a baseline, so this mode takes longer. The same
-command with `--fresh` in the two modes gives the same outcomes, unless one target changes the state of a later one.
+(`-Dcom.sun.management.…`, such as `jmxremote.port` or a `config.file` that sets it), since the parent JVM holds their
+port. The options of `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and `_JAVA_OPTIONS` are among them, so the child does not
+get these variables, and gets each option once. Each child prints its output as it runs, in the default charset of the
+command's JVM, and writes its EDN report, and the run ends with the totals. A target that stops early ends only its own
+JVM, and the next target runs, but the exit code is 2. A child counts as stopped early when it ends without a report,
+such as when it crashes, when its exit code does not match its report, or when it still runs 30 s after it wrote its
+report, and the run ends it. When a process that a child started still holds the child's output 30 s after the child
+ended, the run goes on without the rest of that output. A target that stops because a test changed a file stops the
+whole run, since every child works in the same folder. Each child starts the JVM, loads the namespaces and runs a
+baseline, so this mode takes longer. The same command with `--fresh` in the two modes gives the same outcomes, unless
+one target changes the state of a later one.
 
 The run knows only the test namespaces it loads. With no `-t`, it loads every namespace under `--test-dir` whose name
 matches `--test-regex`: by default every namespace under `test/` whose name ends in `-test`. The name comes from the
