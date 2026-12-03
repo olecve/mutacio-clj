@@ -1,13 +1,14 @@
 ---
 id: MC-0060
 title: "Keep plans, coverage and results as plain data"
-status: Review
+status: Done
 labels: ["run"]
 milestone: m-0
 dependencies: []
 created_date: "2026-12-03"
 updated_date: "2026-12-03"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/21
 ---
 
 ## Description
