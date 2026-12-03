@@ -103,6 +103,27 @@ cache, the reports and the progress. So no state is shared.
   A file that changed stops the whole run, and the outcomes of all batches that ran at the time do not go to the cache.
   The main JVM writes the reports after all workers ended. A project whose tests use a port, a database or files outside
   their temporary folders must run with `--jobs 1`. The reference says this.
+- **The command line.** `--jobs N` takes a whole number of 1 or more, or `auto` for half of the cores, at least 1. It
+  cannot go with `--jvm-per-target`, `--apply` or `--restore`. `-d`, `-s`, `--timeout`, `-a`, `--fresh` and `--iterate`
+  work as without `--jobs`.
+- **Runs that skip work.** A target whose outcomes the cache holds all, with the same key, starts no worker and runs no
+  baseline, as now. With `--iterate` after a change of the sources, the coverage is recorded again. The mutants that got
+  stuck in an earlier run go to the end of the queue, as `cache/plan-run` orders them now.
+- **Spec instrumentation.** Each worker records the instrument options of spec from before it loads the tests to its
+  end, as `run/with-instrument-recording` does in the main JVM now, so a mutant that is restored keeps its
+  instrumentation.
+- **The order of the reports.** The outcomes come back in any order. The main JVM puts them in the order of the mutants
+  in the source before it summarizes a target, and it summarizes a target only when all its mutants have an outcome.
+  `report/summarize` reads the outcomes of a definition together: a mutant that no test reached counts as survived when
+  a test killed another mutant of its definition.
+- **Ctrl-C.** The run stops as it does now: the shutdown hook ends each worker, the cache keeps the outcomes that came,
+  no report is written, and the next run goes on from the cache.
+- **Logs of the workers.** The main JVM writes all the output of a worker to `.mutate-cache/workers/N.log`, and prints
+  only the last lines of it with the reason when the worker fails. The cache folder is outside the file guard.
+- **Other systems.** `jcmd` comes with a JDK but not with a JRE. When it is not in `java.home`, the main JVM sends
+  `SIGQUIT` to the worker on Linux and macOS, so the worker writes its thread dump to its log, and on Windows it writes
+  no dump. On Windows, `destroyForcibly` ends a worker, and its exit code is 1, not 137, so the reason of a crash says
+  less.
 
 ### The protocol between the JVMs
 
@@ -332,17 +353,20 @@ theirs can break a message.
 
 ## Implementation
 
+The backlog milestone "Parallel worker JVMs" (`m-0`) holds these steps, one pull request each.
+
 1. Plans, coverage and results with symbols, not Vars. `run/run-all` split into a function for each batch. Nothing
-   changes for the user.
-2. One record of coverage and of the time of each test for all targets, in one JVM (MC-0054). It saves a baseline for
-   each target.
-3. The worker loop and the loop of the main JVM, on a transport in one JVM, tested with no process.
-4. One worker over a socket, behind a hidden option, with the same outcomes as the run without `--jobs`.
+   changes for the user (MC-0060).
+2. One record of coverage and of the time of each test for all targets, in one JVM. It saves a baseline for each target
+   (MC-0054).
+3. The worker loop and the loop of the main JVM, on a transport in one JVM, tested with no process (MC-0061).
+4. One worker over a socket, behind a hidden option, with the same outcomes as the run without `--jobs` (MC-0062).
 5. Deadlines, the replacement of a worker, the rules for a mutant that goes back on the queue, and the limit of new
-   workers.
-6. N workers, the batches by cost, the progress for each definition, the file guard between batches, the memory and the
-   core flags, and the timeouts under load with a second run of a timed-out mutant (MC-0058). These ship together.
-7. Measure as the Confirmation says, and decide the default.
+   workers (MC-0063).
+6. Timeouts under load, with a second run of a timed-out mutant (MC-0058), and N workers, the batches by cost, the
+   progress for each definition, the file guard between batches, and the memory and core flags (MC-0016). These ship in
+   the same release.
+7. Measure as the Confirmation says, and decide the default (MC-0064).
 
 ## Revisit when
 
@@ -357,7 +381,13 @@ theirs can break a message.
 
 - The measurement: the Outcome of [ADR 0010](0010-run-several-targets-in-one-command.md), on commit
   [`6ccafe0`](https://github.com/olecve/mutacio-clj/commit/6ccafe0000558fe7dc2df7c5e5f65f6507418a36).
-- The tasks: [MC-0016](../../backlog/tasks/mc-0016%20-%20Run-mutants-in-parallel.md),
+- The tasks of the milestone "Parallel worker JVMs":
+  [MC-0060](../../backlog/tasks/mc-0060%20-%20Keep-plans-coverage-and-results-as-plain-data.md),
+  [MC-0061](../../backlog/tasks/mc-0061%20-%20Run-the-worker-loop-on-a-transport-in-one-JVM.md),
+  [MC-0062](../../backlog/tasks/mc-0062%20-%20Run-one-worker-JVM-over-a-socket.md),
+  [MC-0063](../../backlog/tasks/mc-0063%20-%20Replace-a-worker-that-hangs-crashes-or-runs-out-of-memory.md),
+  [MC-0064](../../backlog/tasks/mc-0064%20-%20Measure-jobs-and-choose-the-default.md),
+  [MC-0016](../../backlog/tasks/mc-0016%20-%20Run-mutants-in-parallel.md),
   [MC-0054](../../backlog/tasks/mc-0054%20-%20Share-one-baseline-across-targets.md),
   [MC-0058](../../backlog/tasks/mc-0058%20-%20Fit-the-default-timeout-to-slow-tests.md),
   [MC-0059](../../backlog/tasks/mc-0059%20-%20Require-JDK-21-and-drop-the-JDK-17-workaround.md).
