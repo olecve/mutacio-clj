@@ -43,6 +43,6 @@ Recognize `:namespaced-map` wherever map structure matters, and read its expande
 
 ### Notes
 
-Severity: low. Codex reproduced it in memory. Found by the full code review of 2026-11-28, at commit 49fdcfb.
+Severity: low. It was reproduced in memory. Found by the full code review of 2026-11-28, at commit 49fdcfb.
 
 <!-- SECTION:DESCRIPTION:END -->

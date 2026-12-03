@@ -46,7 +46,7 @@ Load and restore on a thread with a time limit. When it does not end, stop the r
 
 ### Notes
 
-Severity: medium. Codex reproduced it with a controlled version: it stayed in loading after 700 ms with a 10 ms test
+Severity: medium. It was reproduced with a controlled version: it stayed in loading after 700 ms with a 10 ms test
 timeout. Found by the full code review of 2026-11-28, at commit 49fdcfb.
 
 <!-- SECTION:DESCRIPTION:END -->

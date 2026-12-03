@@ -47,7 +47,7 @@ Use one list of the children the reader sees (`written-child-locs`) for heads, n
 
 ### Notes
 
-Severity: medium. Codex reproduced it in memory. The positional `z/right` steps were checked in the code. Found by the
+Severity: medium. It was reproduced in memory. The positional `z/right` steps were checked in the code. Found by the
 full code review of 2026-11-28, at commit 49fdcfb.
 
 <!-- SECTION:DESCRIPTION:END -->

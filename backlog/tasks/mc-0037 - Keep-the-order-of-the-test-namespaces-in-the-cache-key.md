@@ -56,7 +56,7 @@ sorts them.
 
 ### Notes
 
-Severity: medium. Codex reproduced it: the outcomes differ and the keys are the same. Found by the full code review of
+Severity: medium. It was reproduced: the outcomes differ and the keys are the same. Found by the full code review of
 2026-11-28, at commit 49fdcfb.
 
 <!-- SECTION:DESCRIPTION:END -->
