@@ -306,19 +306,21 @@
   "Copy what `process` writes in `charset` to `*out*` as it comes, while `open?` holds true.
 
   Once `open?` is false, under the lock of `open?`, no more output comes through, though the read goes on until the
-  output closes."
+  output closes. The copy ends without an error when the output closes while it reads, as when the run ends the child."
   [^Process process charset open?]
-  (with-open [output (io/reader (.getInputStream process) :encoding charset)]
-    ; mutate: skip 4096: the buffer size changes only how many characters each read copies
-    (let [buffer (char-array 4096)]
-      (loop []
-        (let [n (.read output buffer)]
-          (when (pos? n)
-            (locking open?
-              (when @open?
-                (.write *out* buffer 0 n)
-                (flush)))
-            (recur)))))))
+  (try
+    (with-open [output (io/reader (.getInputStream process) :encoding charset)]
+      ; mutate: skip 4096: the buffer size changes only how many characters each read copies
+      (let [buffer (char-array 4096)]
+        (loop []
+          (let [n (.read output buffer)]
+            (when (pos? n)
+              (locking open?
+                (when @open?
+                  (.write *out* buffer 0 n)
+                  (flush)))
+              (recur))))))
+    (catch IOException _ nil)))
 
 (defn- run-child
   "Run `args` in a new JVM started as `jvm` describes, copy its output as it comes, and return its exit code.

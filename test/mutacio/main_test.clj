@@ -785,6 +785,17 @@
                output)
             "the wait starts at the report, so a slow child is not ended, and one that would end after 4 s by itself is")))))
 
+(deftest copy-output-ends-when-the-output-closes-while-it-reads
+  (let [closed #(throw (IOException. "Stream closed"))
+        process (proxy [Process] []
+                  (getInputStream []
+                    (proxy [java.io.InputStream] []
+                      (read
+                        ([] (closed))
+                        ([_ _ _] (closed))))))]
+    (is (nil? (@#'mutate/copy-output process "UTF-8" (atom true)))
+        "as when the run ends a child that still prints")))
+
 (deftest mutate-in-children-goes-on-when-a-process-holds-the-output
   (fixtures/with-temp-dir
     (fn [dir]

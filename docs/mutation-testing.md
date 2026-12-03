@@ -197,8 +197,9 @@ take one target.
 
 To keep the targets apart, give `--jvm-per-target`. Each target then runs in a JVM of its own, with the classpath and
 JVM options of the command. A target that stops early ends only its own JVM, and the run goes on with the next one, with
-exit 2 at the end. It takes longer, since each JVM starts and loads the code again. Run the same command with `--fresh`
-in the two modes to compare them: an outcome that differs shows a target that changes a later one.
+exit 2 at the end. A target whose tests changed a file still stops the whole run, since every JVM works in the same
+folder. It takes longer, since each JVM starts and loads the code again. Run the same command with `--fresh` in the two
+modes to compare them: an outcome that differs shows a target that changes a later one.
 
 Some namespaces should not be mutated, such as one that starts a server or that the tests use to run. Put `:mutate/skip`
 with the reason in its `ns` form, and a run with no target leaves it out and says why:
