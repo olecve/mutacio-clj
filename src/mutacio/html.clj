@@ -55,7 +55,9 @@
   "Why a swap may behave the same as the original in every case, by the two operators it swaps."
   {#{"first" "last"} (str "This is harmless if the collection here can only ever hold one item."
                           " Then both versions behave the same. Write the code so they cannot differ, such as"
-                          " without the check of the size, or mark it with a skip marker.")})
+                          " by dropping a check of the size that another check already makes. When the check of the"
+                          " size is what keeps the collection to one item, keep it, and mark the planted bug with a"
+                          " skip marker.")})
 
 (def ^:private sources
   "The papers and docs behind the page's advice and words: each title, its link, and what it backs."

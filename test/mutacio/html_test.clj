@@ -174,12 +174,15 @@
   (let [gaps (gaps-of (page (summary [(mutant "label" 5 6 "if" "if-not" :survived)])))]
     (doseq [way ["The behavior matters: add or sharpen a test"
                  "The behavior does not matter: make the code simpler, or remove it."
-                 "The two can never differ: write the code so they cannot, or mark the planted bug"
-                 "Decide from what the code is for."]]
+                 (str "The two can never differ: write the code so they cannot, or mark the planted bug with a skip"
+                      " marker when the code must stay.")
+                 "That no test failed does not tell which one it is. Decide from what the code is for."]]
       (is (str/includes? gaps way) way)))
   (is (str/includes? (gaps-of (page (summary [(mutant "label" 7 8 "first" "last" :survived)])))
-                     "Write the code so they cannot differ, such as without the check of the size")
-      "a swap that may be harmless says how to write it away"))
+                     (str "Write the code so they cannot differ, such as by dropping a check of the size that another"
+                          " check already makes. When the check of the size is what keeps the collection to one item,"
+                          " keep it, and mark the planted bug with a skip marker."))
+      "a swap that may be harmless says how to write it away, and when to keep the check"))
 
 (deftest gap-shows-harmless-tag-only-for-harmless-swaps
   (is (not (str/includes? (gaps-of (page (summary [(mutant "label" 5 6 "if" "if-not" :survived)])))

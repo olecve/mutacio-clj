@@ -105,7 +105,9 @@ for:
 - **The behavior does not matter.** Make the code simpler, or remove it. A check that changes nothing anyone needs is
   code to read and keep for no gain.
 - **The two can never differ.** Write the code so they cannot, such as without a check that another check already makes.
-  Mark the planted bug with a [skip marker](#skip-a-harmless-planted-bug) only when the code must stay as it is.
+  Keep a check that is the reason the two cannot differ, such as the check of the size in
+  `(when (= 1 (count xs)) (first xs))`. Mark the planted bug with a [skip marker](#skip-a-harmless-planted-bug) only
+  when the code must stay as it is.
 
 That no test failed does not tell which one it is: an untested behavior that matters looks the same. Decide from what
 the code is for. For a test, test the behavior the code is for, not the planted bug itself. A test written only to catch
