@@ -6,6 +6,7 @@
   when the sources, the test namespaces, the runner and the options are the same, as the key
   records; --iterate allows other sources. The run writes the whole file again after each
   outcome."
+  {:mutate/skip "the runner uses it to test each mutant, so a mutant here can break the run"}
   (:require
    [clojure.edn :as edn]
    [clojure.java.io :as io]

@@ -8,10 +8,17 @@ The examples come from [cljs-patrol](https://github.com/olecve/cljs-patrol), the
 ## Command
 
 ```bash
-clojure -M:test:mutate TARGET-NS [options]
+clojure -M:test:mutate [TARGET-NS …] [options]
 clojure -M:test:mutate TARGET-NS --apply 'ROW:COL:OPERATOR'
 clojure -M:test:mutate --restore
 ```
+
+With no target, the run finds every namespace under `--src-dir`, by default `src/`, as it finds test namespaces, and
+leaves out each one whose `ns` form has `:mutate/skip` (see [Skip markers](#skip-markers)). The targets run one after
+the other in one JVM, each with its own baseline, cache file and report, and a run of more than one target ends with the
+totals of each and of all. A target that stops early stops the run. The exit code is the worst of the targets. With more
+than one target, `-r` and `--html` name a folder, and each target gets `<target>.edn` or `<target>.html` in it.
+[ADR 0010](adr/0010-run-several-targets-in-one-command.md) explains why.
 
 The run knows only the test namespaces it loads. With no `-t`, it loads every namespace under `--test-dir` whose name
 matches `--test-regex`: by default every namespace under `test/` whose name ends in `-test`. The name comes from the
@@ -20,21 +27,22 @@ A link to a folder outside the test folder is followed, but not one to a folder 
 folder that cannot be read or entered stops the run with exit 2, so it does not run part of the tests. Give `-t` to name
 the test namespaces instead, for example to make the baseline shorter.
 
-| Option                       | What it does                                                                                |
-| ---------------------------- | ------------------------------------------------------------------------------------------- |
-| `-t`, `--test NS`            | A test namespace to run. Give it once per namespace.                                        |
-| `--test-dir DIR`             | With no `-t`, a folder that holds test namespaces. Give it once per folder. Default `test`. |
-| `--test-regex REGEX`         | With no `-t`, run only the test namespaces whose names match. Default `-test$`.             |
-| `-d`, `--def NAME`           | Mutate only inside this top-level definition. Give it once per name.                        |
-| `-s`, `--since REF`          | Mutate only the lines the branch changed since it left this git ref, such as `main`.        |
-| `--timeout MS`               | The time limit of one test run. See [Timeouts](#timeouts) for the defaults.                 |
-| `-r`, `--report FILE`        | Write every mutant and its outcome to this EDN file.                                        |
-| `--html FILE`                | Write the report as an HTML page that leads with the test gaps.                             |
-| `-a`, `--all-tests`          | Run every test for each mutant, not only the tests that call the mutated function.          |
-| `--fresh`                    | Run every mutant again, and replace the cached outcomes.                                    |
-| `--iterate`                  | Reuse the caught and unviable outcomes after a change. See [Iterate](#iterate).             |
-| `--apply 'ROW:COL:OPERATOR'` | Write the mutant at this place into the file, and run nothing. Needs no `-t`.               |
-| `--restore`                  | Put back the code that `--apply` replaced. Needs no target.                                 |
+| Option                       | What it does                                                                                       |
+| ---------------------------- | -------------------------------------------------------------------------------------------------- |
+| `-t`, `--test NS`            | A test namespace to run. Give it once per namespace.                                               |
+| `--test-dir DIR`             | With no `-t`, a folder that holds test namespaces. Give it once per folder. Default `test`.        |
+| `--test-regex REGEX`         | With no `-t`, run only the test namespaces whose names match. Default `-test$`.                    |
+| `--src-dir DIR`              | With no target, a folder that holds the target namespaces. Give it once per folder. Default `src`. |
+| `-d`, `--def NAME`           | Mutate only inside this top-level definition of the one named target. Give it once per name.       |
+| `-s`, `--since REF`          | Mutate only the lines the branch changed since it left this git ref, such as `main`.               |
+| `--timeout MS`               | The time limit of one test run. See [Timeouts](#timeouts) for the defaults.                        |
+| `-r`, `--report FILE`        | Write every mutant and its outcome to this EDN file.                                               |
+| `--html FILE`                | Write the report as an HTML page that leads with the test gaps.                                    |
+| `-a`, `--all-tests`          | Run every test for each mutant, not only the tests that call the mutated function.                 |
+| `--fresh`                    | Run every mutant again, and replace the cached outcomes.                                           |
+| `--iterate`                  | Reuse the caught and unviable outcomes after a change. See [Iterate](#iterate).                    |
+| `--apply 'ROW:COL:OPERATOR'` | Write the mutant at this place into the file, and run nothing. Needs no `-t`.                      |
+| `--restore`                  | Put back the code that `--apply` replaced. Needs no target.                                        |
 
 `--fresh` and `--iterate` cannot be given together, and neither can `--apply` and `--restore`, or `-t` and the two test
 search options.
@@ -172,6 +180,17 @@ operator's mutant out. A changed number is named by its text, such as `; mutate:
 When more than one has it, the reasons merge as `defn` merges metadata: an attribute map wins over the name, and a map
 after the last arity over one before the parameters. Skipped mutants do not run, are not scored, and are listed as
 ignored with the reason.
+
+`:mutate/skip "REASON"` in the attribute map of an `ns` form, or on its name, leaves out the whole namespace when the
+run finds its targets with no target named. The run prints the namespace and the reason. A named target runs anyway, so
+`-d` can still check one definition of it.
+
+```clojure
+(ns app.server
+  "Start and stop the HTTP server."
+  {:mutate/skip "starts a real server on a port"}
+  (:require …))
+```
 
 Only real comments count. The run stops on a comment that starts like a marker but is not one, on a `:mutate/skip` that
 is no reason string, and on one on a form the runner does not mutate. A marker that matches no mutant, or has no code

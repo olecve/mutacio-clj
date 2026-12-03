@@ -51,8 +51,8 @@ clojure -M:test:mutate mutacio.main -d test-namespaces --fresh
 With no `-t`, it loads every test namespace under `test/`. Kill every mutant of the new code, or skip it with a reason.
 Delete `.mutate-cache/` after a check run if it is not wanted.
 
-`bin/mutate-self` runs it on all of our code that is safe to mutate, one namespace at a time, and exits 1 on any
-survivor. Options such as `--fresh` go to each run.
+With no target, `clojure -M:test:mutate --fresh` runs it on all of our code under `src/`, one namespace after the other.
+`run`, `cache`, `guard` and `git` have `:mutate/skip` in their `ns` forms, so it leaves them out.
 
 A mutant counts as killed when any test fails. The report lists, under "Killed only by the tests of other namespaces",
 each mutant that only an end-to-end test in `main_test` or `html_test` kills, not the namespace's own test file. Give

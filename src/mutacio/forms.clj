@@ -222,6 +222,34 @@
     (when (contains? metadata :mutate/skip)
       {:reason (:mutate/skip metadata)})))
 
+(defn namespace-skip
+  "Return the reason of `:mutate/skip` on the name or in the attribute map of the `ns` form of `source`, or nil when it has none.
+
+  The `ns` form is found and read as Clojure reads it: under metadata, and in the branch of a
+  reader conditional that Clojure takes, also inside the form. A run that finds its targets leaves such a namespace out. A
+  reason that is no string, or a blank one, stops the run."
+  [source]
+  (when-let [ns-loc (->> (z/of-string source)
+                         (iterate z/right)
+                         (take-while some?)
+                         (mapcat unwrapped)
+                         (map :loc)
+                         (filter #(and (= :list (z/tag %)) (= "ns" (parser/sym-name (parser/written-child % 0)))))
+                         first)]
+    (let [[_ ns-name & more] (try
+                               (binding [*read-eval* false]
+                                 (read-string {:read-cond :allow
+                                               :features #{:clj}}
+                                              (z/string ns-loc)))
+                               (catch Exception e
+                                 (throw (error/setup-error (str "The ns form cannot be read: " (ex-message e))))))
+          metadata (merge (meta ns-name) (first (filter map? more)))
+          reason (:mutate/skip metadata)]
+      (if (or (not (contains? metadata :mutate/skip)) (and (string? reason) (not (str/blank? reason))))
+        reason
+        (throw (error/setup-error (str "The :mutate/skip metadata of the ns form needs a reason as a string, such as"
+                                       " {:mutate/skip \"starts the server\"}.")))))))
+
 (defn- without-conditions
   "Drop the `{:pre … :post …}` condition map that leads the arity `body`, as Clojure reads one: a map with forms after it."
   [body]

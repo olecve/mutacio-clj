@@ -18,6 +18,7 @@ self-contained. Their links to code point to cljs-patrol, mostly at the last com
 | [0007](0007-mutation-test-stop-when-a-test-changes-a-file.md) | Stop A Mutation Run When A Test Changes A File               | Accepted, partially superseded by 0008                 | 2026-11-23 | ADR 0011         |
 | [0008](0008-mutation-test-guard-skips-what-git-ignores.md)    | Skip What Git Ignores In The Mutation Test File Guard        | Accepted                                               | 2026-11-23 | ADR 0012         |
 | [0009](0009-keep-test-fixtures-in-small-test-projects.md)     | Keep Test Fixtures In Small Test Projects                    | Accepted                                               | 2026-11-28 |                  |
+| [0010](0010-run-several-targets-in-one-command.md)            | Run Several Target Namespaces In One Command                 | Proposed                                               | 2026-12-02 |                  |
 
 ## Format
 

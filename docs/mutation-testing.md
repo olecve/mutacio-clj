@@ -31,6 +31,9 @@ clojure -M:test:mutate cljs-patrol.groups.reagent -t cljs-patrol.groups.reagent-
 
 # the whole namespace
 clojure -M:test:mutate cljs-patrol.groups.reagent -t cljs-patrol.groups.reagent-test
+
+# every namespace under src/, one after the other
+clojure -M:test:mutate
 ```
 
 For example, a run of one definition in cljs-patrol ended with:
@@ -164,6 +167,50 @@ Since the last run: 1 gap closed, 0 new, 3 still open.
 
 The name of each planted bug, its `:id` in the cache and in the `-r` report, is its function, its line and column, and
 its swap, such as `holds-focus?/490:43/remove->filter`.
+
+## Run the whole project
+
+Give no target to check every namespace under `src/`, or name several:
+
+```bash
+clojure -M:test:mutate                               # every namespace under src/
+clojure -M:test:mutate --src-dir lib --html pages     # every namespace under lib/, a page for each
+clojure -M:test:mutate my.app.core my.app.util -s main
+```
+
+The targets run one after the other in one JVM. Each one runs as a run of that target alone would: its own first run of
+the tests, its own cache file, and its own report. A run of more than one target ends with the totals of each and of all
+of them:
+
+```text
+Totals of 2 targets:
+  my.app.core: 2 mutants: 2 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out.
+  my.app.util: 2 mutants: 1 killed, 1 survived, 0 no coverage, 0 unviable, 0 timed out.
+4 mutants: 3 killed, 1 survived, 0 no coverage, 0 unviable, 0 timed out.
+```
+
+The exit code is the worst of the targets: here 1, for the survivor in `my.app.util`. A target that stops early, such as
+at a planted bug whose tests keep running, stops the whole run with exit 2, since what it left running would disturb the
+targets after it. The cache keeps what finished, so the next run goes on from there. With more than one target, `-r` and
+`--html` name a folder, and each target gets a file in it, such as `pages/my.app.core.html`. `-d` and `--apply` still
+take one target.
+
+Some namespaces should not be mutated, such as one that starts a server or that the tests use to run. Put `:mutate/skip`
+with the reason in its `ns` form, and a run with no target leaves it out and says why:
+
+```clojure
+(ns my.app.server
+  "Start and stop the HTTP server."
+  {:mutate/skip "starts a real server on a port"}
+  (:require [my.app.core :as core]))
+```
+
+```text
+Skipped my.app.server: starts a real server on a port
+```
+
+A run that names `my.app.server` still runs it, so `-d` can check one of its functions.
+[ADR 0010](adr/0010-run-several-targets-in-one-command.md) explains why the targets share one JVM.
 
 ## Skip a harmless planted bug
 

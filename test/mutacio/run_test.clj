@@ -102,11 +102,6 @@
   (is (nil? (run/own-test-ns 'app.core ['app.other-test])))
   (is (nil? (run/own-test-ns 'app.core []))))
 
-(defn- project-path [ns-sym]
-  (str (if (str/ends-with? (str ns-sym) "-test") "test/" "src/")
-       (-> (str ns-sym) (str/replace "-" "_") (str/replace "." "/"))
-       ".clj"))
-
 (defn- run-project
   "Load the namespaces `nss` of the test project `project` in order, run its mutants, call `check` with the run, and remove them.
 
@@ -114,27 +109,24 @@
   `width-tests` names. `release` names an atom of a test namespace that ends a wait of its
   tests, set after the run."
   [project {:keys [nss test-nss width-tests release]} check]
-  (try
-    (doseq [n nss]
-      (fixtures/sample-ns n)
-      (run/load-text n (fixtures/project-file project (project-path n))))
-    (check (binding [*out* (java.io.StringWriter.)]
-             (run/run-all {:target 'mutacio.fixtures.target
-                           :file "target.clj"
-                           :test-nss test-nss
-                           :timeout-ms 200
-                           :select? false
-                           :covered {}
-                           :plans (atom (if width-tests
-                                          {"width" {:kind :subset
-                                                    :tests (mapv resolve width-tests)}}
-                                          {}))}
-                          (:selected (forms/scope (fixtures/target-of project) {})))))
-    (finally
-      (when release
-        (reset! @(resolve release) true))
-      (doseq [n nss]
-        (remove-ns n)))))
+  (fixtures/with-namespaces project nss
+    (fn []
+      (try
+        (check (binding [*out* (java.io.StringWriter.)]
+                 (run/run-all {:target 'mutacio.fixtures.target
+                               :file "target.clj"
+                               :test-nss test-nss
+                               :timeout-ms 200
+                               :select? false
+                               :covered {}
+                               :plans (atom (if width-tests
+                                              {"width" {:kind :subset
+                                                        :tests (mapv resolve width-tests)}}
+                                              {}))}
+                              (:selected (forms/scope (fixtures/target-of project) {})))))
+        (finally
+          (when release
+            (reset! @(resolve release) true)))))))
 
 (deftest run-all-runs-the-own-tests-again-after-a-kill-by-a-nested-test
   (run-project "killed-by-nested-test"

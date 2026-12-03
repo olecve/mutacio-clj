@@ -41,6 +41,9 @@ clojure -M:test:mutate my.app.core -d parse-line
 
 # the whole namespace
 clojure -M:test:mutate my.app.core
+
+# every namespace under src/
+clojure -M:test:mutate
 ```
 
 The first run runs every test once, to record which tests call each function. While the run goes, it prints a line for
@@ -53,8 +56,10 @@ clojure -M:test:mutate my.app.core -t my.app.core-test
 clojure -M:test:mutate my.app.core --test-dir spec --test-regex '-spec$'
 ```
 
-The run exits 1 when a planted bug survived or no test reached it, 2 when it cannot start or stops early, and 0
-otherwise. Add `.mutate-cache/` and `.mutate-applied.edn` to your `.gitignore`.
+A namespace whose `ns` form has `{:mutate/skip "REASON"}` is left out of a run that names no target, as
+[the guide](docs/mutation-testing.md#run-the-whole-project) shows. The run exits 1 when a planted bug survived or no
+test reached it, 2 when it cannot start or stops early, and 0 otherwise. Add `.mutate-cache/` and `.mutate-applied.edn`
+to your `.gitignore`.
 
 ## Close a gap
 

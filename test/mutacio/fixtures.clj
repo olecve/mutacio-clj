@@ -66,6 +66,25 @@
   ([project f] (with-project project {} f))
   ([project values f] (with-target (target-of project) (tests-of project values) f)))
 
+(defn project-path
+  "Return the path of the namespace `ns-sym` in a test project: under `test/` when its name ends in `-test`, else under `src/`."
+  [ns-sym]
+  (str (if (str/ends-with? (str ns-sym) "-test") "test/" "src/")
+       (-> (str ns-sym) (str/replace "-" "_") (str/replace "." "/"))
+       ".clj"))
+
+(defn with-namespaces
+  "Load the namespaces `nss` of the test project `project` in order, from their files, call `f`, and remove them."
+  [project nss f]
+  (try
+    (doseq [n nss]
+      (sample-ns n)
+      (run/load-text n (project-file project (project-path n))))
+    (f)
+    (finally
+      (doseq [n nss]
+        (remove-ns n)))))
+
 (defn with-temp-dir
   "Call `f` with a new temporary directory, and delete the directory after."
   [f]
