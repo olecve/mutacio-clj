@@ -21,7 +21,6 @@
    (java.io File IOException)
    (java.lang ProcessBuilder$Redirect)
    (java.lang.management ManagementFactory)
-   (java.nio.charset Charset)
    (java.nio.file LinkOption)
    (java.util Locale)
    (java.util.concurrent TimeUnit))
@@ -238,11 +237,11 @@
 ;; One JVM for each target
 
 (defn jvm-options
-  "Return the JVM options of `input-arguments` that a child JVM can take: all but those that start a debugger.
+  "Return the JVM options of `input-arguments` that a child JVM can take: all but those that start a debugger or JMX.
 
-  A debugger option names a port, which the parent JVM already holds."
+  Such an option can name a port, which the parent JVM already holds."
   [input-arguments]
-  (vec (remove #(re-find #"^-(agentlib:jdwp|Xrunjdwp|Xdebug)" %) input-arguments)))
+  (vec (remove #(re-find #"^-(agentlib:jdwp|Xrunjdwp|Xdebug|Dcom\.sun\.management\.jmxremote)" %) input-arguments)))
 
 (defn absolute-classpath
   "Return `classpath` with each of its entries as an absolute path, so it works in any folder.
@@ -292,10 +291,14 @@
   "How long a child JVM may run after it wrote its report, before the run ends it."
   30000)
 
+(def ^:private child-encoding-options
+  "The options that make a child JVM write its output in UTF-8, which [[copy-output]] reads, whatever the options before them say."
+  ["-Dstdout.encoding=UTF-8" "-Dstderr.encoding=UTF-8"])
+
 (defn- copy-output
-  "Copy what `process` writes to `*out*` as it comes, read with the charset of this JVM, which the child shares."
+  "Copy what `process` writes to `*out*` as it comes, read as UTF-8."
   [^Process process]
-  (with-open [output (io/reader (.getInputStream process) :encoding (str (Charset/defaultCharset)))]
+  (with-open [output (io/reader (.getInputStream process) :encoding "UTF-8")]
     ; mutate: skip 4096: the buffer size changes only how many characters each read copies
     (let [buffer (char-array 4096)]
       (loop []
@@ -309,10 +312,12 @@
   "Run `args` in a new JVM started as `jvm` describes, copy its output as it comes, and return its exit code.
 
   It returns {:exit … :ended? true} when the child still ran [[exit-wait-ms]] after `report` appeared,
-  and the run ended it. A JVM that cannot start stops the run with a setup error. When this JVM
-  ends first, such as on Ctrl-C, the child ends with it."
+  and the run ended it. When a process that the child started still holds its output
+  [[exit-wait-ms]] after the child ended, the run goes on without the rest of it. A JVM that
+  cannot start stops the run with a setup error. When this JVM ends first, such as on Ctrl-C, the
+  child ends with it."
   [{:keys [java jvm-options classpath dir]} args ^File report]
-  (let [command (concat [java] jvm-options ["-cp" classpath "clojure.main" "-m" "mutacio.main"] args)
+  (let [command (concat [java] jvm-options child-encoding-options ["-cp" classpath "clojure.main" "-m" "mutacio.main"] args)
         process (try
                   (-> (ProcessBuilder. ^java.util.List command)
                       without-option-variables
@@ -336,7 +341,9 @@
                            (.waitFor process)
                            true)
                        :else (recur (or report-seen (when (.isFile report) (System/currentTimeMillis))))))]
-        @copying
+        (when (= ::still-copying (deref copying exit-wait-ms ::still-copying))
+          (future-cancel copying)
+          (println "A process that the child JVM started still holds its output, so the run goes on without the rest of it."))
         {:exit (.exitValue process)
          :ended? ended?})
       (finally

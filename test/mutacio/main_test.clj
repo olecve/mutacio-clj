@@ -553,9 +553,11 @@
                 output)))))))
 
 (deftest jvm-options-leave-out-debuggers
-  (is (= ["-Dapp.env=test" "-Xmx1g" "-javaagent:agent.jar" "-Dnote=-agentlib:jdwp"]
+  (is (= ["-Dapp.env=test" "-Xmx1g" "-javaagent:agent.jar" "-Dnote=-agentlib:jdwp" "-Dcom.sun.management.other=1"]
          (mutate/jvm-options ["-Dapp.env=test" "-agentlib:jdwp=transport=dt_socket,server=y,address=5005" "-Xmx1g"
-                              "-Xrunjdwp:transport=dt_socket" "-Xdebug" "-javaagent:agent.jar" "-Dnote=-agentlib:jdwp"]))))
+                              "-Xrunjdwp:transport=dt_socket" "-Xdebug" "-javaagent:agent.jar" "-Dnote=-agentlib:jdwp"
+                              "-Dcom.sun.management.jmxremote.port=9010" "-Dcom.sun.management.jmxremote.rmi.port=9011"
+                              "-Dcom.sun.management.jmxremote" "-Dcom.sun.management.other=1"]))))
 
 (deftest absolute-classpath-works-from-any-folder
   (let [sep File/pathSeparator
@@ -740,21 +742,30 @@
     (is (re-find #"(?m)^\S+ version \"" output)
         output)))
 
+(defn- fake-child-jvm
+  "Return a JVM like this one whose `mutacio.main`, written under `dir`, writes a report of one killed mutant and prints `wrote`.
+
+  By the target name, it waits 1.5 s first (`slow`), waits 4 s after (`stays`), leaves a process that holds its output for
+  8 s (`holds`), or prints a word with an accent (`accent`)."
+  [dir]
+  (fixtures/write! dir "mutacio/main.clj"
+                   (str "(ns mutacio.main)\n"
+                        "(defn -main [target & args]\n"
+                        "  (when (= \"slow\" target) (Thread/sleep 1500))\n"
+                        "  (when (= \"holds\" target) (.start (.inheritIO (ProcessBuilder. [\"sleep\" \"8\"]))))\n"
+                        "  (when (= \"accent\" target) (.println System/out \"café\"))\n"
+                        "  (spit (second (drop-while #(not= \"-r\" %) args)) (pr-str {:totals " (pr-str (totals-of 1 1 0)) "}))\n"
+                        "  (println \"wrote\")\n"
+                        "  (when (= \"stays\" target) (Thread/sleep 4000)))\n"))
+  (let [parent (@#'mutate/this-jvm)]
+    (assoc parent :classpath (str dir File/pathSeparator (:classpath parent)))))
+
 (deftest mutate-in-children-ends-a-child-that-runs-on-after-its-report
   (fixtures/with-temp-dir
     (fn [dir]
-      (fixtures/write! dir "mutacio/main.clj"
-                       (str "(ns mutacio.main)\n"
-                            "(defn -main [target & args]\n"
-                            "  (when (= \"slow\" target) (Thread/sleep 1500))\n"
-                            "  (spit (second (drop-while #(not= \"-r\" %) args)) (pr-str {:totals " (pr-str (totals-of 1 1 0)) "}))\n"
-                            "  (println \"wrote\")\n"
-                            "  (when (= \"stays\" target) (Thread/sleep 4000)))\n"))
-      (let [parent (@#'mutate/this-jvm)
-            jvm (assoc parent :classpath (str dir File/pathSeparator (:classpath parent)))
-            output (with-redefs [mutate/exit-wait-ms 500]
+      (let [output (with-redefs [mutate/exit-wait-ms 500]
                      (with-out-str
-                       (is (= 2 (mutate/mutate-in-children jvm '[slow stays] '[a-test] {})))))]
+                       (is (= 2 (mutate/mutate-in-children (fake-child-jvm dir) '[slow stays] '[a-test] {})))))]
         (is (= (str "wrote\n"
                     "\nwrote\nThe run of stays stopped: its JVM still ran 0.5 s after it wrote its report, so the run ended it.\n"
                     "\nTotals of 2 targets:\n"
@@ -763,6 +774,26 @@
                     "2 mutants: 2 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out.\n")
                output)
             "the wait starts at the report, so a slow child is not ended, and one that would end after 4 s by itself is")))))
+
+(deftest mutate-in-children-goes-on-when-a-process-holds-the-output
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [start (System/nanoTime)
+            output (with-redefs [mutate/exit-wait-ms 500]
+                     (with-out-str
+                       (is (= 0 (mutate/mutate-in-children (fake-child-jvm dir) '[holds] '[a-test] {})))))]
+        (is (= (str "wrote\nA process that the child JVM started still holds its output, so the run goes on without the"
+                    " rest of it.\n")
+               output))
+        (is (< (- (System/nanoTime) start) 6e9)
+            "the run does not wait 8 s for the process")))))
+
+(deftest mutate-in-children-reads-the-output-in-the-encoding-the-child-writes
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [jvm (update (fake-child-jvm dir) :jvm-options conj "-Dstdout.encoding=ISO-8859-1")]
+        (is (= "café\nwrote\n"
+               (with-out-str (mutate/mutate-in-children jvm '[accent] '[a-test] {}))))))))
 
 (deftest mutate-in-children-stops-when-no-jvm-starts
   (fixtures/with-temp-dir
