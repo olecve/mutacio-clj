@@ -21,6 +21,7 @@
    (java.io File IOException)
    (java.lang ProcessBuilder$Redirect)
    (java.lang.management ManagementFactory)
+   (java.nio.charset Charset)
    (java.nio.file LinkOption)
    (java.util Locale)
    (java.util.concurrent TimeUnit))
@@ -249,7 +250,7 @@
   An empty entry stands for the current folder, as java reads it."
   [classpath]
   (->> (str/split classpath (re-pattern File/pathSeparator) -1)
-       (map #(.getAbsolutePath (io/file (if (str/blank? %) "." %))))
+       (map #(.getAbsolutePath (io/file (if (empty? %) "." %))))
        (str/join File/pathSeparator)))
 
 (defn- this-jvm
@@ -291,21 +292,32 @@
   "How long a child JVM may run after it wrote its report, before the run ends it."
   30000)
 
-(def ^:private child-encoding-options
-  "The options that make a child JVM write its output in UTF-8, which [[copy-output]] reads, whatever the options before them say."
-  ["-Dstdout.encoding=UTF-8" "-Dstderr.encoding=UTF-8"])
+(defn encoding-options
+  "Return the JVM options that make a child write its standard output and error in `charset`, whatever options come before.
+
+  JDK 18 and later read `stdout.encoding`, and the writers of Clojure follow it. JDK 17 reads
+  `sun.stdout.encoding`, and the writers of Clojure follow the default charset, which a child
+  with the same options and environment shares with this JVM."
+  [charset]
+  (vec (for [property ["stdout.encoding" "stderr.encoding" "sun.stdout.encoding" "sun.stderr.encoding"]]
+         (str "-D" property "=" charset))))
 
 (defn- copy-output
-  "Copy what `process` writes to `*out*` as it comes, read as UTF-8."
-  [^Process process]
-  (with-open [output (io/reader (.getInputStream process) :encoding "UTF-8")]
+  "Copy what `process` writes in `charset` to `*out*` as it comes, while `open?` holds true.
+
+  Once `open?` is false, under the lock of `open?`, no more output comes through, though the read goes on until the
+  output closes."
+  [^Process process charset open?]
+  (with-open [output (io/reader (.getInputStream process) :encoding charset)]
     ; mutate: skip 4096: the buffer size changes only how many characters each read copies
     (let [buffer (char-array 4096)]
       (loop []
         (let [n (.read output buffer)]
           (when (pos? n)
-            (.write *out* buffer 0 n)
-            (flush)
+            (locking open?
+              (when @open?
+                (.write *out* buffer 0 n)
+                (flush)))
             (recur)))))))
 
 (defn- run-child
@@ -317,7 +329,9 @@
   cannot start stops the run with a setup error. When this JVM ends first, such as on Ctrl-C, the
   child ends with it."
   [{:keys [java jvm-options classpath dir]} args ^File report]
-  (let [command (concat [java] jvm-options child-encoding-options ["-cp" classpath "clojure.main" "-m" "mutacio.main"] args)
+  (let [charset (str (Charset/defaultCharset))
+        command (concat [java] jvm-options (encoding-options charset) ["-cp" classpath "clojure.main" "-m" "mutacio.main"]
+                        args)
         process (try
                   (-> (ProcessBuilder. ^java.util.List command)
                       without-option-variables
@@ -330,7 +344,8 @@
         stop-child (Thread. #(.destroyForcibly process))]
     (.addShutdownHook (Runtime/getRuntime) stop-child)
     (try
-      (let [copying (future (copy-output process))
+      (let [open? (atom true)
+            copying (future (copy-output process charset open?))
             ended? (loop [report-seen nil]
                      (cond
                        ; mutate: skip 100: how often it checks changes only how soon it sees the end
@@ -342,7 +357,8 @@
                            true)
                        :else (recur (or report-seen (when (.isFile report) (System/currentTimeMillis))))))]
         (when (= ::still-copying (deref copying exit-wait-ms ::still-copying))
-          (future-cancel copying)
+          (locking open?
+            (reset! open? false))
           (println "A process that the child JVM started still holds its output, so the run goes on without the rest of it."))
         {:exit (.exitValue process)
          :ended? ended?})

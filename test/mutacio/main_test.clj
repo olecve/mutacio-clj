@@ -566,7 +566,14 @@
            (mutate/absolute-classpath (str "src" sep root sep))))
     (is (= (str/join sep [(.getAbsolutePath (io/file ".")) root])
            (mutate/absolute-classpath (str sep root)))
-        "an empty entry is the current folder, as java reads it")))
+        "an empty entry is the current folder, as java reads it")
+    (is (= (.getAbsolutePath (io/file " ")) (mutate/absolute-classpath " "))
+        "a folder named by spaces stays")))
+
+(deftest encoding-options-set-the-output-of-every-jdk
+  (is (= ["-Dstdout.encoding=ISO-8859-1" "-Dstderr.encoding=ISO-8859-1" "-Dsun.stdout.encoding=ISO-8859-1"
+          "-Dsun.stderr.encoding=ISO-8859-1"]
+         (mutate/encoding-options "ISO-8859-1"))))
 
 (deftest without-option-variables-leaves-the-options-to-the-command
   (let [builder (ProcessBuilder. ["java"])
@@ -746,13 +753,13 @@
   "Return a JVM like this one whose `mutacio.main`, written under `dir`, writes a report of one killed mutant and prints `wrote`.
 
   By the target name, it waits 1.5 s first (`slow`), waits 4 s after (`stays`), leaves a process that holds its output for
-  8 s (`holds`), or prints a word with an accent (`accent`)."
+  4 s and then prints `late` (`holds`), or prints a word with an accent (`accent`)."
   [dir]
   (fixtures/write! dir "mutacio/main.clj"
                    (str "(ns mutacio.main)\n"
                         "(defn -main [target & args]\n"
                         "  (when (= \"slow\" target) (Thread/sleep 1500))\n"
-                        "  (when (= \"holds\" target) (.start (.inheritIO (ProcessBuilder. [\"sleep\" \"8\"]))))\n"
+                        "  (when (= \"holds\" target) (.start (.inheritIO (ProcessBuilder. [\"sh\" \"-c\" \"sleep 4; echo late\"]))))\n"
                         "  (when (= \"accent\" target) (.println System/out \"café\"))\n"
                         "  (spit (second (drop-while #(not= \"-r\" %) args)) (pr-str {:totals " (pr-str (totals-of 1 1 0)) "}))\n"
                         "  (println \"wrote\")\n"
@@ -779,14 +786,17 @@
   (fixtures/with-temp-dir
     (fn [dir]
       (let [start (System/nanoTime)
-            output (with-redefs [mutate/exit-wait-ms 500]
-                     (with-out-str
-                       (is (= 0 (mutate/mutate-in-children (fake-child-jvm dir) '[holds] '[a-test] {})))))]
+            output (StringWriter.)]
+        (with-redefs [mutate/exit-wait-ms 500]
+          (binding [*out* output]
+            (is (= 0 (mutate/mutate-in-children (fake-child-jvm dir) '[holds] '[a-test] {})))))
+        (is (< (- (System/nanoTime) start) 3.5e9)
+            "the run does not wait 4 s for the process")
+        (Thread/sleep (long (max 0 (- 5000 (/ (- (System/nanoTime) start) 1e6)))))
         (is (= (str "wrote\nA process that the child JVM started still holds its output, so the run goes on without the"
                     " rest of it.\n")
-               output))
-        (is (< (- (System/nanoTime) start) 6e9)
-            "the run does not wait 8 s for the process")))))
+               (str output))
+            "what the process prints after the run went on does not come through")))))
 
 (deftest mutate-in-children-reads-the-output-in-the-encoding-the-child-writes
   (fixtures/with-temp-dir
