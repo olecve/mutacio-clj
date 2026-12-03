@@ -22,7 +22,8 @@ break ([ADR 0011](../../docs/adr/0011-run-mutants-in-parallel-worker-jvms.md), "
 ### Fix
 
 - The main JVM opens a `ServerSocket` on `127.0.0.1`, port 0, and starts one worker with `--worker`. It writes the port
-  and a random token to the standard input of the worker.
+  and a random token to the standard input of the worker, and sends `:init` with the targets, the tests and the options
+  after the worker connects.
 - One EDN map on each line, in UTF-8, with only plain data. One reader thread puts the messages on the inbox.
 - The standard output and error of the worker go to `.mutate-cache/workers/N.log`. The main JVM keeps their last lines.
 - A worker that loses its connection halts. The main JVM ends the worker from a shutdown hook.

@@ -32,7 +32,8 @@ Before it can be on:
 
 - The file guard checks the whole working directory, so a file that a test of one child writes stops another child.
 - The tests of two children can use the same port, database or temporary file.
-- The parent keeps the output of each child and prints it per target.
+- The output of each worker goes to `.mutate-cache/workers/N.log`, and only its last lines show when it fails, as ADR
+  0011 says. The progress shows a line for each definition when its batch ends.
 
 ### Notes
 

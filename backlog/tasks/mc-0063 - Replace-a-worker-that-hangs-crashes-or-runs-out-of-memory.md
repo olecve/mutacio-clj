@@ -21,13 +21,16 @@ A worker can get stuck, hang, crash or run out of memory. With N workers, this m
 
 ### Fix
 
-- A deadline for each phase, from the timeout in the `:plan` message. When a worker misses a deadline, a thread apart
-  from the loop writes its thread dump to the log, with `jcmd`, or `SIGQUIT` when there is no `jcmd`, within 10 s. Then
-  the worker is ended, with a dump or without one.
+- A deadline for each phase: the limit of the baseline for the start, the load and the first run of the tests, twice the
+  default timeout from the coverage record for a plan, and twice the timeout in the `:plan` message for a mutant. A test
+  has a worker that never sends its first plan. When a worker misses a deadline, a thread apart from the loop writes its
+  thread dump to the log, with `jcmd`, or `SIGQUIT` when there is no `jcmd`, within 10 s. Then the worker is ended, with
+  a dump or without one.
 - The end of a worker from two signals: the end of the connection and `Process.onExit`, with the exit code in the
   reason.
-- `-XX:+ExitOnOutOfMemoryError` and a memory watchdog in the worker. The mutant gets `:memory-error` and does not run
-  again.
+- `-XX:+ExitOnOutOfMemoryError` and a collection usage threshold on the heap pools in the worker, so only memory that
+  stays after a collection counts. A test has a peak that a collection frees, and no `:memory-error`. The mutant gets
+  `:memory-error` and does not run again.
 - A crashed mutant goes back on the queue once, then gets `:crashed`. A plan that stays stuck does not run again.
 - A worker that fails before `:ready` stops the run. After that, K new workers in a row with no mutant done stop it.
 - Tests end a worker in the middle of a batch, crash it twice on one mutant, and make a plan stay stuck.

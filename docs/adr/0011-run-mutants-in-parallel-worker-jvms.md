@@ -61,8 +61,10 @@ cache, the reports and the progress. So no state is shared.
   such as `-Xmx` or `-XX:MaxHeapSize`, comes before `MaxRAMPercentage` in the JVM. So when the command has one, each
   worker keeps it, since the tests can need it, and the run warns when N times that heap is more than 75 % of the
   memory. It also gets `-XX:+ExitOnOutOfMemoryError`, so a worker without memory ends and does not hang.
-- **Start of a worker.** A worker loads the targets and the tests, and runs all the tests once without a mutation. Only
-  then it asks for work. So each worker shows that the tests pass in its own JVM.
+- **Start of a worker.** After it connects, a worker gets an `:init` message: the targets, the test namespaces, the
+  options of the run that change how tests run (`--timeout`, `-a`), and whether it records the coverage. It loads the
+  targets and the tests, and runs all the tests once without a mutation. Only then it asks for work. So each worker
+  shows that the tests pass in its own JVM.
 - **Shared coverage.** The first worker records which tests call each definition of every target, and the time of each
   test, and sends this to the main JVM (MC-0054). The record holds all that `run/test-plan` needs to choose the tests,
   such as `:recorded`, `:reached-outside` and `:hooked?`, not only the calls. The main JVM sends the record to each
@@ -76,26 +78,33 @@ cache, the reports and the progress. So no state is shared.
   the plan and its timeout in a `:plan` message before the first mutant starts, so the main JVM can set the deadline of
   each mutant, and the cache and the reports show the plans that ran.
 - **Results.** A worker sends each outcome when it has it. The main JVM shows it in the progress at once, but keeps it
-  apart until the file guard finds no change after its batch ended. Only then does the outcome go to the cache. It
-  prints the line of a definition when its batch ends, so the lines of N workers do not mix.
+  apart until a check of the file guard after it finds no change. Only then does the outcome go to the cache. It prints
+  the line of a definition when its batch ends, so the lines of N workers do not mix.
 - **Two kinds of time limit.** The worker times the tests of each mutant, as `run/run-tests` does now, and sends a
   timeout as a normal result. The deadline of the main JVM is only a backstop for a worker that hangs, with a wider
   margin, so the two do not race under load. A missed deadline is a hung worker, not a timeout of a mutant.
 - **Timeouts.** An explicit `--timeout` keeps its meaning. The default timeout of a plan allows for the load of N
   workers. With `--jobs` greater than 1, a mutant that timed out runs again at the end, alone, before its outcome counts
-  (MC-0058). So the load cannot turn a survivor into a timeout, and hide a gap.
-- **Deadlines of a worker.** The main JVM gives each phase a deadline: the start, the load, the plan, and each mutant.
-  The deadline of a mutant is twice the timeout of its plan, plus time to load and restore it. When a worker misses a
-  deadline, a thread apart from the loop of the main JVM writes the thread dump of the worker to the log
+  (MC-0058). So the load cannot turn a survivor into a timeout, and hide a gap. Until that second run, the timeout does
+  not go to the cache, so a run that stops before it, such as on Ctrl-C, runs the mutant again next time.
+- **Deadlines of a worker.** The main JVM gives each phase a deadline. The start, the load and the first run of all the
+  tests share the limit of the baseline, 10 minutes, or `--timeout` when it is given. The plan of a batch gets twice the
+  default timeout of the time that its tests took in the coverage record, since its own timeout is not known before it
+  ends. The deadline of a mutant is twice the timeout in the `:plan` message, plus time to load and restore it. When a
+  worker misses a deadline, a thread apart from the loop of the main JVM writes the thread dump of the worker to the log
   (`jcmd PID Thread.print`), so the report shows where it hung. The dump has a time limit of its own, 10 s. Then the
   worker is ended, with a dump or without one, and the loop goes on with the other workers meanwhile.
 - **The end of a worker.** The main JVM sees the end of a worker by two signals: the end of the connection, and
   `Process.onExit`. It records the exit code with the reason, such as 137 when the system ended the worker for its
   memory. A worker that loses its connection to the main JVM halts at once, and the main JVM ends all workers when it
   ends, from a shutdown hook.
-- **Memory.** A worker watches its memory. When a pool is above 90 %, it sends `:memory-error` for the mutant that runs,
-  and ends. That mutant gets the outcome `:memory-error` and does not go back on the queue, since it would fail in the
-  same way again. Each `:done` message holds the used heap, so a growth from batch to batch shows.
+- **Memory.** A worker watches the memory that stays after a garbage collection, not the memory in use at a moment: the
+  young pools fill up and empty all the time. It sets a collection usage threshold of 90 % of the maximum on each heap
+  pool that has one (`MemoryPoolMXBean/setCollectionUsageThreshold`), which in practice is the old pool. When a
+  collection leaves a pool above it, the worker sends `:memory-error` for the mutant that runs, and ends.
+  `-XX:+ExitOnOutOfMemoryError` covers a mutant that fills the memory before a collection shows it. That mutant gets the
+  outcome `:memory-error` and does not go back on the queue, since it would fail in the same way again. Each `:done`
+  message holds the used heap after the last collection, so a growth from batch to batch shows.
 - **Stops.** A stuck mutant has an outcome: the worker is ended, and a new worker takes the rest of the batch. A plan
   that stays stuck makes the mutants of its definition not reached, as `run/run-all` lists them now, and they do not go
   back on the queue. A failed restore ends the worker, and keeps the outcome that the worker sent. A crash leaves the
@@ -107,11 +116,14 @@ cache, the reports and the progress. So no state is shared.
 - **Output of a worker.** The main JVM keeps the last lines of the output of each worker, and prints them with the
   reason when the worker crashes, hangs or stops. A line from the connection that it cannot read as a message goes to
   the log as it came, and the worker counts as crashed.
-- **File guard.** The main JVM takes the snapshot after all the workers started, and checks the folder between batches.
-  A file that changed stops the whole run, and the outcomes that the main JVM keeps apart do not go to the cache: those
-  of the batch that ended, and those of all batches that ran at the time. The main JVM writes the reports after all
-  workers ended. A project whose tests use a port, a database or files outside their temporary folders must run with
-  `--jobs 1`. The reference says this.
+- **File guard.** The main JVM takes the snapshot after all the workers started, and checks the folder after each
+  `:result`, as `run/run-all` checks after each mutant now, so a later mutant cannot undo a change before the check sees
+  it. A file that changed stops the whole run, and the outcomes that the main JVM keeps apart do not go to the cache:
+  those of all the batches that ran since the last clean check. With N workers, the main JVM cannot know which mutant
+  changed the file, and a change and its undo by two workers between two checks can stay unseen. So the reference says
+  that `--jobs` greater than 1 needs tests that do not write in the folder of the project. The main JVM writes the
+  reports after all workers ended. A project whose tests use a port, a database or files outside their temporary folders
+  must run with `--jobs 1`. The reference says this.
 - **The command line.** `--jobs N` takes a whole number of 1 or more, or `auto` for half of the cores, at least 1. It
   cannot go with `--jvm-per-target`, `--apply` or `--restore`. `-d`, `-s`, `--timeout`, `-a`, `--fresh` and `--iterate`
   work as without `--jobs`.
@@ -165,6 +177,7 @@ The messages:
 {:type :done :batch 17 :heap-mb 410}
 
 ;; main JVM -> worker
+{:type :init :targets [app.core] :tests [app.core-test] :options {:timeout nil :all-tests false} :record-coverage true}
 {:type :coverage :defs {…} :test-ms {…}}                  ; the record of the first worker, before the first batch
 {:type :batch :batch 17 :target app.core :source-hash "…" :mutants ["fmt/12:3/<->>" "fmt/12:9/inc->dec"]}
 {:type :stop}
@@ -186,6 +199,7 @@ sequenceDiagram
   participant W as Worker JVM
   M->>W: start with --worker, port and token on stdin
   W->>M: connect, :hello with the token
+  M->>W: :init, the targets, the tests and the options
   Note over W: load the targets and the tests, run all tests once
   W->>M: :ready
   M->>W: :coverage, the record of the first worker
@@ -228,16 +242,16 @@ stateDiagram-v2
   Stopped --> [*]
 ```
 
-| Failure                                                        | How the main JVM sees it                                                    | The mutant that ran                                              | Then                                                                  |
-| -------------------------------------------------------------- | --------------------------------------------------------------------------- | ---------------------------------------------------------------- | --------------------------------------------------------------------- |
-| The tests of a mutant run past the timeout, and a thread stays | `:result` with `:stuck` from the worker                                     | timed out                                                        | End the worker, start a new one.                                      |
-| The worker runs out of memory                                  | `:memory-error` from the watchdog, or exit by `-XX:+ExitOnOutOfMemoryError` | `:memory-error`, not run again                                   | End the worker, start a new one.                                      |
-| The system ends the worker for its memory                      | the connection ends, `Process.onExit` with exit code 137                    | goes back on the queue once, then `:crashed`                     | Start a new worker.                                                   |
-| The worker hangs, for example in the load of a mutant          | no message before the deadline                                              | goes back on the queue once, then `:crashed`                     | Thread dump to the log within 10 s, end the process, start a new one. |
-| The worker crashes                                             | the connection ends, `Process.onExit`                                       | goes back on the queue once, then `:crashed`                     | The last lines of its output go to the log. Start a new one.          |
-| A plan stays stuck without a mutation                          | `:result` with `:plan-stuck`                                                | the mutants of the definition are not reached                    | End the worker, start a new one.                                      |
-| A test changes a file in the folder                            | the file guard of the main JVM, between batches                             | the outcomes of the batches that ran then do not go to the cache | Stop all workers. Exit code 2.                                        |
-| New workers fail again and again                               | K new workers in a row with no mutant done                                  | the work left does not run                                       | Stop all workers. Exit code 2.                                        |
+| Failure                                                        | How the main JVM sees it                                                    | The mutant that ran                                            | Then                                                                  |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------- | -------------------------------------------------------------- | --------------------------------------------------------------------- |
+| The tests of a mutant run past the timeout, and a thread stays | `:result` with `:stuck` from the worker                                     | timed out                                                      | End the worker, start a new one.                                      |
+| The worker runs out of memory                                  | `:memory-error` from the watchdog, or exit by `-XX:+ExitOnOutOfMemoryError` | `:memory-error`, not run again                                 | End the worker, start a new one.                                      |
+| The system ends the worker for its memory                      | the connection ends, `Process.onExit` with exit code 137                    | goes back on the queue once, then `:crashed`                   | Start a new worker.                                                   |
+| The worker hangs, for example in the load of a mutant          | no message before the deadline                                              | goes back on the queue once, then `:crashed`                   | Thread dump to the log within 10 s, end the process, start a new one. |
+| The worker crashes                                             | the connection ends, `Process.onExit`                                       | goes back on the queue once, then `:crashed`                   | The last lines of its output go to the log. Start a new one.          |
+| A plan stays stuck without a mutation                          | `:result` with `:plan-stuck`                                                | the mutants of the definition are not reached                  | End the worker, start a new one.                                      |
+| A test changes a file in the folder                            | the file guard of the main JVM, after each result                           | the outcomes since the last clean check do not go to the cache | Stop all workers. Exit code 2.                                        |
+| New workers fail again and again                               | K new workers in a row with no mutant done                                  | the work left does not run                                     | Stop all workers. Exit code 2.                                        |
 
 When the main JVM ends first, no worker stays behind:
 
@@ -377,8 +391,8 @@ The backlog milestone "Parallel worker JVMs" (`m-0`) holds these steps, one pull
 5. Deadlines, the replacement of a worker, the rules for a mutant that goes back on the queue, and the limit of new
    workers (MC-0063).
 6. Timeouts under load, with a second run of a timed-out mutant (MC-0058), and N workers, the batches by cost, the
-   progress for each definition, the file guard between batches, and the memory and core flags (MC-0016). These ship in
-   the same release.
+   progress for each definition, the file guard after each result, and the memory and core flags (MC-0016). These ship
+   in the same release.
 7. Measure as the Confirmation says, and decide the default (MC-0064).
 
 ## Revisit when

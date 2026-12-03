@@ -21,11 +21,12 @@ send messages. They must work before any process starts, so that tests can drive
 
 ### Fix
 
-- The worker loop: `:hello`, load, run all tests once, `:ready`, wait for `:coverage`, then for each `:batch` the
-  `:plan` with its timeout, and `:started`, `:result` and `:done`.
-- An outcome stays apart in the main JVM until the file guard finds no change after its batch. Only then does it go to
-  the cache. A mutant that a stuck plan skips is not reached, so a target is complete when each mutant has an outcome or
-  is not reached.
+- The worker loop: `:hello`, `:init` with the targets, the tests and the options, load, run all tests once, `:ready`,
+  wait for `:coverage`, then for each `:batch` the `:plan` with its timeout, and `:started`, `:result` and `:done`.
+- An outcome stays apart in the main JVM until a check of the file guard after it finds no change. Only then does it go
+  to the cache. A timeout stays apart until its second run alone. A test changes a file in one mutant and undoes it in
+  the next, and the run stops. A mutant that a stuck plan skips is not reached, so a target is complete when each mutant
+  has an outcome or is not reached.
 - The loop of the main JVM: one function of its state and one message. It owns the queue of batches, the assignments,
   the deadlines, the cache and the progress.
 - A transport between them in one JVM, with two queues. Tests give the loop messages with no process.
