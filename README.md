@@ -66,8 +66,15 @@ to your `.gitignore`.
 
 ## Close a gap
 
-A survivor shows its place, such as `53:39  < -> <=  in parse-line`. Write that planted bug into the file, write a test
-that fails with it, then put your code back:
+A survivor shows its place, such as `53:39  < -> <=  in parse-line`. The tests cannot tell it from your code, so close
+it in one of three ways, by what the code is for:
+
+- **The behavior matters:** write a test that fails with it.
+- **The behavior does not matter:** make the code simpler, or remove it.
+- **The two can never differ:** write the code so they cannot, or mark it with a skip marker when the code must stay.
+
+That no test failed does not tell which one it is. For a test, write the planted bug into the file, watch the new test
+fail, then put your code back:
 
 ```bash
 clojure -M:test:mutate my.app.core --apply '53:39:<'
