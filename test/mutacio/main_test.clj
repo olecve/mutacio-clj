@@ -257,15 +257,15 @@
                                                                         :iterate true}
                                                                        ['a])))
   (doseq [[option value] [[:test ['a-test]] [:test-dir ["spec"]] [:test-regex "-spec$"] [:src-dir ["lib"]] [:def ["f"]] [:since "main"] [:timeout 10] [:report "r.edn"]
-                          [:html "r.html"] [:all-tests true] [:fresh true] [:iterate true]]]
+                          [:html "r.html"] [:all-tests true] [:jvm-per-target true] [:fresh true] [:iterate true]]]
     (is (= [(str "--apply and --restore run no tests, so they take no -t, --test-dir, --test-regex, --src-dir, -d, -s,"
-                 " --timeout, -r, --html, -a, --fresh or --iterate.")]
+                 " --timeout, -r, --html, -a, --jvm-per-target, --fresh or --iterate.")]
            (mutate/usage-errors {:apply "3:8:>"
                                  option value}
                                 ['a]))
         (str option))
     (is (= [(str "--apply and --restore run no tests, so they take no -t, --test-dir, --test-regex, --src-dir, -d, -s,"
-                 " --timeout, -r, --html, -a, --fresh or --iterate.")]
+                 " --timeout, -r, --html, -a, --jvm-per-target, --fresh or --iterate.")]
            (mutate/usage-errors {:restore true
                                  option value}
                                 []))
@@ -551,6 +551,195 @@
                 "the survivor of a gives 1, though c comes last with 0")
             (is (str/ends-with? output "  b: 1 mutants: 0 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out. Stopped early.\n3 mutants: 1 killed, 1 survived, 0 no coverage, 0 unviable, 0 timed out.\n")
                 output)))))))
+
+(deftest jvm-options-leave-out-debuggers
+  (is (= ["-Dapp.env=test" "-Xmx1g" "-javaagent:agent.jar" "-Dnote=-agentlib:jdwp"]
+         (mutate/jvm-options ["-Dapp.env=test" "-agentlib:jdwp=transport=dt_socket,server=y,address=5005" "-Xmx1g"
+                              "-Xrunjdwp:transport=dt_socket" "-Xdebug" "-javaagent:agent.jar" "-Dnote=-agentlib:jdwp"]))))
+
+(deftest absolute-classpath-works-from-any-folder
+  (let [sep File/pathSeparator
+        root (.getAbsolutePath (io/file "/lib.jar"))]
+    (is (= (str (.getAbsolutePath (io/file "src")) sep root)
+           (mutate/absolute-classpath (str "src" sep root sep))))))
+
+(deftest this-jvm-starts-a-jvm-like-this-one
+  (let [{:keys [java jvm-options classpath dir]} (@#'mutate/this-jvm)]
+    (is (.canExecute (io/file java)) java)
+    (is (= (mutate/jvm-options (vec (.getInputArguments (java.lang.management.ManagementFactory/getRuntimeMXBean))))
+           jvm-options))
+    (is (= (mutate/absolute-classpath (System/getProperty "java.class.path")) classpath))
+    (is (= "." dir))))
+
+(deftest child-args-pass-the-options-of-the-run
+  (is (= ["app.core" "-t" "app.core-test" "-r" "/r/app.core.edn"]
+         (mutate/child-args 'app.core '[app.core-test] {} "/r/app.core.edn")))
+  (is (= ["app.core" "-t" "app.core-test" "-t" "app.other-test" "-d" "f" "-d" "g" "-s" "main" "--timeout" "500"
+          "-r" "/r/app.core.edn" "--html" "/p/app.core.html" "-a" "--fresh" "--iterate"]
+         (mutate/child-args 'app.core '[app.core-test app.other-test]
+                            {:defs ["f" "g"]
+                             :since "main"
+                             :timeout 500
+                             :html "/p/app.core.html"
+                             :all-tests true
+                             :fresh true
+                             :iterate true
+                             :report "ignored.edn"
+                             :cache-dir "ignored"}
+                            "/r/app.core.edn"))))
+
+(defn- totals-of [mutants killed survived]
+  {:mutants mutants
+   :killed killed
+   :survived survived
+   :no-coverage 0
+   :unviable 0
+   :timeout 0})
+
+(defn- with-children
+  "Call `f` while each child JVM prints `TARGET ran`, writes `(summaries TARGET)` as its EDN report, and exits 0.
+
+  A summary that is a string is written as it is. A target with no summary writes no report and exits 3. `f` gets an atom of the
+  arguments of each child."
+  [summaries f]
+  (let [ran (atom [])]
+    (with-redefs [mutate/run-child (fn [_ args]
+                                     (swap! ran conj args)
+                                     (println (str (first args) " ran"))
+                                     (let [report (second (drop-while #(not= "-r" %) args))]
+                                       (if-let [summary (summaries (symbol (first args)))]
+                                         (do (spit report (if (string? summary) summary (pr-str summary)))
+                                             0)
+                                         3)))]
+      (f ran))))
+
+(deftest mutate-in-children-goes-on-after-a-stop-but-not-after-a-file-change
+  (with-children {'a {:totals (totals-of 2 1 1)}
+                  'b {:totals (totals-of 1 0 0)
+                      :stopped "stuck"
+                      :stop-reason :stuck}
+                  'd {:totals (totals-of 1 1 0)
+                      :stopped "changed files"
+                      :stop-reason :files-changed}
+                  'e "{:totals"
+                  'f {:totals (totals-of 1 1 0)}}
+    (fn [ran]
+      (let [output (with-out-str
+                     (is (= 2 (mutate/mutate-in-children {} '[a b c e d f] '[a-test] {}))))]
+        (is (= '[a b c e d] (map (comp symbol first) @ran))
+            "f does not run after the file change of d")
+        (is (= (str "a ran\n\nb ran\n\nc ran\n"
+                    "The run of c stopped: its JVM ended with exit code 3 and wrote no report.\n\n"
+                    "e ran\nThe run of e stopped: its JVM ended with exit code 0 and wrote no report.\n\nd ran\n"
+                    "\nTotals of 5 targets:\n"
+                    "  a: 2 mutants: 1 killed, 1 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
+                    "  b: 1 mutants: 0 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out. Stopped early.\n"
+                    "  c: 0 mutants: 0 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out. Stopped early.\n"
+                    "  e: 0 mutants: 0 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out. Stopped early.\n"
+                    "  d: 1 mutants: 1 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out. Stopped early.\n"
+                    "4 mutants: 2 killed, 1 survived, 0 no coverage, 0 unviable, 0 timed out.\n")
+               output))
+        (doseq [args @ran
+                :let [report (io/file (second (drop-while #(not= "-r" %) args)))]]
+          (is (.isAbsolute report))
+          (is (not (.exists report)) "a report the run did not ask for is deleted"))))))
+
+(deftest mutate-in-children-does-not-read-a-report-of-an-earlier-run
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [report (io/file dir "a.edn")]
+        (spit report (pr-str {:totals (totals-of 1 1 0)}))
+        (with-children {}
+          (fn [_]
+            (let [output (with-out-str
+                           (is (= 2 (mutate/mutate-in-children {} '[a] '[a-test] {:report (str report)}))))]
+              (is (str/includes? output "The run of a stopped: its JVM ended with exit code 3 and wrote no report.")
+                  output))))))))
+
+(deftest mutate-in-children-gives-the-exit-code-of-the-worst-target
+  (with-children {'a {:totals (totals-of 2 1 1)}
+                  'b {:totals (totals-of 1 1 0)}}
+    (fn [_]
+      (with-out-str
+        (is (= 1 (mutate/mutate-in-children {} '[a b] '[a-test] {})))
+        (is (= 0 (mutate/mutate-in-children {} '[b] '[a-test] {})))))))
+
+(deftest mutate-in-children-writes-the-reports-it-is-asked-for
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (with-children {'a {:totals (totals-of 1 1 0)}
+                      'b {:totals (totals-of 1 1 0)}}
+        (fn [ran]
+          (let [output (with-out-str
+                         (mutate/mutate-in-children {} '[a] '[a-test] {:report (str (io/file dir "one.edn"))
+                                                                       :html (str (io/file dir "one.html"))}))]
+            (with-out-str
+              (mutate/mutate-in-children {} '[a b] '[a-test] {:report (str (io/file dir "reports"))
+                                                              :html (str (io/file dir "pages"))}))
+            (is (= [["-r" (str (io/file dir "one.edn")) "--html" (str (io/file dir "one.html"))]
+                    ["-r" (str (io/file dir "reports" "a.edn")) "--html" (str (io/file dir "pages" "a.html"))]
+                    ["-r" (str (io/file dir "reports" "b.edn")) "--html" (str (io/file dir "pages" "b.html"))]]
+                   (map #(take-last 4 %) @ran)))
+            (is (= "a ran\n" output) "one target prints no totals")
+            (doseq [file ["one.edn" "reports/a.edn" "reports/b.edn"]]
+              (is (.isFile (io/file dir file)) file))))))))
+
+(deftest mutate-in-children-goes-on-after-a-jvm-that-crashes
+  (let [jvm (assoc (@#'mutate/this-jvm) :jvm-options ["-Xmx1k"])
+        output (with-out-str
+                 (is (= 2 (mutate/mutate-in-children jvm '[a b] '[a-test] {}))))]
+    (is (str/starts-with? output "Error occurred during initialization of VM")
+        "the parent copies what the child writes, from its first character")
+    (is (str/includes? output "The run of a stopped: its JVM ended with exit code 1 and wrote no report.") output)
+    (is (str/includes? output "The run of b stopped: its JVM ended with exit code 1 and wrote no report.") output)))
+
+(deftest mutate-in-children-copies-the-error-stream-of-the-child
+  (let [output (with-out-str
+                 (mutate/mutate-in-children (assoc (@#'mutate/this-jvm) :jvm-options ["-version"]) '[a] '[a-test] {}))]
+    (is (re-find #"(?m)^\S+ version \"" output)
+        output)))
+
+(deftest mutate-in-children-stops-when-no-jvm-starts
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [java (str (io/file dir "no-java"))]
+        (is (= (str "Could not start a JVM with " java ": ")
+               (try
+                 (with-out-str (mutate/mutate-in-children (assoc (@#'mutate/this-jvm) :java java) '[a] '[a-test] {}))
+                 nil
+                 (catch Exception e
+                   (is (:mutacio.error/setup (ex-data e)))
+                   (subs (ex-message e) 0 (count (str "Could not start a JVM with " java ": ")))))))))))
+
+(deftest run-cli-runs-each-target-in-a-jvm-of-its-own
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (run-cli-on-two-targets dir
+                              {"test/mutacio/fixtures/other_test.clj"
+                               #(str % "\n(deftest gets-the-jvm-options (is (= \"42\" (System/getProperty \"mutacio.fixtures.answer\"))))\n")}
+                              (fn [run]
+                                (let [parent (@#'mutate/this-jvm)]
+                                  (with-redefs [mutate/this-jvm (constantly
+                                                                 (assoc parent
+                                                                        :jvm-options (conj (:jvm-options parent) "-Dmutacio.fixtures.answer=42")
+                                                                        :classpath (str/join File/pathSeparator
+                                                                                             [(io/file dir "src") (io/file dir "test") (:classpath parent)])
+                                                                        :dir (str dir)))]
+                                    (let [reports (io/file dir "reports")
+                                          [code output] (run "mutacio.fixtures.target" "mutacio.fixtures.other" "--jvm-per-target"
+                                                             "-r" (str reports))]
+                                      (is (= 1 code) output)
+                                      (is (< (str/index-of output "of mutacio.fixtures.target in")
+                                             (str/index-of output "of mutacio.fixtures.other in"))
+                                          "in the order given")
+                                      (is (str/ends-with? output (str "\nTotals of 2 targets:\n"
+                                                                      "  mutacio.fixtures.target: 2 mutants: 2 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
+                                                                      "  mutacio.fixtures.other: 2 mutants: 1 killed, 1 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
+                                                                      "4 mutants: 3 killed, 1 survived, 0 no coverage, 0 unviable, 0 timed out.\n"))
+                                          output)
+                                      (is (.isDirectory (io/file dir ".mutate-cache")) "each child caches in its folder")
+                                      (doseq [file ["reports/mutacio.fixtures.target.edn" "reports/mutacio.fixtures.other.edn"]]
+                                        (is (.isFile (io/file dir file)) file))))))))))
 
 (deftest run-cli-applies-and-restores-with-exit-0
   (fixtures/with-temp-dir
@@ -951,6 +1140,8 @@
                                                  (guard/folder-name root)
                                                  ", and the runner did not undo them:\n  added " file-name "\n")))
               (is (= 2 (report/exit-code summary)))
+              (is (= :files-changed (:stop-reason summary))
+                  "the report names why, so a run of a JVM per target stops")
               (is (= ["folder/2:26/body->nil"] (map :id mutants))
                   "first mutant writes into OS temporary folder, as baseline did")
               (is (empty? unreached)

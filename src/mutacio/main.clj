@@ -3,6 +3,7 @@
 
   docs/mutation-testing.md explains how it works, and docs/reference.md lists every option and outcome."
   (:require
+   [clojure.edn :as edn]
    [clojure.java.io :as io]
    [clojure.pprint :as pprint]
    [clojure.string :as str]
@@ -17,7 +18,9 @@
    [mutacio.report :as report]
    [mutacio.run :as run])
   (:import
-   (java.io File)
+   (java.io File IOException)
+   (java.lang ProcessBuilder$Redirect)
+   (java.lang.management ManagementFactory)
    (java.nio.file LinkOption)
    (java.util Locale))
   (:gen-class))
@@ -136,7 +139,8 @@
                                      :note (cache/run-note store note def-names)
                                      :plans report-plans})
                   store
-                  places)]
+                  places)
+        summary (cond-> summary stop-reason (assoc :stop-reason stop-reason))]
     (report/print-report summary {:html html
                                   :report report
                                   :since since
@@ -228,6 +232,140 @@
           (when-not one-target?
             (print-totals summaries))
           (apply max (map (comp report/exit-code second) summaries)))))))
+
+;; One JVM for each target
+
+(defn jvm-options
+  "Return the JVM options of `input-arguments` that a child JVM can take: all but those that start a debugger.
+
+  A debugger option names a port, which the parent JVM already holds."
+  [input-arguments]
+  (vec (remove #(re-find #"^-(agentlib:jdwp|Xrunjdwp|Xdebug)" %) input-arguments)))
+
+(defn absolute-classpath
+  "Return `classpath` with each of its entries as an absolute path, so it works in any folder."
+  [classpath]
+  (->> (str/split classpath (re-pattern File/pathSeparator))
+       (remove str/blank?)
+       (map #(.getAbsolutePath (io/file %)))
+       (str/join File/pathSeparator)))
+
+(defn- this-jvm
+  "Return how to start a JVM like this one: its java command, JVM options and classpath, and the folder it runs in."
+  []
+  {:java (str (io/file (System/getProperty "java.home") "bin" "java"))
+   :jvm-options (jvm-options (.getInputArguments (ManagementFactory/getRuntimeMXBean)))
+   :classpath (absolute-classpath (System/getProperty "java.class.path"))
+   :dir "."})
+
+(defn child-args
+  "Return the command-line arguments that run `target` alone against `test-nss`, as a run with `options` would, with its EDN report in `report`."
+  [target test-nss {:keys [defs since timeout html all-tests fresh iterate]} report]
+  (vec (concat [(str target)]
+               (mapcat #(vector "-t" (str %)) test-nss)
+               (mapcat #(vector "-d" %) defs)
+               (when since ["-s" since])
+               (when timeout ["--timeout" (str timeout)])
+               ["-r" report]
+               (when html ["--html" html])
+               (when all-tests ["-a"])
+               (when fresh ["--fresh"])
+               (when iterate ["--iterate"]))))
+
+(defn- run-child
+  "Run `args` in a new JVM started as `jvm` describes, copy its output as it comes, and return its exit code.
+
+  A JVM that cannot start stops the run with a setup error. When this JVM ends first, such as on
+  Ctrl-C, the child ends with it."
+  [{:keys [java jvm-options classpath dir]} args]
+  (let [command (concat [java] jvm-options ["-cp" classpath "clojure.main" "-m" "mutacio.main"] args)
+        process (try
+                  (-> (ProcessBuilder. ^java.util.List command)
+                      (.directory (io/file dir))
+                      (.redirectErrorStream true)
+                      (.redirectInput ProcessBuilder$Redirect/INHERIT)
+                      .start)
+                  (catch IOException e
+                    (throw (error/setup-error (str "Could not start a JVM with " java ": " (ex-message e))))))
+        stop-child (Thread. #(.destroyForcibly process))]
+    (.addShutdownHook (Runtime/getRuntime) stop-child)
+    (try
+      (with-open [output (io/reader (.getInputStream process))]
+        ; mutate: skip 4096: the buffer size changes only how many characters each read copies
+        (let [buffer (char-array 4096)]
+          (loop []
+            (let [n (.read output buffer)]
+              (when (pos? n)
+                (.write *out* buffer 0 n)
+                (flush)
+                (recur))))))
+      (.waitFor process)
+      (finally
+        (.removeShutdownHook (Runtime/getRuntime) stop-child)))))
+
+(defn- read-report
+  "Return the summary in the EDN report `file`, or nil when there is none or it cannot be read."
+  [^File file]
+  (when (.isFile file)
+    (try
+      (edn/read-string (slurp file))
+      (catch Exception _ nil))))
+
+(def ^:private no-totals
+  {:mutants 0
+   :killed 0
+   :survived 0
+   :no-coverage 0
+   :unviable 0
+   :timeout 0})
+
+(defn- mutate-in-child
+  "Run `target` in a JVM of its own, as [[child-args]] and [[run-child]] do, and return the summary of its report.
+
+  A child that writes no report, such as one that crashed or could not load the target, gets a summary that stopped early."
+  [jvm target test-nss {:keys [report html]
+                        :as options} one-target?]
+  (let [kept-report (output-file report target ".edn" one-target?)
+        report-file (if kept-report (io/file kept-report) (File/createTempFile "mutacio-" ".edn"))]
+    (try
+      ; a report left from an earlier run would hide a child that wrote none
+      (.delete report-file)
+      (let [exit (run-child jvm (child-args target test-nss
+                                            (assoc options :html (some-> (output-file html target ".html" one-target?)
+                                                                         io/file
+                                                                         .getAbsolutePath))
+                                            (.getAbsolutePath report-file)))]
+        (or (read-report report-file)
+            (let [stopped (str "its JVM ended with exit code " exit " and wrote no report")]
+              (println (str "The run of " target " stopped: " stopped "."))
+              {:totals no-totals
+               :stopped stopped})))
+      (finally
+        (when-not kept-report
+          (.delete report-file))))))
+
+(defn mutate-in-children
+  "Mutate each of `targets` against `test-nss` in a JVM of its own, one after the other, and return the exit code.
+
+  Each child JVM starts as `jvm` describes, with the options of the run, and the run ends with the
+  totals as [[mutate]] does. A target that stops early, such as at a stuck mutant, ends only its own
+  JVM, and the next target runs. A target that stops because a test changed a file stops the run,
+  since every child works in the same folder."
+  [jvm targets test-nss options]
+  (let [one-target? (= 1 (count targets))
+        summaries (reduce (fn [done target]
+                            (when (seq done)
+                              (println))
+                            (let [summary (mutate-in-child jvm target test-nss options one-target?)
+                                  done (conj done [target summary])]
+                              (if (= :files-changed (:stop-reason summary))
+                                (reduced done)
+                                done)))
+                          []
+                          targets)]
+    (when-not one-target?
+      (print-totals summaries))
+    (apply max (map (comp report/exit-code second) summaries))))
 
 (def ^:private default-test-dirs ["test"])
 
@@ -329,6 +467,7 @@
    ["-r" "--report FILE" "Write every mutant and its outcome to this EDN file"]
    [nil "--html FILE" "Write the report as an HTML page that leads with the test gaps and how to close them"]
    ["-a" "--all-tests" "Run every test for each mutant, as for a test that only reads state another test wrote"]
+   [nil "--jvm-per-target" "Run each target in a JVM of its own, one after the other, so one cannot change the next"]
    [nil "--fresh" "Run every mutant again, and replace the outcomes the last run cached"]
    [nil "--iterate" "Reuse the last run's caught mutants though the code changed, and run only the rest"]
    [nil "--apply 'ROW:COL:OPERATOR'" "Write the mutant at this place into the file, and run nothing; needs no -t"]
@@ -338,7 +477,7 @@
   (str "Usage: clojure -M:test:mutate [TARGET-NS … | --src-dir DIR …] [-t TEST-NS … | --test-dir DIR … --test-regex REGEX]"
        " [-d DEF …]"
        " [-s REF] [--timeout MS]"
-       " [-r FILE] [--html FILE] [-a] [--fresh | --iterate]\n"
+       " [-r FILE] [--html FILE] [-a] [--jvm-per-target] [--fresh | --iterate]\n"
        "       clojure -M:test:mutate TARGET-NS --apply 'ROW:COL:OPERATOR'\n"
        "       clojure -M:test:mutate --restore"))
 
@@ -351,14 +490,15 @@
                         test-search?
                         (seq (:src-dir options))
                         (seq (:def options))
-                        (some #(some? (get options %)) [:since :timeout :report :html :all-tests :fresh :iterate]))]
+                        (some #(some? (get options %)) [:since :timeout :report :html :all-tests :jvm-per-target
+                                                        :fresh :iterate]))]
     (cond-> []
       (and (:apply options) (:restore options))
       (conj "Give --apply or --restore, not both.")
 
       (and editing? run-option?)
       (conj (str "--apply and --restore run no tests, so they take no -t, --test-dir, --test-regex, --src-dir, -d, -s,"
-                 " --timeout, -r, --html, -a, --fresh or --iterate."))
+                 " --timeout, -r, --html, -a, --jvm-per-target, --fresh or --iterate."))
 
       (and (:fresh options) (:iterate options))
       (conj "Give --fresh or --iterate, not both.")
@@ -423,6 +563,7 @@
         (cond
           (:restore options) (do (println (apply/restore-mutant kept))
                                  0)
+          ; mutate: skip first: --apply takes exactly one target
           (:apply options) (do (println (apply/apply-mutant (source-file (first targets)) (:apply options) kept))
                                0)
           (apply/applied-mutant kept) (throw (error/setup-error
@@ -431,17 +572,20 @@
                                                    ". Put the code back with --restore before a run. If --restore"
                                                    " cannot finish, delete " kept " once you have what you need"
                                                    " from it.")))
-          :else (mutate (or (not-empty targets) (found-targets (:src-dir options)))
-                        (run-test-namespaces options)
-                        {:defs (:def options)
-                         :since (:since options)
-                         :timeout (:timeout options)
-                         :report (:report options)
-                         :html (:html options)
-                         :all-tests (:all-tests options)
-                         :fresh (:fresh options)
-                         :iterate (:iterate options)
-                         :cache-dir cache-dir}))
+          :else (let [targets (or (not-empty targets) (found-targets (:src-dir options)))
+                      test-nss (run-test-namespaces options)
+                      run-options {:defs (:def options)
+                                   :since (:since options)
+                                   :timeout (:timeout options)
+                                   :report (:report options)
+                                   :html (:html options)
+                                   :all-tests (:all-tests options)
+                                   :fresh (:fresh options)
+                                   :iterate (:iterate options)
+                                   :cache-dir cache-dir}]
+                  (if (:jvm-per-target options)
+                    (mutate-in-children (this-jvm) targets test-nss run-options)
+                    (mutate targets test-nss run-options))))
         (catch Throwable e
           (println (if (::error/setup (ex-data e)) (ex-message e) (str "The run failed: " e)))
           2)))))

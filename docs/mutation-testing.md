@@ -195,6 +195,11 @@ targets after it. The cache keeps what finished, so the next run goes on from th
 `--html` name a folder, and each target gets a file in it, such as `pages/my.app.core.html`. `-d` and `--apply` still
 take one target.
 
+To keep the targets apart, give `--jvm-per-target`. Each target then runs in a JVM of its own, with the classpath and
+JVM options of the command. A target that stops early ends only its own JVM, and the run goes on with the next one, with
+exit 2 at the end. It takes longer, since each JVM starts and loads the code again. Run the same command with `--fresh`
+in the two modes to compare them: an outcome that differs shows a target that changes a later one.
+
 Some namespaces should not be mutated, such as one that starts a server or that the tests use to run. Put `:mutate/skip`
 with the reason in its `ns` form, and a run with no target leaves it out and says why:
 
