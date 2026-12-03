@@ -37,9 +37,9 @@ The code today has these facts:
 - **Output on stdout is not only the runner's.** `run/run-tests` binds `*out*` only in the test thread. Logging, other
   threads, the JVM and child processes write to the standard output directly.
 
-Two reviews of a first draft of this record, one by Claude and one by Codex, found these facts. They agreed on the
-architecture and on the changes below. A study of how other tools run work in worker processes added the rest: PIT, the
-mutation tester for Java, Gradle workers, Bazel persistent workers, Pekko, Erlang/OTP supervisors, Stryker and Surefire.
+Two reviews of a first draft of this record found these facts. They agreed on the architecture and on the changes below.
+A study of how other tools run work in worker processes added the rest: PIT, the mutation tester for Java, Gradle
+workers, Bazel persistent workers, Pekko, Erlang/OTP supervisors, Stryker and Surefire.
 
 ## Decision
 
@@ -144,6 +144,86 @@ In the main JVM, one thread for each worker reads its lines, parses them, and pu
 `LinkedBlockingQueue`, the inbox. One loop takes from the inbox with `poll` and a time limit, up to the next deadline.
 This loop owns all the state, so it needs no lock. An end of the connection, or a line that cannot be read, makes the
 worker crashed. The loop is a function of its state and one message, so tests can give it messages with no process.
+
+This is a normal run of one worker:
+
+```mermaid
+sequenceDiagram
+  participant M as Main JVM
+  participant W as Worker JVM
+  M->>W: start with --worker, port and token on stdin
+  W->>M: connect, :hello with the token
+  Note over W: load the targets and the tests, run all tests once
+  W->>M: :ready
+  M->>W: :batch 17
+  Note over W: make the plan, run the plan without a mutation
+  loop each mutant of the batch
+    W->>M: :started mutant
+    Note over M: the deadline of the mutant starts
+    Note over W: load the mutant, run the tests, restore
+    W->>M: :result outcome
+  end
+  W->>M: :done, the plan and the used heap
+  M->>W: :batch 18, or :stop when no work is left
+```
+
+### Failures
+
+Each failure of a worker ends that worker only. The main JVM decides what happens to the mutant that ran, and starts a
+new worker for the work that is left. The `:started` message tells the main JVM which mutant ran.
+
+```mermaid
+stateDiagram-v2
+  [*] --> Starting
+  Starting --> Ready: loaded, the tests pass
+  Starting --> RunStops: fails before ready
+  Ready --> Running: takes a batch
+  Running --> Ready: batch done
+  Ready --> Stopped: no work left
+  Running --> Stuck: the tests of a mutant run past the timeout
+  Running --> OutOfMemory: memory above 90 %, or exit on OutOfMemoryError
+  Running --> Hung: no message before the deadline
+  Running --> Crashed: the connection ends, or the process ends
+  Stuck --> Replaced: the mutant is timed out
+  OutOfMemory --> Replaced: the mutant is memory-error
+  Hung --> Replaced: thread dump, end the process, the mutant goes back once
+  Crashed --> Replaced: the mutant goes back once, then is crashed
+  Replaced --> [*]: a new worker takes the rest of the batch
+  RunStops --> [*]: exit code 2
+  Stopped --> [*]
+```
+
+| Failure                                                        | How the main JVM sees it                                                    | The mutant that ran                                              | Then                                                         |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------- | ---------------------------------------------------------------- | ------------------------------------------------------------ |
+| The tests of a mutant run past the timeout, and a thread stays | `:result` with `:stuck` from the worker                                     | timed out                                                        | End the worker, start a new one.                             |
+| The worker runs out of memory                                  | `:memory-error` from the watchdog, or exit by `-XX:+ExitOnOutOfMemoryError` | `:memory-error`, not run again                                   | End the worker, start a new one.                             |
+| The system ends the worker for its memory                      | the connection ends, `Process.onExit` with exit code 137                    | goes back on the queue once, then `:crashed`                     | Start a new worker.                                          |
+| The worker hangs, for example in the load of a mutant          | no message before the deadline                                              | goes back on the queue once, then `:crashed`                     | Thread dump to the log, end the process, start a new one.    |
+| The worker crashes                                             | the connection ends, `Process.onExit`                                       | goes back on the queue once, then `:crashed`                     | The last lines of its output go to the log. Start a new one. |
+| A plan stays stuck without a mutation                          | `:result` with `:plan-stuck`                                                | the mutants of the definition do not run                         | End the worker, start a new one.                             |
+| A test changes a file in the folder                            | the file guard of the main JVM, between batches                             | the outcomes of the batches that ran then do not go to the cache | Stop all workers. Exit code 2.                               |
+| New workers fail again and again                               | K new workers in a row with no mutant done                                  | the work left does not run                                       | Stop all workers. Exit code 2.                               |
+
+When the main JVM ends first, no worker stays behind:
+
+```mermaid
+sequenceDiagram
+  participant U as User
+  participant M as Main JVM
+  participant W as Worker JVMs
+  alt Ctrl-C or kill
+    U->>M: SIGINT or SIGTERM
+    M->>W: shutdown hook ends each worker (destroyForcibly)
+    Note over M: the cache keeps the outcomes that came, the next run goes on from there
+  else the main JVM is killed with kill -9, or crashes
+    Note over M: no shutdown hook runs
+    W->>W: the connection ends, or a write fails
+    Note over W: the worker halts at once (Runtime.halt)
+  end
+```
+
+A worker that halts restores nothing in the files: the runner never writes a mutant to a file, so the source stays as it
+was. The cache holds only the outcomes that the main JVM recorded, so a stopped run goes on from there, as now.
 
 ## Options
 
