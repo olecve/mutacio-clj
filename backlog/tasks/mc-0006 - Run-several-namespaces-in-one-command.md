@@ -1,11 +1,12 @@
 ---
 id: MC-0006
 title: "Run several namespaces in one command"
-status: Review
+status: Done
 labels: ["cli"]
 created_date: "2026-11-25"
-updated_date: "2026-12-02"
-references: []
+updated_date: "2026-12-03"
+references:
+  - https://github.com/olecve/mutacio-clj/pull/14
 ---
 
 ## Description
