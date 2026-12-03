@@ -211,8 +211,6 @@
       (fn []
         (load-namespaces targets test-nss)
         (let [summaries (reduce (fn [done [target file]]
-                                  (when (seq done)
-                                    (println))
                                   (let [summary (mutate-source target file (slurp file) test-nss
                                                                (assoc options
                                                                       :report (output-file report target ".edn" one-target?)
@@ -424,8 +422,6 @@
   [jvm targets test-nss options]
   (let [one-target? (= 1 (count targets))
         summaries (reduce (fn [done target]
-                            (when (seq done)
-                              (println))
                             (let [summary (mutate-in-child jvm target test-nss options one-target?)
                                   done (conj done [target summary])]
                               (if (= :files-changed (:stop-reason summary))
@@ -490,7 +486,7 @@
   [dirs]
   (->> dirs
        (mapcat clojure-file-paths)
-       (remove #(and (= 1 (count %)) (re-matches #"data_readers\.cljc?" (first %))))
+       (remove #{["data_readers.clj"] ["data_readers.cljc"]})
        (map #(-> (str/join "." %)
                  (str/replace #"\.cljc?$" "")
                  (str/replace "_" "-")
