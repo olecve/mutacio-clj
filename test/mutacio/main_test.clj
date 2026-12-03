@@ -653,9 +653,9 @@
                      (is (= 2 (mutate/mutate-in-children {} '[a b c e d f] '[a-test] {}))))]
         (is (= '[a b c e d] (map (comp symbol first) @ran))
             "f does not run after the file change of d")
-        (is (= (str "a ran\n\nb ran\n\nc ran\n"
-                    "The run of c stopped: its JVM ended with exit code 3 and wrote no report.\n\n"
-                    "e ran\nThe run of e stopped: its JVM ended with exit code 0 and wrote no report.\n\nd ran\n"
+        (is (= (str "a ran\nb ran\nc ran\n"
+                    "The run of c stopped: its JVM ended with exit code 3 and wrote no report.\n"
+                    "e ran\nThe run of e stopped: its JVM ended with exit code 0 and wrote no report.\nd ran\n"
                     "\nTotals of 5 targets:\n"
                     "  a: 2 mutants: 1 killed, 1 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
                     "  b: 1 mutants: 0 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out. Stopped early.\n"
@@ -782,7 +782,7 @@
                      (with-out-str
                        (is (= 2 (mutate/mutate-in-children (fake-child-jvm dir) '[slow stays] '[a-test] {})))))]
         (is (= (str "wrote\n"
-                    "\nwrote\nThe run of stays stopped: its JVM still ran 0.5 s after it wrote its report, so the run ended it.\n"
+                    "wrote\nThe run of stays stopped: its JVM still ran 0.5 s after it wrote its report, so the run ended it.\n"
                     "\nTotals of 2 targets:\n"
                     "  slow: 1 mutants: 1 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
                     "  stays: 1 mutants: 1 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out. Stopped early.\n"
