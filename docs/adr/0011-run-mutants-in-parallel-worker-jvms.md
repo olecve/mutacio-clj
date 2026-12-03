@@ -57,14 +57,21 @@ cache, the reports and the progress. So no state is shared.
   deadlines, writes the cache and the reports of each target, prints the progress, and gives the exit code.
 - **The workers.** A worker is a child JVM with the classpath and the JVM options of `--jvm-per-target`. Each worker
   gets `-XX:MaxRAMPercentage` of about 75 / N and `-XX:ActiveProcessorCount` of the cores / N, so that N workers do not
-  take all the memory and their garbage collectors and compilers do not take all the cores. A fixed heap of the command,
-  such as `-Xmx` or `-XX:MaxHeapSize`, comes before `MaxRAMPercentage` in the JVM. So when the command has one, each
-  worker keeps it, since the tests can need it, and the run warns when N times that heap is more than 75 % of the
-  memory. It also gets `-XX:+ExitOnOutOfMemoryError`, so a worker without memory ends and does not hang.
+  take all the memory and their garbage collectors and compilers do not take all the cores. A heap size of the command,
+  such as `-Xmx`, `-XX:MaxHeapSize`, `-Xms` or `-XX:InitialHeapSize`, comes before `MaxRAMPercentage` in the JVM: the
+  maximum heap is at least the initial heap. So when the command has one, each worker keeps it, since the tests can need
+  it, and the run warns when N times the larger of them is more than 75 % of the memory. It also gets
+  `-XX:+ExitOnOutOfMemoryError`, so a worker without memory ends and does not hang.
+- **Worker number.** Each worker gets its number N, from 1, as the system property `mutacio.worker` and the environment
+  variable `MUTACIO_WORKER`. The main JVM has no number. A test that needs a port, a database or a folder of its own can
+  put the number in it, such as port `(+ 8080 (parse-long (System/getProperty "mutacio.worker" "0")))`, or take port 0.
+  Workers on the same fixed port would make a test fail, and that failure would count as a kill and hide a gap.
 - **Start of a worker.** After it connects, a worker gets an `:init` message: the targets, the test namespaces, the
   options of the run that change how tests run (`--timeout`, `-a`), and whether it records the coverage. It loads the
-  targets and the tests, and runs all the tests once without a mutation. Only then it asks for work. So each worker
-  shows that the tests pass in its own JVM.
+  targets and the tests, and runs all the tests once without a mutation. Only then it asks for work. When a worker's
+  first run of the tests fails, the run stops with exit code 2, and says that the tests probably share a port, a
+  database or a file between the workers, and to use the worker number or `--jobs 1`. So each worker shows that the
+  tests pass in its own JVM.
 - **Shared coverage.** The first worker records which tests call each definition of every target, and the time of each
   test, and sends this to the main JVM (MC-0054). The record holds all that `run/test-plan` needs to choose the tests,
   such as `:recorded`, `:reached-outside` and `:hooked?`, not only the calls. The main JVM sends the record to each
@@ -87,12 +94,13 @@ cache, the reports and the progress. So no state is shared.
   workers. With `--jobs` greater than 1, a mutant that timed out runs again at the end, alone, before its outcome counts
   (MC-0058). So the load cannot turn a survivor into a timeout, and hide a gap. Until that second run, the timeout does
   not go to the cache, so a run that stops before it, such as on Ctrl-C, runs the mutant again next time.
-- **Deadlines of a worker.** The main JVM gives each phase a deadline. The start, the load and the first run of all the
-  tests share the limit of the baseline, 10 minutes, or `--timeout` when it is given. The plan of a batch gets twice the
-  default timeout of the time that its tests took in the coverage record, since its own timeout is not known before it
-  ends. The deadline of a mutant is twice the timeout in the `:plan` message, plus time to load and restore it. When a
-  worker misses a deadline, a thread apart from the loop of the main JVM writes the thread dump of the worker to the log
-  (`jcmd PID Thread.print`), so the report shows where it hung. The dump has a time limit of its own, 10 s. Then the
+- **Deadlines of a worker.** The main JVM gives each phase a deadline. The start of the JVM and the load of the
+  namespaces get 5 minutes, since `--timeout` limits only tests, as `run/baseline` uses it now. The first run of all the
+  tests then gets the limit of the baseline, 10 minutes, or `--timeout` when it is given. The plan of a batch gets twice
+  the default timeout of the time that its tests took in the coverage record, since its own timeout is not known before
+  it ends. The deadline of a mutant is twice the timeout in the `:plan` message, plus time to load and restore it. When
+  a worker misses a deadline, a thread apart from the loop of the main JVM writes the thread dump of the worker to the
+  log (`jcmd PID Thread.print`), so the report shows where it hung. The dump has a time limit of its own, 10 s. Then the
   worker is ended, with a dump or without one, and the loop goes on with the other workers meanwhile.
 - **The end of a worker.** The main JVM sees the end of a worker by two signals: the end of the connection, and
   `Process.onExit`. It records the exit code with the reason, such as 137 when the system ended the worker for its
@@ -117,13 +125,15 @@ cache, the reports and the progress. So no state is shared.
   reason when the worker crashes, hangs or stops. A line from the connection that it cannot read as a message goes to
   the log as it came, and the worker counts as crashed.
 - **File guard.** The main JVM takes the snapshot after all the workers started, and checks the folder after each
-  `:result`, as `run/run-all` checks after each mutant now, so a later mutant cannot undo a change before the check sees
-  it. A file that changed stops the whole run, and the outcomes that the main JVM keeps apart do not go to the cache:
-  those of all the batches that ran since the last clean check. With N workers, the main JVM cannot know which mutant
-  changed the file, and a change and its undo by two workers between two checks can stay unseen. So the reference says
-  that `--jobs` greater than 1 needs tests that do not write in the folder of the project. The main JVM writes the
-  reports after all workers ended. A project whose tests use a port, a database or files outside their temporary folders
-  must run with `--jobs 1`. The reference says this.
+  `:result`, as `run/run-all` checks after each mutant now. The worker waits for a `:checked` message after each
+  `:result`, and only then starts its next mutant, so its next mutant cannot undo a change before the check sees it. A
+  file that changed stops the whole run, and the outcomes that the main JVM keeps apart do not go to the cache: those of
+  all the batches that ran since the last clean check. With N workers, the main JVM cannot know which mutant changed the
+  file, and a change and its undo by two workers between two checks can stay unseen. So the reference says that `--jobs`
+  greater than 1 needs tests that do not write in the folder of the project, and that share no fixed port, database or
+  folder between workers, with the worker number as the way to keep them apart. The main JVM writes the reports after
+  all workers ended. A project whose tests use a port, a database or files outside their temporary folders must run with
+  `--jobs 1`. The reference says this.
 - **The command line.** `--jobs N` takes a whole number of 1 or more, or `auto` for half of the cores, at least 1. It
   cannot go with `--jvm-per-target`, `--apply` or `--restore`. `-d`, `-s`, `--timeout`, `-a`, `--fresh` and `--iterate`
   work as without `--jobs`.
@@ -180,6 +190,7 @@ The messages:
 {:type :init :targets [app.core] :tests [app.core-test] :options {:timeout nil :all-tests false} :record-coverage true}
 {:type :coverage :defs {…} :test-ms {…}}                  ; the record of the first worker, before the first batch
 {:type :batch :batch 17 :target app.core :source-hash "…" :mutants ["fmt/12:3/<->>" "fmt/12:9/inc->dec"]}
+{:type :checked :mutant "fmt/12:3/<->>"}                   ; the file guard found no change, the next mutant can start
 {:type :stop}
 ```
 
@@ -211,6 +222,8 @@ sequenceDiagram
     Note over M: the deadline of the mutant starts
     Note over W: load the mutant, run the tests, restore
     W->>M: :result outcome
+    Note over M: check the file guard
+    M->>W: :checked
   end
   W->>M: :done, with the used heap
   M->>W: :batch 18, or :stop when no work is left
