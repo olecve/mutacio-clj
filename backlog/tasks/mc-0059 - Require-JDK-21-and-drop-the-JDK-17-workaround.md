@@ -1,11 +1,12 @@
 ---
 id: MC-0059
 title: "Require JDK 21 and drop the JDK 17 workaround"
-status: Review
+status: Done
 labels: ["build"]
 created_date: "2026-12-03"
 updated_date: "2026-12-03"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/17
 ---
 
 ## Description
