@@ -2,7 +2,7 @@
 
 ## Status
 
-Proposed, 2026-12-02
+Accepted, 2026-12-03 (proposed 2026-12-02)
 
 ## Outcome
 
@@ -37,6 +37,24 @@ These facts follow:
 So one JVM stays the default. A pool of worker JVMs that are replaced after a set amount of work was considered and
 dropped, since one JVM does not get slower. The comparison with `bin/mutate-self` in the Confirmation was not run: the
 script started a JVM and ran a baseline for each target, as `--jvm-per-target` does.
+
+2026-12-03, later: the first full run that completed, `clojure -M:test:mutate --fresh` with no target, on commit
+`1923842`. It ran the 8 namespaces above, printed the 4 namespaces with `:mutate/skip` and their reasons, and took 1859
+s. Of 730 mutants, 723 were killed, 3 survived and 4 were unviable, so the exit code was 1. Two earlier runs stopped:
+one at a mutant of `main/output-file` that made a test write pages into the working directory, which
+[#16](https://github.com/olecve/mutacio-clj/pull/16) fixed, and one on purpose. The 3 survivors showed code that was not
+needed, and [#20](https://github.com/olecve/mutacio-clj/pull/20) removed it.
+
+The Confirmation is met as follows:
+
+- The command with no target runs the 8 namespaces and prints the 4 skips with their reasons. The comparison of its
+  outcomes with `bin/mutate-self` was replaced by the comparison of the two modes above, with the same outcomes.
+- No time of `bin/mutate-self` on the same commit exists. Its last run took 18 min 12 s on 2026-12-01, on an older
+  commit with fewer tests, so the two times cannot be compared.
+- The pull request of MC-0006, [#14](https://github.com/olecve/mutacio-clj/pull/14), is merged.
+
+So this record is accepted. [ADR 0011](0011-run-mutants-in-parallel-worker-jvms.md), which is Proposed, plans to replace
+the last step of the Implementation, child JVMs for the targets at the same time.
 
 ## Context
 
