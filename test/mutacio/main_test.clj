@@ -560,8 +560,20 @@
 (deftest absolute-classpath-works-from-any-folder
   (let [sep File/pathSeparator
         root (.getAbsolutePath (io/file "/lib.jar"))]
-    (is (= (str (.getAbsolutePath (io/file "src")) sep root)
-           (mutate/absolute-classpath (str "src" sep root sep))))))
+    (is (= (str/join sep [(.getAbsolutePath (io/file "src")) root (.getAbsolutePath (io/file "."))])
+           (mutate/absolute-classpath (str "src" sep root sep))))
+    (is (= (str/join sep [(.getAbsolutePath (io/file ".")) root])
+           (mutate/absolute-classpath (str sep root)))
+        "an empty entry is the current folder, as java reads it")))
+
+(deftest without-option-variables-leaves-the-options-to-the-command
+  (let [builder (ProcessBuilder. ["java"])
+        environment (.environment builder)]
+    (doseq [name ["JAVA_TOOL_OPTIONS" "JDK_JAVA_OPTIONS" "_JAVA_OPTIONS" "JAVA_HOME"]]
+      (.put environment name "-Dx=1"))
+    (is (= {"JAVA_HOME" "-Dx=1"}
+           (select-keys (.environment (mutate/without-option-variables builder))
+                        ["JAVA_TOOL_OPTIONS" "JDK_JAVA_OPTIONS" "_JAVA_OPTIONS" "JAVA_HOME"])))))
 
 (deftest this-jvm-starts-a-jvm-like-this-one
   (let [{:keys [java jvm-options classpath dir]} (@#'mutate/this-jvm)]
@@ -597,21 +609,27 @@
    :timeout 0})
 
 (defn- with-children
-  "Call `f` while each child JVM prints `TARGET ran`, writes `(summaries TARGET)` as its EDN report, and exits 0.
+  "Call `f` while each child JVM prints `TARGET ran`, writes `(summaries TARGET)` as its EDN report, and exits with its exit code.
 
-  A summary that is a string is written as it is. A target with no summary writes no report and exits 3. `f` gets an atom of the
-  arguments of each child."
-  [summaries f]
-  (let [ran (atom [])]
-    (with-redefs [mutate/run-child (fn [_ args]
-                                     (swap! ran conj args)
-                                     (println (str (first args) " ran"))
-                                     (let [report (second (drop-while #(not= "-r" %) args))]
-                                       (if-let [summary (summaries (symbol (first args)))]
-                                         (do (spit report (if (string? summary) summary (pr-str summary)))
-                                             0)
-                                         3)))]
-      (f ran))))
+  A summary that is a string is written as it is, and exits 0. A target with no summary writes no report and exits 3.
+  `exits` gives another exit code to a target. `f` gets an atom of the arguments of each child."
+  ([summaries f] (with-children summaries {} f))
+  ([summaries exits f]
+   (let [ran (atom [])]
+     (with-redefs [mutate/run-child (fn [_ args _]
+                                      (swap! ran conj args)
+                                      (println (str (first args) " ran"))
+                                      (let [target (symbol (first args))
+                                            report (second (drop-while #(not= "-r" %) args))
+                                            summary (summaries target)]
+                                        (when summary
+                                          (spit report (if (string? summary) summary (pr-str summary))))
+                                        {:exit (get exits target (cond
+                                                                   (map? summary) (report/exit-code summary)
+                                                                   summary 0
+                                                                   :else 3))
+                                         :ended? false}))]
+       (f ran)))))
 
 (deftest mutate-in-children-goes-on-after-a-stop-but-not-after-a-file-change
   (with-children {'a {:totals (totals-of 2 1 1)}
@@ -656,6 +674,29 @@
               (is (str/includes? output "The run of a stopped: its JVM ended with exit code 3 and wrote no report.")
                   output))))))))
 
+(deftest mutate-in-children-stops-a-child-whose-exit-code-does-not-match-its-report
+  (with-children {'a {:totals (totals-of 1 1 0)}}
+    {'a 2}
+    (fn [_]
+      (let [output (with-out-str
+                     (is (= 2 (mutate/mutate-in-children {} '[a] '[a-test] {}))))]
+        (is (= "a ran\nThe run of a stopped: its JVM ended with exit code 2 after it wrote its report.\n" output))))))
+
+(deftest mutate-in-children-stops-when-it-cannot-delete-an-earlier-report
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [report (io/file dir "a.edn")]
+        (fixtures/write! report "kept.txt" "")
+        (with-children {'a {:totals (totals-of 1 1 0)}}
+          (fn [ran]
+            (is (= (str "Could not delete the report of an earlier run, " report ".")
+                   (try
+                     (mutate/mutate-in-children {} '[a] '[a-test] {:report (str report)})
+                     nil
+                     (catch Exception e
+                       (ex-message e)))))
+            (is (empty? @ran))))))))
+
 (deftest mutate-in-children-gives-the-exit-code-of-the-worst-target
   (with-children {'a {:totals (totals-of 2 1 1)}
                   'b {:totals (totals-of 1 1 0)}}
@@ -698,6 +739,30 @@
                  (mutate/mutate-in-children (assoc (@#'mutate/this-jvm) :jvm-options ["-version"]) '[a] '[a-test] {}))]
     (is (re-find #"(?m)^\S+ version \"" output)
         output)))
+
+(deftest mutate-in-children-ends-a-child-that-runs-on-after-its-report
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (fixtures/write! dir "mutacio/main.clj"
+                       (str "(ns mutacio.main)\n"
+                            "(defn -main [target & args]\n"
+                            "  (when (= \"slow\" target) (Thread/sleep 1500))\n"
+                            "  (spit (second (drop-while #(not= \"-r\" %) args)) (pr-str {:totals " (pr-str (totals-of 1 1 0)) "}))\n"
+                            "  (println \"wrote\")\n"
+                            "  (when (= \"stays\" target) (Thread/sleep 4000)))\n"))
+      (let [parent (@#'mutate/this-jvm)
+            jvm (assoc parent :classpath (str dir File/pathSeparator (:classpath parent)))
+            output (with-redefs [mutate/exit-wait-ms 500]
+                     (with-out-str
+                       (is (= 2 (mutate/mutate-in-children jvm '[slow stays] '[a-test] {})))))]
+        (is (= (str "wrote\n"
+                    "\nwrote\nThe run of stays stopped: its JVM still ran 0.5 s after it wrote its report, so the run ended it.\n"
+                    "\nTotals of 2 targets:\n"
+                    "  slow: 1 mutants: 1 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
+                    "  stays: 1 mutants: 1 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out. Stopped early.\n"
+                    "2 mutants: 2 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out.\n")
+               output)
+            "the wait starts at the report, so a slow child is not ended, and one that would end after 4 s by itself is")))))
 
 (deftest mutate-in-children-stops-when-no-jvm-starts
   (fixtures/with-temp-dir

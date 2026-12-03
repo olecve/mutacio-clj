@@ -21,8 +21,10 @@
    (java.io File IOException)
    (java.lang ProcessBuilder$Redirect)
    (java.lang.management ManagementFactory)
+   (java.nio.charset Charset)
    (java.nio.file LinkOption)
-   (java.util Locale))
+   (java.util Locale)
+   (java.util.concurrent TimeUnit))
   (:gen-class))
 
 (defn- source-file [ns-sym]
@@ -243,11 +245,12 @@
   (vec (remove #(re-find #"^-(agentlib:jdwp|Xrunjdwp|Xdebug)" %) input-arguments)))
 
 (defn absolute-classpath
-  "Return `classpath` with each of its entries as an absolute path, so it works in any folder."
+  "Return `classpath` with each of its entries as an absolute path, so it works in any folder.
+
+  An empty entry stands for the current folder, as java reads it."
   [classpath]
-  (->> (str/split classpath (re-pattern File/pathSeparator))
-       (remove str/blank?)
-       (map #(.getAbsolutePath (io/file %)))
+  (->> (str/split classpath (re-pattern File/pathSeparator) -1)
+       (map #(.getAbsolutePath (io/file (if (str/blank? %) "." %))))
        (str/join File/pathSeparator)))
 
 (defn- this-jvm
@@ -272,15 +275,47 @@
                (when fresh ["--fresh"])
                (when iterate ["--iterate"]))))
 
+(def ^:private option-variables
+  "The environment variables that add JVM options, which a child gets from [[jvm-options]] instead.
+
+  So it does not get them twice, nor a debugger they start."
+  ["JAVA_TOOL_OPTIONS" "JDK_JAVA_OPTIONS" "_JAVA_OPTIONS"])
+
+(defn without-option-variables
+  "Remove [[option-variables]] from the environment that `builder` gives a process, and return `builder`."
+  ^ProcessBuilder [^ProcessBuilder builder]
+  (let [environment (.environment builder)]
+    (run! #(.remove environment %) option-variables))
+  builder)
+
+(def ^:private exit-wait-ms
+  "How long a child JVM may run after it wrote its report, before the run ends it."
+  30000)
+
+(defn- copy-output
+  "Copy what `process` writes to `*out*` as it comes, read with the charset of this JVM, which the child shares."
+  [^Process process]
+  (with-open [output (io/reader (.getInputStream process) :encoding (str (Charset/defaultCharset)))]
+    ; mutate: skip 4096: the buffer size changes only how many characters each read copies
+    (let [buffer (char-array 4096)]
+      (loop []
+        (let [n (.read output buffer)]
+          (when (pos? n)
+            (.write *out* buffer 0 n)
+            (flush)
+            (recur)))))))
+
 (defn- run-child
   "Run `args` in a new JVM started as `jvm` describes, copy its output as it comes, and return its exit code.
 
-  A JVM that cannot start stops the run with a setup error. When this JVM ends first, such as on
-  Ctrl-C, the child ends with it."
-  [{:keys [java jvm-options classpath dir]} args]
+  It returns {:exit … :ended? true} when the child still ran [[exit-wait-ms]] after `report` appeared,
+  and the run ended it. A JVM that cannot start stops the run with a setup error. When this JVM
+  ends first, such as on Ctrl-C, the child ends with it."
+  [{:keys [java jvm-options classpath dir]} args ^File report]
   (let [command (concat [java] jvm-options ["-cp" classpath "clojure.main" "-m" "mutacio.main"] args)
         process (try
                   (-> (ProcessBuilder. ^java.util.List command)
+                      without-option-variables
                       (.directory (io/file dir))
                       (.redirectErrorStream true)
                       (.redirectInput ProcessBuilder$Redirect/INHERIT)
@@ -290,16 +325,20 @@
         stop-child (Thread. #(.destroyForcibly process))]
     (.addShutdownHook (Runtime/getRuntime) stop-child)
     (try
-      (with-open [output (io/reader (.getInputStream process))]
-        ; mutate: skip 4096: the buffer size changes only how many characters each read copies
-        (let [buffer (char-array 4096)]
-          (loop []
-            (let [n (.read output buffer)]
-              (when (pos? n)
-                (.write *out* buffer 0 n)
-                (flush)
-                (recur))))))
-      (.waitFor process)
+      (let [copying (future (copy-output process))
+            ended? (loop [report-seen nil]
+                     (cond
+                       ; mutate: skip 100: how often it checks changes only how soon it sees the end
+                       (.waitFor process 100 TimeUnit/MILLISECONDS) false
+                       ; mutate: skip <: one millisecond more or less of a wait in seconds changes nothing
+                       (and report-seen (< exit-wait-ms (- (System/currentTimeMillis) report-seen)))
+                       (do (.destroyForcibly process)
+                           (.waitFor process)
+                           true)
+                       :else (recur (or report-seen (when (.isFile report) (System/currentTimeMillis))))))]
+        @copying
+        {:exit (.exitValue process)
+         :ended? ended?})
       (finally
         (.removeShutdownHook (Runtime/getRuntime) stop-child)))))
 
@@ -319,27 +358,40 @@
    :unviable 0
    :timeout 0})
 
+(defn- child-stop
+  "Say why the run of a child stopped, from its `exit` code, whether the run `ended?` it, and its `summary`, or nil when it did not."
+  [exit ended? summary]
+  (cond
+    ended? (String/format Locale/ROOT "its JVM still ran %.1f s after it wrote its report, so the run ended it"
+                          (to-array [(/ exit-wait-ms 1e3)]))
+    (nil? summary) (str "its JVM ended with exit code " exit " and wrote no report")
+    (not= exit (report/exit-code summary)) (str "its JVM ended with exit code " exit " after it wrote its report")))
+
 (defn- mutate-in-child
   "Run `target` in a JVM of its own, as [[child-args]] and [[run-child]] do, and return the summary of its report.
 
-  A child that writes no report, such as one that crashed or could not load the target, gets a summary that stopped early."
+  A child that writes no report, such as one that crashed or could not load the target, one whose
+  exit code does not match its report, and one the run had to end get a summary that stopped early."
   [jvm target test-nss {:keys [report html]
                         :as options} one-target?]
   (let [kept-report (output-file report target ".edn" one-target?)
         report-file (if kept-report (io/file kept-report) (File/createTempFile "mutacio-" ".edn"))]
     (try
       ; a report left from an earlier run would hide a child that wrote none
-      (.delete report-file)
-      (let [exit (run-child jvm (child-args target test-nss
-                                            (assoc options :html (some-> (output-file html target ".html" one-target?)
-                                                                         io/file
-                                                                         .getAbsolutePath))
-                                            (.getAbsolutePath report-file)))]
-        (or (read-report report-file)
-            (let [stopped (str "its JVM ended with exit code " exit " and wrote no report")]
-              (println (str "The run of " target " stopped: " stopped "."))
-              {:totals no-totals
-               :stopped stopped})))
+      (when (and (.exists report-file) (not (.delete report-file)))
+        (throw (error/setup-error (str "Could not delete the report of an earlier run, " report-file "."))))
+      (let [{:keys [exit ended?]} (run-child jvm
+                                             (child-args target test-nss
+                                                         (assoc options :html (some-> (output-file html target ".html" one-target?)
+                                                                                      io/file
+                                                                                      .getAbsolutePath))
+                                                         (.getAbsolutePath report-file))
+                                             report-file)
+            summary (read-report report-file)]
+        (if-let [stopped (child-stop exit ended? summary)]
+          (do (println (str "The run of " target " stopped: " stopped "."))
+              (update (or summary {:totals no-totals}) :stopped #(or % stopped)))
+          summary))
       (finally
         (when-not kept-report
           (.delete report-file))))))
