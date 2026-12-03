@@ -7,6 +7,7 @@
    [clojure.tools.cli :as cli]
    [mutacio.cache :as cache]
    [mutacio.fixtures :as fixtures]
+   [mutacio.forms :as forms]
    [mutacio.guard :as guard]
    [mutacio.main :as mutate]
    [mutacio.report :as report]
@@ -286,6 +287,26 @@
           "folder given twice names each once")
       (is (= [] (mutate/test-namespaces [(str (io/file dir "missing"))] "-test$"))
           "missing folder"))))
+
+(deftest mutants-of-finds-the-mutants-of-a-source-by-their-ids
+  (let [source (fixtures/target-of "labels")
+        all (cache/with-ids (:selected (forms/scope source {})))
+        ids (reverse (map :id all))
+        found (mutate/mutants-of source ids)]
+    (is (< 1 (count all)))
+    (is (= ids (map :id found)) "in the order of the ids")
+    (is (= (map #(select-keys % [:def :row :col :from :to :place]) (reverse all))
+           (map #(select-keys % [:def :row :col :from :to :place]) found))
+        "the same mutants, from a second read of the source")
+    (is (= (forms/mutated-text (last all)) (forms/mutated-text (first found)))
+        "each one changes the same text")
+    (is (= "No mutant label/99:1/if->if-not in the source."
+           (try
+             (mutate/mutants-of source ["label/99:1/if->if-not"])
+             nil
+             (catch Exception e
+               (is (:mutacio.error/setup (ex-data e)))
+               (ex-message e)))))))
 
 (deftest namespaces-in-leaves-out-data-readers
   (fixtures/with-temp-dir

@@ -85,11 +85,19 @@
                                 (take-while (complement task-loop?) frames)))]
            thread))))
 
+(defn- test-var
+  "Return the var of the test named by the qualified symbol `test-sym`, or throw when no loaded namespace has it."
+  [test-sym]
+  (or (find-var test-sym)
+      (throw (ex-info (str "No test " test-sym " is loaded.") {:test test-sym}))))
+
 (defn run-tests
   "Run the test namespaces quietly in a thread of their own, and return {:outcome … :killed-by … :output … :thread …}.
 
-  Given `test-vars`, only those tests run, with their namespaces' fixtures. The outcome is
-  :passed, :failed or :timeout, and :killed-by is the test that failed first. A failure is
+  Given `tests`, qualified symbols of tests, only those tests run, with their namespaces' fixtures. The outcome is
+  :passed, :failed or :timeout, and :killed-by is the symbol of the test that failed first. A name
+  of `tests` that no loaded namespace has makes the run fail, in the test thread, as when a mutant
+  removed that test. A failure is
   recorded before the run is cut short, so an assertion that catches exceptions, such as
   `thrown?`, cannot hide it, and a run that failed before it timed out counts as failed. A
   timed-out thread is interrupted, but a loop that never checks for it keeps running. A
@@ -97,9 +105,9 @@
   [[stuck?]] can find a thread the tests started, such as a `future`. Given `watched-nss`, those
   namespaces are watched in place of `test-nss`."
   ([test-nss timeout-ms] (run-tests test-nss timeout-ms nil))
-  ([test-nss timeout-ms test-vars] (run-tests test-nss timeout-ms test-vars nil))
-  ([test-nss timeout-ms test-vars target] (run-tests test-nss timeout-ms test-vars target test-nss))
-  ([test-nss timeout-ms test-vars target watched-nss]
+  ([test-nss timeout-ms tests] (run-tests test-nss timeout-ms tests nil))
+  ([test-nss timeout-ms tests target] (run-tests test-nss timeout-ms tests target test-nss))
+  ([test-nss timeout-ms tests target watched-nss]
    (let [watched (cond-> (vec watched-nss) target (conj target))
          busy-before (busy-threads watched)
          failed (atom false)
@@ -110,7 +118,7 @@
                       :as event}]
                   (default-report event)
                   (when (contains? #{:fail :error} type)
-                    (compare-and-set! killed-by nil (first t/*testing-vars*))
+                    (compare-and-set! killed-by nil (some-> (first t/*testing-vars*) symbol))
                     (reset! failed true)
                     (throw (AssertionError. "A test failed; the mutant is killed."))))
          result (promise)
@@ -120,8 +128,8 @@
                                                 (binding [t/*test-out* output
                                                           *out* output
                                                           t/report report]
-                                                  (if (seq test-vars)
-                                                    (t/test-vars test-vars)
+                                                  (if (seq tests)
+                                                    (t/test-vars (mapv test-var tests))
                                                     (apply t/run-tests test-nss)))
                                                 (if @failed :failed :passed)
                                                 (catch Throwable _ :failed)))))]
@@ -243,7 +251,7 @@
 (defn coverage
   "Run the tests once with each function of `def-names` wrapped, and record which tests call which function.
 
-  Return the run with :tests {name #{test-var}}, :recorded, the names whose calls could be
+  Return the run with :tests {name #{test-symbol}}, :recorded, the names whose calls could be
   recorded, :reached-outside, the names called while no test ran, such as from a fixture, and
   :hooked?, true when a test namespace runs its tests through `test-ns-hook`. The running test
   is kept where every thread sees it, since the code under test may run on worker threads, and
@@ -275,7 +283,7 @@
     (try
       (doseq [[test-var test-fn] tests]
         (alter-meta! test-var assoc :test (fn []
-                                            (swap! running-tests conj test-var)
+                                            (swap! running-tests conj (symbol test-var))
                                             (try (test-fn) (finally (swap! running-tests pop))))))
       (doseq [[def-name v original] vars
               :let [recorder (fn [& args]
@@ -334,7 +342,7 @@
 (defn test-plan
   "Decide which tests the mutants of `def-name` run, and their timeout, before any of them is loaded.
 
-  Return {:kind :subset :tests … :timeout-ms …} for the tests that called it, {:kind
+  Return {:kind :subset :tests … :timeout-ms …} for the tests that called it, as sorted symbols, {:kind
   :uncovered} when the coverage pass saw no call of it, in a test or outside one, {:kind
   :every} when every test must run, and {:kind :stuck} when the tests that call it keep running
   past the timeout without any mutation. Every test runs when selection is off, when the
@@ -345,7 +353,7 @@
   subset's timeout unless one was given."
   [{:keys [target test-nss timeout-ms fixed-timeout? select? covered plans]} def-name]
   (let [{:keys [tests recorded reached-outside hooked? test-count]} covered
-        def-tests (get tests def-name)
+        def-tests (vec (sort (get tests def-name)))
         decide (fn []
                  (cond
                    (or (not (contains? recorded def-name)) (contains? reached-outside def-name)) {:kind :every}
@@ -363,7 +371,7 @@
         (get (swap! plans assoc def-name (decide)) def-name))))
 
 (defn recorded-plans
-  "Return, for the report, the tests that the coverage pass `covered` saw call each of `def-names`.
+  "Return, for the report, the tests that the coverage pass `covered` saw call each of `def-names`, as sorted symbols.
 
   It does not run the tests again, so it does not check that the tests that call a definition
   pass on their own. A definition the pass could not record, or that something called outside
@@ -376,7 +384,7 @@
    select?]
   (into {}
         (keep (fn [def-name]
-                (let [def-tests (get tests def-name)]
+                (let [def-tests (vec (sort (get tests def-name)))]
                   (when covered
                     (cond
                       (or (not (contains? recorded def-name)) (contains? reached-outside def-name))
@@ -400,8 +408,10 @@
     (when (some #(= own (symbol (str %))) test-nss)
       own)))
 
-(defn- ns-of-var [v]
-  (ns-name (:ns (meta v))))
+(defn- ns-of-test
+  "Return the namespace of the test named by the qualified symbol `test-sym`, as a symbol."
+  [test-sym]
+  (symbol (namespace test-sym)))
 
 (defn- own-tests-run
   "Run the tests of `own-ns` on the loaded mutant, and return the run.
@@ -413,7 +423,7 @@
   that failed first may be one that a test of a later namespace called."
   [{:keys [target test-nss]} own-ns tests timeout-ms]
   (if tests
-    (if-let [own-tests (seq (filter #(= own-ns (ns-of-var %)) tests))]
+    (if-let [own-tests (seq (filter #(= own-ns (ns-of-test %)) tests))]
       (run-tests test-nss timeout-ms own-tests target)
       {:outcome :passed})
     (run-tests [own-ns] timeout-ms nil target test-nss)))
@@ -468,7 +478,7 @@
                            stuck (stuck? run)
                            own-ns (own-test-ns target test-nss)
                            own-run (when (and own-ns (= :failed outcome) (not stuck) killed-by
-                                              (not= own-ns (ns-of-var killed-by)))
+                                              (not= own-ns (ns-of-test killed-by)))
                                      (own-tests-run context own-ns tests mutant-timeout-ms))]
                        (cond-> (assoc mutant
                                       :outcome (if (and (= :passed outcome) (= :uncovered kind)) :no-coverage outcome)
@@ -536,8 +546,8 @@
                  (when restore-error
                    (str "\nAlso, restoring " (:def result) " failed, so the namespace stays mutated: " restore-error)))})
 
-(defn run-all
-  "Run each mutant in turn, and stop at the first whose tests keep looping, whose restore fails, or that changes a file.
+(defn run-batch
+  "Run each mutant of `batch`, the mutants of one definition, in turn, and stop at the first whose tests keep looping, whose restore fails, or that changes a file.
 
   The context's :on-result, when given, gets each result as soon as it is known, also the one
   the run stops at, but not one that changed a file. A run that stops says why as
@@ -549,8 +559,8 @@
   run runs it again. It is not listed as unreached."
   [{:keys [guard]
     :as context}
-   selected]
-  (loop [[mutant & more] selected
+   batch]
+  (loop [[mutant & more] batch
          results []]
     (if (nil? mutant)
       {:results results}
@@ -590,3 +600,21 @@
                              :stopped (str "restoring " (:def result) " failed, so the namespace stays mutated: "
                                            restore-error)}
               :else (recur more results))))))))
+
+(defn run-all
+  "Run the mutants of `selected` one batch at a time, each the mutants of one definition, as [[run-batch]] does.
+
+  The run stops where a batch stops, and the mutants of the later batches are unreached."
+  [context selected]
+  (loop [[batch & more] (partition-by :def selected)
+         results []]
+    (if (nil? batch)
+      {:results results}
+      (let [{:keys [stop-reason]
+             :as run} (run-batch context batch)
+            results (into results (:results run))]
+        (if stop-reason
+          (assoc run
+                 :results results
+                 :unreached (concat (:unreached run) (apply concat more)))
+          (recur more results))))))

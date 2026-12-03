@@ -1,5 +1,6 @@
 (ns mutacio.run-test
   (:require
+   [clojure.edn :as edn]
    [clojure.spec.alpha :as s]
    [clojure.spec.test.alpha :as stest]
    [clojure.string :as str]
@@ -38,6 +39,9 @@
     (run/load-text 'mutacio.fixtures.thrown "(def validate (fn [_] nil))")
     (is (= :failed (:outcome (run/run-tests ['mutacio.fixtures.thrown] 10000)))
         "thrown? assertion that fails is recorded before its catch can swallow it")
+    (let [{:keys [killed-by]} (run/run-tests ['mutacio.fixtures.thrown] 10000)]
+      (is (= 'mutacio.fixtures.thrown/rejects-zero killed-by) "the failing test, as a symbol")
+      (is (= killed-by (edn/read-string (pr-str killed-by))) "it reads back from EDN"))
     (finally (remove-ns 'mutacio.fixtures.thrown))))
 
 (deftest coverage-records-calls-made-on-worker-threads
@@ -49,7 +53,7 @@
                                                    10000)
             test-var #(ns-resolve 'mutacio.fixtures.target-test %)]
         (is (= #{"positive?" "label" "unused"} recorded))
-        (is (= #{(test-var 'labels) (test-var 'on-thread)} (get tests "label"))
+        (is (= '#{mutacio.fixtures.target-test/labels mutacio.fixtures.target-test/on-thread} (get tests "label"))
             "call on a raw thread is recorded")
         (is (nil? (get tests "unused")))
         (is (= :up ((ns-resolve 'mutacio.fixtures.target 'label) 1))
@@ -85,13 +89,12 @@
 (deftest coverage-tells-fixture-calls-and-nested-tests
   (fixtures/with-project "fixture-calls"
     (fn []
-      (let [{:keys [tests reached-outside hooked?]} (coverage-of)
-            test-var #(ns-resolve 'mutacio.fixtures.target-test %)]
+      (let [{:keys [tests reached-outside hooked?]} (coverage-of)]
         (is (contains? reached-outside "positive?")
             "call from a fixture is reached outside a test")
-        (is (contains? (get tests "label") (test-var 'all-labels))
+        (is (contains? (get tests "label") 'mutacio.fixtures.target-test/all-labels)
             "call after a nested test returns is still the outer test's")
-        (is (= #{(test-var 'labels) (test-var 'all-labels)} (get tests "positive?"))
+        (is (= '#{mutacio.fixtures.target-test/labels mutacio.fixtures.target-test/all-labels} (get tests "positive?"))
             "call inside a nested test also belongs to the test that called it")
         (is (false? hooked?))))))
 
@@ -121,7 +124,7 @@
                                :covered {}
                                :plans (atom (if width-tests
                                               {"width" {:kind :subset
-                                                        :tests (mapv resolve width-tests)}}
+                                                        :tests (vec width-tests)}}
                                               {}))}
                               (:selected (forms/scope (fixtures/target-of project) {})))))
         (finally
@@ -194,7 +197,7 @@
 (deftest test-plan-runs-every-test-when-selection-is-unsafe
   (fixtures/with-project "state-between-tests"
     (fn []
-      (let [test-var #(ns-resolve 'mutacio.fixtures.target-test %)
+      (let [test-var #(symbol "mutacio.fixtures.target-test" (name %))
             context (fn [covered] {:test-nss ['mutacio.fixtures.target-test]
                                    :timeout-ms 10000
                                    :select? true
@@ -207,7 +210,7 @@
                      :reached-outside #{"positive?"}}]
         (let [plan (run/test-plan (context covered) "label")]
           (is (= {:kind :subset
-                  :tests #{(test-var 'labels)}}
+                  :tests [(test-var 'labels)]}
                  (select-keys plan [:kind :tests])))
           (is (< (:timeout-ms plan) 10000)
               "subset is timed by its own run"))
@@ -243,7 +246,7 @@
   (fixtures/with-project "loop-without-mutation"
     (fn []
       (let [release @(ns-resolve 'mutacio.fixtures.target-test 'release)
-            spins (ns-resolve 'mutacio.fixtures.target-test 'spins)]
+            spins 'mutacio.fixtures.target-test/spins]
         (try
           (is (= {:kind :stuck}
                  (run/test-plan {:test-nss ['mutacio.fixtures.target-test]
@@ -261,7 +264,7 @@
       (is (= "mutacio.fixtures.target-test/inner"
              (-> (run/run-tests ['mutacio.fixtures.target-test]
                                 5000
-                                [(ns-resolve 'mutacio.fixtures.target-test 'outer)])
+                                ['mutacio.fixtures.target-test/outer])
                  :killed-by
                  symbol
                  str))
@@ -481,7 +484,7 @@
   (fixtures/with-project "target-starts-thread"
     (fn []
       (let [release @(ns-resolve 'mutacio.fixtures.target 'release)
-            spins (ns-resolve 'mutacio.fixtures.target-test 'spins)]
+            spins 'mutacio.fixtures.target-test/spins]
         (try
           (is (= {:kind :stuck}
                  (run/test-plan {:target 'mutacio.fixtures.target
@@ -499,7 +502,7 @@
   (fixtures/with-project "looping-type"
     (fn []
       (let [release @(ns-resolve 'mutacio.fixtures.target 'release)
-            spins (ns-resolve 'mutacio.fixtures.target-test 'spins)]
+            spins 'mutacio.fixtures.target-test/spins]
         (try
           (is (= {:kind :stuck}
                  (run/test-plan {:target 'mutacio.fixtures.target
@@ -518,7 +521,7 @@
     (fn []
       (let [release @(ns-resolve 'mutacio.fixtures.target-test 'release)
             ^java.util.concurrent.ExecutorService pool @(ns-resolve 'mutacio.fixtures.target-test 'pool)
-            spins (ns-resolve 'mutacio.fixtures.target-test 'spins)]
+            spins 'mutacio.fixtures.target-test/spins]
         (try
           (is (= {:kind :stuck}
                  (run/test-plan {:target 'mutacio.fixtures.target
@@ -541,7 +544,7 @@
                              :test-nss ['mutacio.fixtures.target-test]
                              :timeout-ms 100
                              :select? true
-                             :covered {:tests {"label" #{(ns-resolve 'mutacio.fixtures.target-test 'waits)}}
+                             :covered {:tests {"label" #{'mutacio.fixtures.target-test/waits}}
                                        :recorded #{"label"}}
                              :plans (atom {})}
                             "label"))
@@ -557,7 +560,7 @@
                                  :test-nss ['mutacio.fixtures.target-test]
                                  :timeout-ms 200
                                  :select? true
-                                 :covered {:tests {"label" #{(ns-resolve 'mutacio.fixtures.target-test 'spins)}}
+                                 :covered {:tests {"label" #{'mutacio.fixtures.target-test/spins}}
                                            :recorded #{"label"}}
                                  :plans (atom {})}
                                 "label"))
@@ -574,7 +577,7 @@
                                  :test-nss ['mutacio.fixtures.target-test]
                                  :timeout-ms 200
                                  :select? true
-                                 :covered {:tests {"label" #{(ns-resolve 'mutacio.fixtures.target-test 'waits)}}
+                                 :covered {:tests {"label" #{'mutacio.fixtures.target-test/waits}}
                                            :recorded #{"label"}}
                                  :plans (atom {})}
                                 "label"))
@@ -591,7 +594,7 @@
                                  :test-nss ['mutacio.fixtures.target-test]
                                  :timeout-ms 200
                                  :select? true
-                                 :covered {:tests {"label" #{(ns-resolve 'mutacio.fixtures.target-test 'waits)}}
+                                 :covered {:tests {"label" #{'mutacio.fixtures.target-test/waits}}
                                            :recorded #{"label"}}
                                  :plans (atom {})}
                                 "label"))
@@ -604,7 +607,7 @@
       (let [release @(ns-resolve 'mutacio.fixtures.target-test 'release)
             started @(ns-resolve 'mutacio.fixtures.target-test 'started)
             spin @(ns-resolve 'mutacio.fixtures.target-test 'spin)
-            waits (ns-resolve 'mutacio.fixtures.target-test 'waits)
+            waits 'mutacio.fixtures.target-test/waits
             spinner (future (spin))]
         (deref started 5000 nil)
         (try
@@ -625,7 +628,7 @@
   (fixtures/with-project "loop-without-mutation"
     (fn []
       (let [release @(ns-resolve 'mutacio.fixtures.target-test 'release)
-            spins (ns-resolve 'mutacio.fixtures.target-test 'spins)]
+            spins 'mutacio.fixtures.target-test/spins]
         (try
           (let [{:keys [stop-reason results unreached]}
                 (binding [*out* (java.io.StringWriter.)]
@@ -644,16 +647,60 @@
             (is (= 2 (count unreached))))
           (finally (reset! release true)))))))
 
+(deftest run-all-runs-one-batch-for-each-definition-and-stops-where-a-batch-stops
+  (let [batches (atom [])
+        mutants (mapv #(hash-map :def %1 :id %2) ["a" "a" "b" "c" "c"] [1 2 3 4 5])]
+    (with-redefs [run/run-batch (fn [_ batch]
+                                  (swap! batches conj (mapv :id batch))
+                                  (if (= "b" (:def (first batch)))
+                                    {:results []
+                                     :unreached batch
+                                     :stop-reason :plan-stuck
+                                     :stopped "stuck"}
+                                    {:results (mapv #(assoc % :outcome :failed) batch)}))]
+      (let [{:keys [results unreached stop-reason stopped]} (run/run-all {} mutants)]
+        (is (= [[1 2] [3]] @batches) "c does not run after b stops")
+        (is (= [1 2] (map :id results)))
+        (is (= [3 4 5] (map :id unreached)) "the rest of b and every later batch")
+        (is (= [:plan-stuck "stuck"] [stop-reason stopped])))
+      (reset! batches [])
+      (is (= [1 2 4 5] (map :id (:results (run/run-all {} (remove #(= "b" (:def %)) mutants)))))
+          "with no stop, every batch runs")
+      (is (= [[1 2]] (do (reset! batches []) (run/run-all {} (take 2 mutants)) @batches))))))
+
+(deftest run-tests-fails-on-a-test-that-is-not-loaded
+  (fixtures/with-project "labels"
+    (fn []
+      (is (= :failed (:outcome (run/run-tests ['mutacio.fixtures.target-test] 10000
+                                              ['mutacio.fixtures.target-test/labels
+                                               'mutacio.fixtures.target-test/removed])))
+          "a name that a mutant may have removed fails the run in its thread, and throws nothing"))))
+
+(deftest plans-and-results-are-plain-data
+  (fixtures/with-project "labels"
+    (fn []
+      (let [context {:target 'mutacio.fixtures.target
+                     :test-nss ['mutacio.fixtures.target-test]
+                     :timeout-ms 10000
+                     :select? true
+                     :covered {:tests {"label" #{'mutacio.fixtures.target-test/labels}}
+                               :recorded #{"label"}
+                               :test-count 2}
+                     :plans (atom {})}
+            plan (run/test-plan context "label")]
+        (is (= :subset (:kind plan)))
+        (is (= plan (edn/read-string (pr-str plan))) "a plan reads back from EDN as it was")))))
+
 (deftest recorded-plans-name-tests-coverage-saw-call-each-definition
-  (let [covered {:tests {"a" #{#'clojure.core/inc}
+  (let [covered {:tests {"a" #{'clojure.core/inc}
                          "b" #{}
-                         "c" #{#'clojure.core/inc}
-                         "e" #{#'clojure.core/inc}}
+                         "c" #{'clojure.core/inc}
+                         "e" #{'clojure.core/inc}}
                  :recorded #{"a" "b" "e" "f"}
                  :reached-outside #{"e" "f"}
                  :test-count 2}]
     (is (= {"a" {:kind :subset
-                 :tests #{#'clojure.core/inc}}}
+                 :tests ['clojure.core/inc]}}
            (run/recorded-plans covered ["a" "b"] true))
         "no call gives no test list")
     (is (= {"c" {:kind :every}
