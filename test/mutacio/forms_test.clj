@@ -349,6 +349,13 @@
       "a reader conditional inside the map")
   (is (= "ns map" (forms/namespace-skip "(ns app.x #:mutate{:skip \"ns map\"})\n"))
       "a namespaced map")
+  (is (= "map" (forms/namespace-skip "(comment {:mutate/skip \"comment\"})\n(ns app.x {:mutate/skip \"map\"})\n"))
+      "a list before the ns form")
+  (is (= "first" (forms/namespace-skip "(ns app.x {:mutate/skip \"first\"})\n(ns app.y {:mutate/skip \"second\"})\n"))
+      "the first of two ns forms")
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"^The ns form cannot be read: "
+                        (forms/namespace-skip "(ns app.x {:mutate/skip #=(str \"a\" \"b\")})\n"))
+      "reading the ns form evaluates nothing")
   (is (nil? (forms/namespace-skip "(ns app.x)\n")))
   (is (nil? (forms/namespace-skip "(defn f [x] x)\n"))
       "no ns form")
