@@ -4,6 +4,40 @@
 
 Proposed, 2026-12-02
 
+## Outcome
+
+2026-12-03: the two modes were measured on commit `6ccafe0`, on one machine with no other work. Each run used the same
+five targets with `--fresh`: `mutacio.apply`, `mutacio.error`, `mutacio.parser`, `mutacio.progress` and
+`mutacio.report`. The full run of `src/` was not measured.
+
+| Run                                                          | Time  | Mutants | Killed | Timed out |
+| ------------------------------------------------------------ | ----- | ------- | ------ | --------- |
+| One JVM, first run                                           | 865 s | 176     | 176    | 0         |
+| `--jvm-per-target`, right after                              | 766 s | 176     | 176    | 0         |
+| One JVM, second run, with the time of each mutant            | 717 s | 176     | 176    | 0         |
+| `mutacio.report` alone in a new JVM, the time of each mutant | 386 s | 91      | 88     | 3         |
+
+These facts follow:
+
+- **The time of a run changes by more than the difference of the modes.** The two runs of one JVM took 865 s and 717 s.
+  So the 11 % difference between the first two runs does not show that one mode is faster. The heat of the machine is
+  the probable cause.
+- **One JVM does not get slower during a run.** In the second run of one JVM, the 91 mutants of `mutacio.report` took
+  331 s after the four other targets. Alone in a new JVM, they took 348 s. For the mutants that took more than 200 ms,
+  the median time in the long JVM was 0.90 of the time in the new JVM. The loaded classes grew from 41,895 to 74,690
+  during `mutacio.report` in the long JVM, and its garbage collection took 7.3 s, against 3.7 s in the new JVM.
+- **The baselines of new JVMs are slower.** In one JVM, each baseline took 26.0 s to 27.1 s. In the child JVMs, they
+  took 26.7 s to 44.0 s.
+- **The outcomes of the modes can differ through timeouts.** `mutacio.report` alone in a new JVM had 3 timed-out mutants
+  in `print-report` (`seq -> empty?`, `filter -> remove` and `when -> when-not`) that one JVM killed. A timeout counts
+  as caught, so no gap changed. No outcome changed because of state that a target left behind.
+- **One target takes most of the time.** `mutacio.report` took 331 s of the 717 s. This affects `--jobs N` (MC-0016):
+  one target for each child JVM makes the other children wait for the largest one.
+
+So one JVM stays the default. A pool of worker JVMs that are replaced after a set amount of work was considered and
+dropped, since one JVM does not get slower. The comparison with `bin/mutate-self` in the Confirmation was not run: the
+script started a JVM and ran a baseline for each target, as `--jvm-per-target` does.
+
 ## Context
 
 The runner takes one target namespace for each command ([ADR 0001](0001-mutation-testing-in-one-jvm.md)). It starts one

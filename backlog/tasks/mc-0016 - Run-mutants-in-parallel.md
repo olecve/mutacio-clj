@@ -4,7 +4,7 @@ title: "Run mutants in parallel"
 status: Idea
 labels: ["run"]
 created_date: "2026-11-28"
-updated_date: "2026-12-02"
+updated_date: "2026-12-03"
 references: []
 ---
 
@@ -35,5 +35,16 @@ Before it can be on:
 ### Notes
 
 A CI runner with few cores gains little. Measure first.
+
+A target is a bad unit of work for N JVMs. On 2026-12-03, on commit `6ccafe0`, one JVM ran `apply`, `error`, `parser`,
+`progress` and `report` with `--fresh` in 717 s, and the 91 mutants of `report` took 331 s of it. With one target for
+each child, the other children wait for `report`. Give the work in batches of definitions instead, the most costly batch
+first, with the cost from the tests that each plan runs and their times. One baseline for all children (MC-0054) gives
+those plans and times.
+
+The same measurement showed no slowdown of one long JVM: the mutants of `report` took 331 s after the four other
+targets, and 348 s alone in a new JVM. So the children need no replacement after a set amount of work. A new JVM gave 3
+timeouts in `print-report` where one JVM killed the mutants, so the outcomes of the modes can differ through timeouts.
+Two runs of the same mode took 865 s and 717 s, so compare times only on runs close together, on a cool machine.
 
 <!-- SECTION:DESCRIPTION:END -->
