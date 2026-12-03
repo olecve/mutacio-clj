@@ -553,11 +553,14 @@
                 output)))))))
 
 (deftest jvm-options-leave-out-debuggers
-  (is (= ["-Dapp.env=test" "-Xmx1g" "-javaagent:agent.jar" "-Dnote=-agentlib:jdwp"]
+  (is (= ["-Dapp.env=test" "-Xmx1g" "-javaagent:agent.jar" "-Dnote=-agentlib:jdwp"
+          "-agentpath:/opt/profiler/libprofiler.so=port=5005"]
          (mutate/jvm-options ["-Dapp.env=test" "-agentlib:jdwp=transport=dt_socket,server=y,address=5005" "-Xmx1g"
                               "-Xrunjdwp:transport=dt_socket" "-Xdebug" "-javaagent:agent.jar" "-Dnote=-agentlib:jdwp"
                               "-Dcom.sun.management.jmxremote.port=9010" "-Dcom.sun.management.jmxremote.rmi.port=9011"
-                              "-Dcom.sun.management.jmxremote" "-Dcom.sun.management.config.file=management.properties"]))))
+                              "-Dcom.sun.management.jmxremote" "-Dcom.sun.management.config.file=management.properties"
+                              "-agentpath:/jdk/lib/libjdwp.so=transport=dt_socket,address=5005"
+                              "-agentpath:/opt/profiler/libprofiler.so=port=5005"]))))
 
 (deftest absolute-classpath-works-from-any-folder
   (let [sep File/pathSeparator
@@ -753,13 +756,13 @@
   "Return a JVM like this one whose `mutacio.main`, written under `dir`, writes a report of one killed mutant and prints `wrote`.
 
   By the target name, it waits 1.5 s first (`slow`), waits 4 s after (`stays`), leaves a process that holds its output for
-  4 s, then prints `late` and writes `late.txt` (`holds`), or prints a word with an accent (`accent`)."
+  up to 30 s until `release.txt` is in its folder and then prints `late` (`holds`), or prints a word with an accent (`accent`)."
   [dir]
   (fixtures/write! dir "mutacio/main.clj"
                    (str "(ns mutacio.main)\n"
                         "(defn -main [target & args]\n"
                         "  (when (= \"slow\" target) (Thread/sleep 1500))\n"
-                        "  (when (= \"holds\" target) (.start (.inheritIO (ProcessBuilder. [\"sh\" \"-c\" \"sleep 4; echo late; touch late.txt\"]))))\n"
+                        "  (when (= \"holds\" target) (.start (.inheritIO (ProcessBuilder. [\"sh\" \"-c\" \"for i in $(seq 300); do [ -f release.txt ] && break; sleep 0.1; done; echo late\"]))))\n"
                         "  (when (= \"accent\" target) (.println System/out \"caf\\u00e9\"))\n"
                         "  (spit (second (drop-while #(not= \"-r\" %) args)) (pr-str {:totals " (pr-str (totals-of 1 1 0)) "}))\n"
                         "  (println \"wrote\")\n"
@@ -786,22 +789,24 @@
   (fixtures/with-temp-dir
     (fn [dir]
       (let [output (StringWriter.)
-            late (io/file dir "late.txt")
+            copied (promise)
+            copy-output @#'mutate/copy-output
             jvm (assoc (fake-child-jvm dir) :dir (str dir))]
-        (with-redefs [mutate/exit-wait-ms 500]
+        (with-redefs [mutate/exit-wait-ms 500
+                      mutate/copy-output (fn [& args]
+                                           (try
+                                             (apply copy-output args)
+                                             (finally
+                                               (deliver copied true))))]
           (binding [*out* output]
-            (is (= 0 (mutate/mutate-in-children jvm '[holds] '[a-test] {})))))
-        (is (not (.exists late))
-            "the run goes on before the process prints")
-        (loop [waited 0]
-          (when (and (not (.exists late)) (< waited 20000))
-            (Thread/sleep 100)
-            (recur (+ waited 100))))
-        (Thread/sleep 200)
-        (is (= (str "wrote\nA process that the child JVM started still holds its output, so the run goes on without the"
-                    " rest of it.\n")
-               (str output))
-            "what the process prints after the run went on does not come through")))))
+            (is (= 0 (mutate/mutate-in-children jvm '[holds] '[a-test] {}))
+                "the run goes on while the process still waits to print"))
+          (spit (io/file dir "release.txt") "")
+          (is (deref copied 30000 false) "the copy ends once the process ends")
+          (is (= (str "wrote\nA process that the child JVM started still holds its output, so the run goes on without the"
+                      " rest of it.\n")
+                 (str output))
+              "what the process prints after the run went on does not come through"))))))
 
 (deftest mutate-in-children-reads-the-output-in-the-encoding-the-child-writes
   (fixtures/with-temp-dir

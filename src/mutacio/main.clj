@@ -242,7 +242,7 @@
 
   Such an option, or the management config file it names, can hold a port that the parent JVM already holds."
   [input-arguments]
-  (vec (remove #(re-find #"^-(agentlib:jdwp|Xrunjdwp|Xdebug|Dcom\.sun\.management\.)" %) input-arguments)))
+  (vec (remove #(re-find #"^-(agentlib:jdwp|agentpath:[^=]*jdwp|Xrunjdwp|Xdebug|Dcom\.sun\.management\.)" %) input-arguments)))
 
 (defn absolute-classpath
   "Return `classpath` with each of its entries as an absolute path, so it works in any folder.
