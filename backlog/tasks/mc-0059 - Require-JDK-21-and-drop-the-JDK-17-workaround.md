@@ -26,7 +26,7 @@ default charset and not `stdout.encoding`. The parallel workers of ADR 0011 may 
   JDK 18 and later, the writers of Clojure follow `stdout.encoding`. A test gives the child `-Dfile.encoding` and
   `-Dstdout.encoding` and `-Dstderr.encoding` of ISO-8859-1, and prints to the output and the error through Java and
   through Clojure.
-- The options set only the streams of the JVM. A process that a child starts must write UTF-8, and the reference says
-  so.
+- The options set only the streams of the JVM. A process that a child starts, and a message that the JVM writes itself,
+  such as `-Xlog` output, must be UTF-8, and the reference says so.
 
 <!-- SECTION:DESCRIPTION:END -->
