@@ -21,7 +21,6 @@
    (java.io File IOException)
    (java.lang ProcessBuilder$Redirect)
    (java.lang.management ManagementFactory)
-   (java.nio.charset Charset)
    (java.nio.file LinkOption)
    (java.util Locale)
    (java.util.concurrent TimeUnit))
@@ -288,24 +287,20 @@
   "How long a child JVM may run after it wrote its report, before the run ends it."
   30000)
 
-(defn encoding-options
-  "Return the JVM options that make a child write its standard output and error in `charset`, whatever options come before.
+(def ^:private encoding-options
+  "The JVM options that make a child write its standard output and error in UTF-8, whatever options come before.
 
-  JDK 18 and later read `stdout.encoding`, and the writers of Clojure follow it. JDK 17 reads
-  `sun.stdout.encoding`, and the writers of Clojure follow the default charset, which a child
-  with the same options and environment shares with this JVM."
-  [charset]
-  (vec (for [property ["stdout.encoding" "stderr.encoding" "sun.stdout.encoding" "sun.stderr.encoding"]]
-         (str "-D" property "=" charset))))
+  The writers of Clojure follow `stdout.encoding` too, so [[copy-output]] reads it all as UTF-8."
+  ["-Dstdout.encoding=UTF-8" "-Dstderr.encoding=UTF-8"])
 
 (defn- copy-output
-  "Copy what `process` writes in `charset` to `*out*` as it comes, while `open?` holds true.
+  "Copy what `process` writes in UTF-8 to `*out*` as it comes, while `open?` holds true.
 
   Once `open?` is false, under the lock of `open?`, no more output comes through, though the read goes on until the
   output closes. The copy ends without an error when the output closes while it reads, as when the run ends the child."
-  [^Process process charset open?]
+  [^Process process open?]
   (try
-    (with-open [output (io/reader (.getInputStream process) :encoding charset)]
+    (with-open [output (io/reader (.getInputStream process) :encoding "UTF-8")]
       ; mutate: skip 4096: the buffer size changes only how many characters each read copies
       (let [buffer (char-array 4096)]
         (loop []
@@ -327,8 +322,7 @@
   cannot start stops the run with a setup error. When this JVM ends first, such as on Ctrl-C, the
   child ends with it."
   [{:keys [java jvm-options classpath dir]} args ^File report]
-  (let [charset (str (Charset/defaultCharset))
-        command (concat [java] jvm-options (encoding-options charset) ["-cp" classpath "clojure.main" "-m" "mutacio.main"]
+  (let [command (concat [java] jvm-options encoding-options ["-cp" classpath "clojure.main" "-m" "mutacio.main"]
                         args)
         process (try
                   (-> (ProcessBuilder. ^java.util.List command)
@@ -343,7 +337,7 @@
     (.addShutdownHook (Runtime/getRuntime) stop-child)
     (try
       (let [open? (atom true)
-            copying (future (copy-output process charset open?))
+            copying (future (copy-output process open?))
             ended? (loop [report-seen nil]
                      (cond
                        ; mutate: skip 100: how often it checks changes only how soon it sees the end

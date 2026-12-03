@@ -26,7 +26,8 @@ the next one. Each child JVM gets the classpath and the JVM options of the comma
 library, `-Xrunjdwp` and `-Xdebug`) or JMX (`-Dcom.sun.management.…`, such as `jmxremote.port` or a `config.file` that
 sets it), since the parent JVM holds their port. The options of `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and
 `_JAVA_OPTIONS` are among them, so the child does not get these variables, and gets each option once. Each child prints
-its output as it runs, in the default charset of the command's JVM, and writes its EDN report, to `-r` or else to
+its output as it runs, in UTF-8, so a process that a child starts, and a message that the JVM writes itself, such as
+`-Xlog` output, must be UTF-8 too or show wrong characters, and writes its EDN report, to `-r` or else to
 `.mutate-cache/reports/<target>.edn`, and the run ends with the totals. A target that stops early ends only its own JVM,
 and the next target runs, but the exit code is 2. A child counts as stopped early when it ends without a report, such as
 when it crashes, when its exit code does not match its report, or when it still runs 30 s after it wrote its report, and
