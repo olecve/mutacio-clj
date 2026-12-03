@@ -709,6 +709,16 @@
                        (ex-message e)))))
             (is (empty? @ran))))))))
 
+(deftest mutate-in-children-keeps-the-reports-in-the-cache-folder
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (with-children {'a {:totals (totals-of 1 1 0)}}
+        (fn [ran]
+          (with-out-str (mutate/mutate-in-children {} '[a] '[a-test] {:cache-dir (str (io/file dir "cache"))}))
+          (is (= ["-r" (str (io/file dir "cache" "reports" "a.edn"))] (take-last 2 (first @ran))))
+          (is (.isFile (io/file dir "cache" "reports" "a.edn"))
+              "the report that the child names is there after the run"))))))
+
 (deftest mutate-in-children-gives-the-exit-code-of-the-worst-target
   (with-children {'a {:totals (totals-of 2 1 1)}
                   'b {:totals (totals-of 1 1 0)}}

@@ -395,11 +395,14 @@
 (defn- mutate-in-child
   "Run `target` in a JVM of its own, as [[child-args]] and [[run-child]] do, and return the summary of its report.
 
-  A child that writes no report, such as one that crashed or could not load the target, one whose
+  The EDN report goes where `report` says, or else to `reports/<target>.edn` in `cache-dir`, so the
+  report that the child names is there after the run. With neither, it goes to a temporary file. A
+  child that writes no report, such as one that crashed or could not load the target, one whose
   exit code does not match its report, and one the run had to end get a summary that stopped early."
-  [jvm target test-nss {:keys [report html]
+  [jvm target test-nss {:keys [report html cache-dir]
                         :as options} one-target?]
-  (let [kept-report (output-file report target ".edn" one-target?)
+  (let [kept-report (or (output-file report target ".edn" one-target?)
+                        (some-> cache-dir (io/file "reports" (str target ".edn")) (doto io/make-parents) str))
         report-file (if kept-report (io/file kept-report) (File/createTempFile "mutacio-" ".edn"))]
     (try
       ; a report left from an earlier run would hide a child that wrote none
