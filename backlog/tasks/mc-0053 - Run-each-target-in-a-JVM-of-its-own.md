@@ -1,11 +1,12 @@
 ---
 id: MC-0053
 title: "Run each target in a JVM of its own"
-status: Review
+status: Done
 labels: ["run"]
 created_date: "2026-12-02"
 updated_date: "2026-12-03"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/15
 ---
 
 ## Description
