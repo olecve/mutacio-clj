@@ -149,9 +149,9 @@ cache, the reports and the progress. So no state is shared.
   folder between workers, with the worker number as the way to keep them apart. The main JVM writes the reports after
   all workers ended. A project whose tests use a port, a database or files outside their temporary folders must run with
   `--jobs 1`. The reference says this.
-- **The command line.** `--jobs N` takes a whole number of 1 or more, or `auto` for half of the cores, at least 1. It
-  cannot go with `--jvm-per-target`, `--apply` or `--restore`. `-d`, `-s`, `--timeout`, `-a`, `--fresh` and `--iterate`
-  work as without `--jobs`.
+- **The command line.** `--jobs N` takes a whole number of 1 or more, or `auto` for half of the cores, at least 1, and
+  no more than the core locks that are free (see "Isolation between runs"). It cannot go with `--jvm-per-target`,
+  `--apply` or `--restore`. `-d`, `-s`, `--timeout`, `-a`, `--fresh` and `--iterate` work as without `--jobs`.
 - **Runs that skip work.** A target whose outcomes the cache holds all, with the same key, starts no worker and runs no
   baseline, as now. With `--iterate` after a change of the sources, the coverage is recorded again. The mutants that got
   stuck in an earlier run go to the end of the queue, as `cache/plan-run` orders them now.
@@ -171,6 +171,31 @@ cache, the reports and the progress. So no state is shared.
   `SIGQUIT` to the worker on Linux and macOS, so the worker writes its thread dump to its log, and on Windows it writes
   no dump. On Windows, `destroyForcibly` ends a worker, and its exit code is 1, not 137, so the reason of a crash says
   less.
+
+### Isolation between runs
+
+Several runs can go on at the same time on one machine: from different sessions, terminals or agents, and from different
+worktrees of the same project. A run never ends, uses or counts the workers of another run.
+
+- **A worker belongs to one run.** Each run makes a random run id and token. A worker gets them on its standard input,
+  connects only to the port of its own run, and sends both in every message. The main JVM closes a connection, and drops
+  a message, without its own run id and token. The main JVM ends a worker only through the `Process` object that it
+  started, never by a search for processes by name or command line, and its shutdown hook ends only those. A worker that
+  loses the connection to its run halts, so a run that dies leaves no worker behind.
+- **One run in a folder.** A run takes a lock on `.mutate-cache/run.lock` (`FileChannel/tryLock`) before it reads the
+  cache. A second run in the same folder stops at once, with exit code 2 and "Another mutacio run uses this folder. Wait
+  for it, or run in another worktree." Two runs in one folder would share the cache, the logs of the workers and the
+  file guard, and each would stop the other. Runs in two worktrees have two folders, so they do not meet. This lock
+  applies also without `--jobs`.
+- **Core locks shared by all runs.** The runs of one user share the cores through lock files in
+  `~/.cache/mutacio/cores/`, one for each core. A run takes a core lock for the main JVM, and one for each worker that
+  it starts. When no core lock is free, a run starts with fewer workers, or waits for one when it has none. So the
+  workers of all runs together do not take more than the cores, and their tests do not slow down past their timeouts. A
+  core lock says only that a core is in use: it names no run, and no run can reach the workers of another through it.
+  The system releases the lock of a process that ends, also a crash, so a run that dies does not keep a core.
+- **The second run of a timeout.** A mutant that timed out runs again alone, as "Timeouts" says. It also waits until the
+  run holds the only core lock in use, or a set time passes, so that the load of other runs does not make it time out
+  again.
 
 ### The protocol between the JVMs
 
@@ -284,6 +309,7 @@ stateDiagram-v2
 | A plan stays stuck without a mutation                          | `:result` with `:plan-stuck`                                                | the mutants of the definition are not reached                  | End the worker, start a new one.                                      |
 | A test changes a file in the folder                            | the file guard of the main JVM, after each result                           | the outcomes since the last clean check do not go to the cache | Stop all workers. Exit code 2.                                        |
 | New workers fail again and again                               | K new workers in a row with no mutant done                                  | the work left does not run                                     | Stop all workers. Exit code 2.                                        |
+| Another run uses this folder                                   | the lock on `.mutate-cache/run.lock`                                        | none ran                                                       | The run stops before it starts. Exit code 2.                          |
 
 When the main JVM ends first, no worker stays behind:
 
@@ -397,6 +423,8 @@ polling, and they stay behind after a crash.
 - MC-0054 becomes the record of coverage that the first worker sends. MC-0016 is `--jobs N`. MC-0058 is part of it.
 - `--jvm-per-target` stays, for isolation of each target.
 - A run with `--jobs N` uses about N times the memory of one JVM.
+- Two runs in the same folder no longer both start: the second one stops. Runs in different worktrees, and their
+  workers, share the cores but nothing else.
 - The cache key holds the timeout policy, so an outcome of a run under load does not count for a later run without load
   unless the policy is the same.
 
@@ -425,7 +453,8 @@ The backlog milestone "Parallel worker JVMs" (`m-0`) holds these steps, one pull
 6. Timeouts under load, with a second run of a timed-out mutant (MC-0058), and N workers, the batches by cost, the
    progress for each definition, the file guard after each result, and the memory and core flags (MC-0016). These ship
    in the same release.
-7. Measure as the Confirmation says, and decide the default (MC-0064).
+7. One run in a folder, which can ship before the other steps, and core locks shared by all runs (MC-0068).
+8. Measure as the Confirmation says, and decide the default (MC-0064).
 
 ## Revisit when
 
