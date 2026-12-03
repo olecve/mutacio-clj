@@ -29,8 +29,9 @@ send messages. They must work before any process starts, so that tests can drive
   A test changes a file in one mutant and undoes it in the next, with the messages handled late, and the run stops. A
   mutant that a stuck plan skips is not reached, so a target is complete when each mutant has an outcome or is not
   reached.
-- The loop of the main JVM: one function of its state and one message. It owns the queue of batches, the assignments,
-  the deadlines, the cache and the progress.
+- The loop of the main JVM: one function of its state and one message. It drops a message whose `:generation` no longer
+  holds its slot, with a test of a late `:result` from a worker that was replaced. It owns the queue of batches, the
+  assignments, the deadlines, the cache and the progress.
 - A transport between them in one JVM, with two queues. Tests give the loop messages with no process.
 - Behind a hidden option, a run goes through the two loops in one JVM, with the same outcomes as now.
 

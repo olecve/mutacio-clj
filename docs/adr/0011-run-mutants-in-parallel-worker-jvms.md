@@ -39,7 +39,10 @@ The code today has these facts:
 
 Two reviews of a first draft of this record found these facts. They agreed on the architecture and on the changes below.
 A study of how other tools run work in worker processes added the rest: PIT, the mutation tester for Java, Gradle
-workers, Bazel persistent workers, Pekko, Erlang/OTP supervisors, Stryker and Surefire.
+workers, Bazel persistent workers, Pekko, Erlang/OTP supervisors, Stryker and Surefire. A study of remote deployment in
+Akka and Pekko, and of remote spawn in Erlang, found that they send data, such as a class name and its arguments, and
+never code: the code must be on the other node already. This record does the same, and adds the generation of a worker
+from the way an `ActorRef` names one incarnation of an actor.
 
 ## Decision
 
@@ -62,10 +65,11 @@ cache, the reports and the progress. So no state is shared.
   maximum heap is at least the initial heap. So when the command has one, each worker keeps it, since the tests can need
   it, and the run warns when N times the larger of them is more than 75 % of the memory. It also gets
   `-XX:+ExitOnOutOfMemoryError`, so a worker without memory ends and does not hang.
-- **Worker number.** Each worker gets its number N, from 1, as the system property `mutacio.worker` and the environment
-  variable `MUTACIO_WORKER`. The main JVM has no number. A test that needs a port, a database or a folder of its own can
-  put the number in it, such as port `(+ 8080 (parse-long (System/getProperty "mutacio.worker" "0")))`, or take port 0.
-  Workers on the same fixed port would make a test fail, and that failure would count as a kill and hide a gap.
+- **Worker number.** Each worker gets its number N, its slot, from 1, as the system property `mutacio.worker` and the
+  environment variable `MUTACIO_WORKER`. The main JVM has no number. A test that needs a port, a database or a folder of
+  its own can put the number in it, such as port `(+ 8080 (parse-long (System/getProperty "mutacio.worker" "0")))`, or
+  take port 0. Workers on the same fixed port would make a test fail, and that failure would count as a kill and hide a
+  gap.
 - **Start of a worker.** After it connects, a worker gets an `:init` message: the targets, the test namespaces, the
   options of the run that change how tests run (`--timeout`, `-a`), and whether it records the coverage. It loads the
   targets and the tests, sends `:baseline-started`, and runs all the tests once without a mutation. Only then it asks
@@ -111,6 +115,12 @@ cache, the reports and the progress. So no state is shared.
   `Process.onExit`. It records the exit code with the reason, such as 137 when the system ended the worker for its
   memory. A worker that loses its connection to the main JVM halts at once, and the main JVM ends all workers when it
   ends, from a shutdown hook.
+- **Generations of a worker.** Each worker has a slot N, from 1, and a generation, from 1 in each slot. A new worker
+  that takes the place of one that ended gets the next generation. The main JVM gives both in `:init`, and the worker
+  puts them in each message. The main JVM drops a message whose generation is not the one that holds the slot now, such
+  as a late `:result` of a worker that it ended for a deadline. So an outcome of an old worker never counts twice, and
+  never counts after its mutant went back on the queue. An Akka `ActorRef` points at one incarnation of an actor in the
+  same way.
 - **Memory.** A worker watches the memory that stays after a garbage collection, not the memory in use at a moment: the
   young pools fill up and empty all the time. It sets a collection usage threshold of 90 % of the maximum on each heap
   pool that has one (`MemoryPoolMXBean/setCollectionUsageThreshold`), which in practice is the old pool. When a
@@ -183,7 +193,7 @@ The messages:
 
 ```clojure
 ;; worker -> main JVM
-{:type :hello :token "…" :worker 2}
+{:type :hello :token "…" :worker 2 :generation 1}           ; every message holds :worker and :generation
 {:type :baseline-started}                                ; loaded, the first run of all the tests starts
 {:type :ready}                                           ; the tests pass, it asks for work
 {:type :coverage :defs {[app.core fmt] {:tests [app.core-test/formats] :recorded true}} :test-ms {app.core-test/formats 40}}
@@ -193,7 +203,7 @@ The messages:
 {:type :done :batch 17 :heap-mb 410}
 
 ;; main JVM -> worker
-{:type :init :targets [app.core] :tests [app.core-test] :options {:timeout nil :all-tests false} :record-coverage true}
+{:type :init :worker 2 :generation 1 :targets [app.core] :tests [app.core-test] :options {:timeout nil :all-tests false} :record-coverage true}
 {:type :coverage :defs {…} :test-ms {…}}                  ; the record of the first worker, before the first batch
 {:type :batch :batch 17 :target app.core :source-hash "…" :mutants ["fmt/12:3/<->>" "fmt/12:9/inc->dec"]}
 {:type :checked :mutant "fmt/12:3/<->>"}                   ; the file guard found no change, the next mutant can start
@@ -205,8 +215,9 @@ checks that the hash of the source is the hash that the main JVM read. It resolv
 
 In the main JVM, one thread for each worker reads its lines, parses them, and puts `[worker message]` on one
 `LinkedBlockingQueue`, the inbox. One loop takes from the inbox with `poll` and a time limit, up to the next deadline.
-This loop owns all the state, so it needs no lock. An end of the connection, or a line that cannot be read, makes the
-worker crashed. The loop is a function of its state and one message, so tests can give it messages with no process.
+This loop owns all the state, so it needs no lock. It drops a message of a generation that no longer holds its slot. An
+end of the connection, or a line that cannot be read, makes the worker crashed. The loop is a function of its state and
+one message, so tests can give it messages with no process.
 
 This is a normal run of one worker:
 
@@ -449,3 +460,12 @@ The backlog milestone "Parallel worker JVMs" (`m-0`) holds these steps, one pull
   (`MutationTestMinion`, `MutationTestProcess`, `MemoryWatchdog`), Gradle v9.9.3 (`ConnectionHandshake`, worker
   processes), Bazel 9.3.3 (persistent workers), Pekko 1.7.1 (work pulling, supervision), OTP 29.1.3 (supervisor restart
   intensity), Stryker-JS v10.1.1 (retry of a crashed runner) and Surefire 3.6.1 (`ForkedBooter`).
+- Remote deployment: Akka
+  [2.6.20](https://github.com/akka/akka/blob/v2.6.20/akka-docs/src/main/paradox/remoting.md#creating-actors-remotely)
+  and
+  [2.10.2](https://github.com/akka/akka/blob/v2.10.2/akka-docs/src/main/paradox/remoting-artery.md#creating-actors-remotely),
+  [Pekko 1.1.3](https://github.com/apache/pekko/blob/v1.1.3/docs/src/main/paradox/typed/from-classic.md#remote-deployment),
+  the
+  [addressing of actors](https://github.com/akka/akka/blob/v2.6.20/akka-docs/src/main/paradox/general/addressing.md),
+  and the
+  [fun encoding of Erlang/OTP 27.3](https://github.com/erlang/otp/blob/OTP-27.3/erts/doc/guides/erl_ext_dist.md#new_fun_ext).
