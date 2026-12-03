@@ -1,7 +1,7 @@
 ---
 id: MC-0060
 title: "Keep plans, coverage and results as plain data"
-status: Idea
+status: Review
 labels: ["run"]
 milestone: m-0
 dependencies: []

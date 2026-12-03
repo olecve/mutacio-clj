@@ -601,12 +601,12 @@
                         :def "f"
                         :place "p1"
                         :outcome :failed
-                        :killed-by #'clojure.core/inc
+                        :killed-by 'clojure.core/inc
                         :at-load? false
                         :stuck? false
                         :own-tests-passed? false}
                        {"f" {:kind :subset
-                             :tests #{#'clojure.core/inc}
+                             :tests ['clojure.core/inc]
                              :timeout-ms 10}}
                        "a note")
         (is (= {:key (run-key "s2")
@@ -649,7 +649,7 @@
                        {"p1" :killed
                         "p9" :survived}
                        {"g" {:kind :subset
-                             :tests #{#'clojure.core/inc}}})
+                             :tests ['clojure.core/inc]}})
         (is (= {"p1" :killed
                 "p9" :survived}
                (:last-run (read-cache file))))

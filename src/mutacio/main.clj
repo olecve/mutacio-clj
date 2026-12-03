@@ -36,6 +36,18 @@
   [n noun]
   (str n " " noun (when (not= 1 n) "s")))
 
+(defn mutants-of
+  "Return the mutants of the text `source` that have the `ids`, in the order of `ids`, as [[cache/with-ids]] names them.
+
+  Another JVM that reads the same source finds the same mutants by their ids, since an id holds
+  the definition, the line, the column and the swap. An id that no mutant of `source` has stops
+  the run with a setup error."
+  [source ids]
+  (let [by-id (into {} (map (juxt :id identity)) (cache/with-ids (:selected (forms/scope source {}))))]
+    (mapv #(or (by-id %)
+               (throw (error/setup-error (str "No mutant " % " in the source."))))
+          ids)))
+
 (defn mutate-source
   "Mutate `target` from the text `source` against `test-nss`, print the report, and return it.
 

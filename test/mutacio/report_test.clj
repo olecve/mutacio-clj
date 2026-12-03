@@ -17,7 +17,7 @@
                                    :loaded-once ["d (defmulti)"]
                                    :unreached [{:def "e"}]
                                    :plans {"a" {:kind :subset
-                                                :tests [#'clojure.core/inc]}
+                                                :tests ['clojure.core/inc]}
                                            "b" {:kind :every}}})]
     (is (= [{:def "a"
              :mutants 2
