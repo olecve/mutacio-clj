@@ -26,14 +26,21 @@ take 1.5 times the cores, their tests slow down, and survivors can turn into tim
 
 As [ADR 0011](../../docs/adr/0011-run-mutants-in-parallel-worker-jvms.md), "Isolation between runs", decides:
 
-1. **One run in a folder.** A lock on `.mutate-cache/run.lock` (`FileChannel/tryLock`), taken before the cache is read.
-   A second run in the same folder stops with exit code 2 and a message that says to wait or to use another worktree.
-   This step needs no worker JVM and can ship first. A test starts a second run while the first holds the lock.
-2. **Core locks.** One lock file for each core in `~/.cache/mutacio/cores/`. A run takes one for the main JVM and one
-   for each worker. With none free, it starts fewer workers, or waits. `--jobs auto` takes no more than the free core
-   locks. The second run of a timed-out mutant waits until its run holds the only core lock in use, or a set time
-   passes. Tests use a folder of their own for the core locks.
-3. **A worker belongs to one run**, with the run id and token in every message, and is ended only through its own
+1. **One run in a folder.** The first step of each command, also `--apply` and `--restore`, takes a lock named by a hash
+   of the canonical project path, in the lock folder, not in the project. A second command for the same folder stops
+   with exit code 2 and a message to wait or use another worktree. A child JVM of `--jvm-per-target` gets the run id and
+   token and takes no lock. This step needs no worker JVM and can ship first. Tests: a second run, and an `--apply`,
+   while a run holds the lock; a project folder that cannot be written; `--jvm-per-target` with two targets.
+2. **The lock folder and registry.** `~/.cache/mutacio/locks/<host>/`, or `mutacio.lock-dir` or `MUTACIO_LOCK_DIR`. One
+   registry in each JVM holds each lock file open once, and counts a lock of its own JVM as taken. Tests: contention in
+   one JVM and from another process.
+3. **Core locks.** One for each core the JVM sees. Only workers take them, and a run in one JVM takes one. A run takes
+   at least one in one step, waits up to a set time, then starts one worker without a lock and says so. `--jobs auto`
+   takes the free ones, at least one. Tests: one core with `--jobs`, two runs on two cores, a wait that ends.
+4. **The second run of a timeout.** In a worker with the run's only core lock, after the other workers released theirs,
+   waiting up to a set time for no other run to hold a core lock. When the time passes, the outcome stays "timed out
+   under load", goes to no cache, and the run exits 2. Test: a second run that cannot be alone.
+5. **A worker belongs to one run**, with the run id and token in every message, and is ended only through its own
    `Process` object. This part goes with MC-0062 and MC-0063, and this task checks it with two runs at the same time.
 
 <!-- SECTION:DESCRIPTION:END -->
