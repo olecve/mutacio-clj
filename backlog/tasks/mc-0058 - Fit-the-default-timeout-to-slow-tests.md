@@ -3,6 +3,8 @@ id: MC-0058
 title: "Fit the default timeout to slow tests"
 status: Idea
 labels: ["run"]
+milestone: m-0
+dependencies: ["MC-0062"]
 created_date: "2026-12-03"
 updated_date: "2026-12-03"
 references: []

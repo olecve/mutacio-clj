@@ -1,0 +1,34 @@
+---
+id: MC-0063
+title: "Replace a worker that hangs, crashes or runs out of memory"
+status: Idea
+labels: ["run"]
+milestone: m-0
+dependencies: ["MC-0062"]
+created_date: "2026-12-03"
+updated_date: "2026-12-03"
+references: []
+---
+
+## Description
+
+<!-- SECTION:DESCRIPTION:BEGIN -->
+
+### Problem
+
+A worker can get stuck, hang, crash or run out of memory. With N workers, this must not stop the run or lose an outcome
+([ADR 0011](../../docs/adr/0011-run-mutants-in-parallel-worker-jvms.md), "Failures").
+
+### Fix
+
+- A deadline for each phase. Before it ends a worker that missed a deadline, the main JVM writes its thread dump to the
+  log, with `jcmd`, or `SIGQUIT` when there is no `jcmd`.
+- The end of a worker from two signals: the end of the connection and `Process.onExit`, with the exit code in the
+  reason.
+- `-XX:+ExitOnOutOfMemoryError` and a memory watchdog in the worker. The mutant gets `:memory-error` and does not run
+  again.
+- A crashed mutant goes back on the queue once, then gets `:crashed`. A plan that stays stuck does not run again.
+- A worker that fails before `:ready` stops the run. After that, K new workers in a row with no mutant done stop it.
+- Tests end a worker in the middle of a batch, crash it twice on one mutant, and make a plan stay stuck.
+
+<!-- SECTION:DESCRIPTION:END -->

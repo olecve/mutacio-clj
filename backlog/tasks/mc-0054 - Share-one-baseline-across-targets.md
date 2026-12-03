@@ -3,8 +3,10 @@ id: MC-0054
 title: "Share one baseline across targets"
 status: Idea
 labels: ["run"]
+milestone: m-0
+dependencies: ["MC-0060"]
 created_date: "2026-12-02"
-updated_date: "2026-12-02"
+updated_date: "2026-12-03"
 references: []
 ---
 
