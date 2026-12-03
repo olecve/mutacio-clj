@@ -1,11 +1,12 @@
 ---
 id: MC-0055
 title: "Close the gaps of the first full run"
-status: Review
+status: Done
 labels: ["tests"]
 created_date: "2026-12-03"
 updated_date: "2026-12-03"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/16
 ---
 
 ## Description
