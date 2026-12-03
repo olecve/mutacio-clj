@@ -1,5 +1,7 @@
 # mutacio-clj
 
+[![Test](https://github.com/olecve/mutacio-clj/actions/workflows/test.yml/badge.svg?branch=main)](https://github.com/olecve/mutacio-clj/actions/workflows/test.yml)
+
 Mutation testing for Clojure. It plants one small bug at a time in your code, such as `when` to `when-not` or `<` to
 `<=`, runs the tests that call that code, and shows each bug that no test caught. Each one usually marks a line that no
 test really checks.
