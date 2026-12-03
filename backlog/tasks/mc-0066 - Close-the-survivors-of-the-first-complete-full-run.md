@@ -1,11 +1,12 @@
 ---
 id: MC-0066
 title: "Close the survivors of the first complete full run"
-status: Review
+status: Done
 labels: ["code"]
 created_date: "2026-12-03"
 updated_date: "2026-12-03"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/20
 ---
 
 ## Description
