@@ -17,7 +17,7 @@ references: []
 ### Problem
 
 [ADR 0011](../../docs/adr/0011-run-mutants-in-parallel-worker-jvms.md) stays Proposed until a measurement confirms it,
-and `--jobs 1` stays the default until then.
+and the run in the main JVM, without `--jobs`, stays the default until then.
 
 ### Fix
 

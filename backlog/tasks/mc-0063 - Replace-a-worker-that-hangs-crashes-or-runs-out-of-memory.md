@@ -21,8 +21,9 @@ A worker can get stuck, hang, crash or run out of memory. With N workers, this m
 
 ### Fix
 
-- A deadline for each phase. Before it ends a worker that missed a deadline, the main JVM writes its thread dump to the
-  log, with `jcmd`, or `SIGQUIT` when there is no `jcmd`.
+- A deadline for each phase, from the timeout in the `:plan` message. When a worker misses a deadline, a thread apart
+  from the loop writes its thread dump to the log, with `jcmd`, or `SIGQUIT` when there is no `jcmd`, within 10 s. Then
+  the worker is ended, with a dump or without one.
 - The end of a worker from two signals: the end of the connection and `Process.onExit`, with the exit code in the
   reason.
 - `-XX:+ExitOnOutOfMemoryError` and a memory watchdog in the worker. The mutant gets `:memory-error` and does not run
