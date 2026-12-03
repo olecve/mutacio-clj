@@ -36,6 +36,6 @@ Reject a constant named with `-d` during the scope check, with a message that sa
 
 ### Notes
 
-Severity: low. Codex reproduced it in memory. Found by the full code review of 2026-11-28, at commit 49fdcfb.
+Severity: low. It was reproduced in memory. Found by the full code review of 2026-11-28, at commit 49fdcfb.
 
 <!-- SECTION:DESCRIPTION:END -->

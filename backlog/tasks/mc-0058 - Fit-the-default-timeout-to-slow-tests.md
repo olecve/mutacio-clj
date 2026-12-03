@@ -3,6 +3,8 @@ id: MC-0058
 title: "Fit the default timeout to slow tests"
 status: Idea
 labels: ["run"]
+milestone: m-0
+dependencies: ["MC-0062"]
 created_date: "2026-12-03"
 updated_date: "2026-12-03"
 references: []
@@ -23,7 +25,13 @@ changes a lot from run to run, such as tests that start JVM subprocesses, can pa
 
 ### Fix
 
-Choose one:
+As [ADR 0011](../../docs/adr/0011-run-mutants-in-parallel-worker-jvms.md) decides for `--jobs` greater than 1, this is
+needed:
+
+- A mutant that timed out runs again at the end, alone, before its outcome counts. A regression test has a mutant that
+  times out under the load of other workers and survives alone, and the report shows it as survived.
+
+For the default timeout, choose one too:
 
 - Measure the baseline of a selected plan twice, and take the slower time, or add a margin from the spread.
 - Give a test that starts a process more time, from its time in the baseline.

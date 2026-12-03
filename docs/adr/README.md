@@ -7,18 +7,19 @@ ADRs 0005 to 0012. They are copied here unchanged, but for their numbers and lin
 self-contained. Their links to code point to cljs-patrol, mostly at the last commit before the move. cljs-patrol ADR
 0016 records the move. New records start at ADR 0009.
 
-| ADR                                                           | Title                                                        | Status                                                 | Date       | From cljs-patrol |
-| ------------------------------------------------------------- | ------------------------------------------------------------ | ------------------------------------------------------ | ---------- | ---------------- |
-| [0001](0001-mutation-testing-in-one-jvm.md)                   | Test The Tests By Mutation In One JVM                        | Accepted, partially superseded by cljs-patrol ADR 0016 | 2026-11-21 | ADR 0005         |
-| [0002](0002-mutation-test-which-code-the-runner-changes.md)   | Choose Which Code The Mutation Runner Changes                | Accepted                                               | 2026-11-21 | ADR 0006         |
-| [0003](0003-mutation-test-undo-apply-with-a-kept-copy.md)     | Undo An Applied Mutant With A Kept Copy, Not Git             | Accepted                                               | 2026-11-21 | ADR 0007         |
-| [0004](0004-mutation-test-report-in-plain-words.md)           | Show The Mutation Report In Plain Words On A Page Of Its Own | Accepted                                               | 2026-11-21 | ADR 0008         |
-| [0005](0005-mutation-test-replace-a-body-with-nil.md)         | Replace A Function Body With Nil As A Mutant                 | Accepted                                               | 2026-11-21 | ADR 0009         |
-| [0006](0006-mutation-test-cache-and-resume.md)                | Keep The Results Of A Mutation Run To Resume And Iterate     | Accepted                                               | 2026-11-21 | ADR 0010         |
-| [0007](0007-mutation-test-stop-when-a-test-changes-a-file.md) | Stop A Mutation Run When A Test Changes A File               | Accepted, partially superseded by 0008                 | 2026-11-23 | ADR 0011         |
-| [0008](0008-mutation-test-guard-skips-what-git-ignores.md)    | Skip What Git Ignores In The Mutation Test File Guard        | Accepted                                               | 2026-11-23 | ADR 0012         |
-| [0009](0009-keep-test-fixtures-in-small-test-projects.md)     | Keep Test Fixtures In Small Test Projects                    | Accepted                                               | 2026-11-28 |                  |
-| [0010](0010-run-several-targets-in-one-command.md)            | Run Several Target Namespaces In One Command                 | Proposed                                               | 2026-12-02 |                  |
+| ADR                                                           | Title                                                          | Status                                                 | Date       | From cljs-patrol |
+| ------------------------------------------------------------- | -------------------------------------------------------------- | ------------------------------------------------------ | ---------- | ---------------- |
+| [0001](0001-mutation-testing-in-one-jvm.md)                   | Test The Tests By Mutation In One JVM                          | Accepted, partially superseded by cljs-patrol ADR 0016 | 2026-11-21 | ADR 0005         |
+| [0002](0002-mutation-test-which-code-the-runner-changes.md)   | Choose Which Code The Mutation Runner Changes                  | Accepted                                               | 2026-11-21 | ADR 0006         |
+| [0003](0003-mutation-test-undo-apply-with-a-kept-copy.md)     | Undo An Applied Mutant With A Kept Copy, Not Git               | Accepted                                               | 2026-11-21 | ADR 0007         |
+| [0004](0004-mutation-test-report-in-plain-words.md)           | Show The Mutation Report In Plain Words On A Page Of Its Own   | Accepted                                               | 2026-11-21 | ADR 0008         |
+| [0005](0005-mutation-test-replace-a-body-with-nil.md)         | Replace A Function Body With Nil As A Mutant                   | Accepted                                               | 2026-11-21 | ADR 0009         |
+| [0006](0006-mutation-test-cache-and-resume.md)                | Keep The Results Of A Mutation Run To Resume And Iterate       | Accepted                                               | 2026-11-21 | ADR 0010         |
+| [0007](0007-mutation-test-stop-when-a-test-changes-a-file.md) | Stop A Mutation Run When A Test Changes A File                 | Accepted, partially superseded by 0008                 | 2026-11-23 | ADR 0011         |
+| [0008](0008-mutation-test-guard-skips-what-git-ignores.md)    | Skip What Git Ignores In The Mutation Test File Guard          | Accepted                                               | 2026-11-23 | ADR 0012         |
+| [0009](0009-keep-test-fixtures-in-small-test-projects.md)     | Keep Test Fixtures In Small Test Projects                      | Accepted                                               | 2026-11-28 |                  |
+| [0010](0010-run-several-targets-in-one-command.md)            | Run Several Target Namespaces In One Command                   | Proposed                                               | 2026-12-02 |                  |
+| [0011](0011-run-mutants-in-parallel-worker-jvms.md)           | Run Mutants In Parallel In Worker JVMs That The Main JVM Feeds | Proposed                                               | 2026-12-03 |                  |
 
 ## Format
 

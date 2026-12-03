@@ -61,6 +61,6 @@ tests, and stop with a clear message that the setup is not supported.
 
 ### Notes
 
-Severity: high. Codex reproduced it in memory. Found by the full code review of 2026-11-28, at commit 49fdcfb.
+Severity: high. It was reproduced in memory. Found by the full code review of 2026-11-28, at commit 49fdcfb.
 
 <!-- SECTION:DESCRIPTION:END -->

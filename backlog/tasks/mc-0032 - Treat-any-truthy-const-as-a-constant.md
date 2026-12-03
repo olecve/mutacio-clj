@@ -43,7 +43,7 @@ Check `:const` for truthiness, as the compiler does.
 
 ### Notes
 
-Severity: low. Codex reproduced it in memory. The `true?` check was confirmed in the code. Found by the full code review
+Severity: low. It was reproduced in memory. The `true?` check was confirmed in the code. Found by the full code review
 of 2026-11-28, at commit 49fdcfb.
 
 <!-- SECTION:DESCRIPTION:END -->

@@ -3,6 +3,8 @@ id: MC-0016
 title: "Run mutants in parallel"
 status: Idea
 labels: ["run"]
+milestone: m-0
+dependencies: ["MC-0063", "MC-0058"]
 created_date: "2026-11-28"
 updated_date: "2026-12-03"
 references: []
@@ -22,15 +24,16 @@ mutator and clj-mutate run mutants in parallel, each worker on its own copy of t
 
 ### Fix
 
-`--jobs N`: run the targets in up to N child JVMs at the same time, on top of the child JVMs of MC-0053
-([ADR 0010](../../docs/adr/0010-run-several-targets-in-one-command.md)). Evaluating forms in parallel in one JVM is not
-safe.
+`--jobs N`, as [ADR 0011](../../docs/adr/0011-run-mutants-in-parallel-worker-jvms.md) decides: the main JVM feeds N
+long-lived worker JVMs with batches of definitions, the most costly first, and the workers take the next batch when they
+are free. Evaluating forms in parallel in one JVM is not safe.
 
 Before it can be on:
 
 - The file guard checks the whole working directory, so a file that a test of one child writes stops another child.
 - The tests of two children can use the same port, database or temporary file.
-- The parent keeps the output of each child and prints it per target.
+- The output of each worker goes to `.mutate-cache/workers/N.log`, and only its last lines show when it fails, as ADR
+  0011 says. The progress shows a line for each definition when its batch ends.
 
 ### Notes
 

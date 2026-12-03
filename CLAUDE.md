@@ -27,7 +27,7 @@ evaluates the original back. [The guide](docs/mutation-testing.md) explains it f
 
 ## Checks
 
-Run all of these before a commit:
+The runner needs JDK 21 or later, and CI runs on Temurin 21. Run all of these before a commit:
 
 ```bash
 clojure -M:test                                     # the tests
@@ -66,9 +66,11 @@ function value that a `def` captures at load time hides calls from test selectio
 ## Backlog
 
 Tasks are on a [Backlog.md](https://github.com/MrLesk/Backlog.md) board in `backlog/`, prefix `mc`, with the statuses
-Idea, Next, Review and Done and a `priority` for bugs. Edit task files by hand: the CLI rewrites front matter. A review
-finding becomes one task with the level, a failure scenario, evidence, a fix, and how it was verified. A finding from a
-review after a PR opens becomes a task, unless the change in that PR caused it.
+Idea, Next, Review and Done and a `priority` for bugs. Edit task files by hand: the CLI rewrites front matter. A
+milestone is a file in `backlog/milestones/`, made with `backlog milestone add`; a task joins one with `milestone: m-N`
+and lists the tasks it waits for in `dependencies`. A review finding becomes one task with the level, a failure
+scenario, evidence, a fix, and how it was verified. A finding from a review after a PR opens becomes a task, unless the
+change in that PR caused it.
 
 The definition of done is in `backlog/config.yml`: new logic has tests, a bug fix has a regression test that fails
 without the fix, the runner kills every mutant of the new code, the checks pass, and the docs say what changed. After
