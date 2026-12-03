@@ -54,7 +54,10 @@
 (def ^:private maybe-harmless
   "Why a swap may behave the same as the original in every case, by the two operators it swaps."
   {#{"first" "last"} (str "This is harmless if the collection here can only ever hold one item."
-                          " Then both versions behave the same.")})
+                          " Then both versions behave the same. Write the code so they cannot differ, such as"
+                          " by dropping a check of the size that another check already makes. When the check of the"
+                          " size is what keeps the collection to one item, keep it, and mark the planted bug with a"
+                          " skip marker.")})
 
 (def ^:private sources
   "The papers and docs behind the page's advice and words: each title, its link, and what it backs."
@@ -413,7 +416,8 @@
       " code (no coverage)."]
      [:dt "May be harmless"]
      [:dd "A planted bug that may behave the same as the original code in every case, so no test can catch it."
-      " Other tools call it an equivalent mutant. Only a reader can tell for sure."]
+      " Other tools call it an equivalent mutant. Only a reader can tell for sure. Then write the code so the two"
+      " cannot differ, or mark the planted bug with a skip marker."]
      [:dt "Timed out"]
      [:dd "The tests ran past the time limit. Left out of the score, since a loop and a slow test look the same."]
      [:dt "Did not compile"]
@@ -569,8 +573,15 @@
              (header run summary cards)
              [:section
               [:h2 "Test gaps"]
-              [:p {:class "intro"} "Each gap is a planted bug that no test caught: a real bug of that shape could hide"
-               " there today. To close one, add or sharpen a test so that it fails with the planted bug."]
+              [:p {:class "intro"} "Each gap is a planted bug that no test caught: the tests cannot tell it from your"
+               " code. Close it in one of three ways, by what the code is for:"]
+              [:ul {:class "intro"}
+               [:li "The behavior matters: add or sharpen a test that fails with the planted bug."]
+               [:li "The behavior does not matter: make the code simpler, or remove it."]
+               [:li "The two can never differ: write the code so they cannot, or mark the planted bug with a skip"
+                " marker when the code must stay."]]
+              [:p {:class "intro"} "That no test failed does not tell which one it is. Decide from what the code is"
+               " for."]
               [:p {:class "intro"} "Test the behavior the code is for, not the planted bug itself: a test written only"
                " to catch one swap tends to break on every refactor. Several gaps in one function usually point to"
                " one missing case."]

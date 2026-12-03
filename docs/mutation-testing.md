@@ -98,11 +98,23 @@ The page leads with the result and a to-do list of the functions with test gaps.
 - a likely reason no test caught it, such as "Likely: no test checks both sides of this condition.";
 - the closest test to extend and the tests that ran for the function.
 
-To close a gap, test the behavior the code is for, not the planted bug itself. A test written only to catch one swap
-tends to break on every refactor. Several gaps in one function usually point to one missing case. The reason is a guess
-from the two operators, so it starts with "Likely". For example, `first` to `last` that goes unnoticed most often means
-every test has only one item there. When that is the only possible case, the change is harmless, and the page tags it
-"May be harmless".
+A gap means the tests cannot tell the planted bug from your code. Close it in one of three ways, by what the code is
+for:
+
+- **The behavior matters, and no test checks it.** Add or sharpen a test that fails with the planted bug.
+- **The behavior does not matter.** Make the code simpler, or remove it. A check that changes nothing anyone needs is
+  code to read and keep for no gain.
+- **The two can never differ.** Write the code so they cannot, such as without a check that another check already makes.
+  Keep a check that is the reason the two cannot differ, such as the check of the size in
+  `(when (= 1 (count xs)) (first xs))`. Mark the planted bug with a [skip marker](#skip-a-harmless-planted-bug) only
+  when the code must stay as it is.
+
+That no test failed does not tell which one it is: an untested behavior that matters looks the same. Decide from what
+the code is for. For a test, test the behavior the code is for, not the planted bug itself. A test written only to catch
+one swap tends to break on every refactor. Several gaps in one function usually point to one missing case. The reason is
+a guess from the two operators, so it starts with "Likely". For example, `first` to `last` that goes unnoticed most
+often means every test has only one item there. When that is the only possible case, the change is harmless, and the
+page tags it "May be harmless".
 
 Each function also gets one planted bug that replaces its whole body with `nil`, one for each arity, shown as `body` to
 `nil`. It finds a function that has no operator to swap, or one that a test calls but never checks: "Likely: no test
@@ -220,9 +232,10 @@ A run that names `my.app.server` still runs it, so `-d` can check one of its fun
 
 ## Skip a harmless planted bug
 
-When a planted bug behaves the same as the original in every case, no test can catch it. Mark it once with the operator
-and the reason, and the runner leaves it out of later runs and of the score. The console, the EDN report and the page
-list it as ignored, with the reason.
+When a planted bug behaves the same as the original in every case, no test can catch it. First see if the code can be
+written so the two cannot differ. When it must stay as it is, mark the planted bug once with the operator and the
+reason, and the runner leaves it out of later runs and of the score. The console, the EDN report and the page list it as
+ignored, with the reason.
 
 ```clojure
 (defn pick [xs] (first xs)) ; mutate: skip first: xs holds one item
