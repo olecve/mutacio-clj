@@ -1,10 +1,10 @@
 ---
 id: MC-0053
 title: "Run each target in a JVM of its own"
-status: Idea
+status: Review
 labels: ["run"]
 created_date: "2026-12-02"
-updated_date: "2026-12-02"
+updated_date: "2026-12-03"
 references: []
 ---
 

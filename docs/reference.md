@@ -20,6 +20,22 @@ totals of each and of all. A target that stops early stops the run. The exit cod
 than one target, `-r` and `--html` name a folder, and each target gets `<target>.edn` or `<target>.html` in it.
 [ADR 0010](adr/0010-run-several-targets-in-one-command.md) explains why.
 
+`--jvm-per-target` runs each target in a JVM of its own, one after the other, so a target cannot change the outcomes of
+the next one. Each child JVM gets the classpath and the JVM options of the command, such as `-J-Dapp.env=test` or the
+`:jvm-opts` of an alias, but not the options that start a debugger (`-agentlib:jdwp`, an `-agentpath` to the JDWP
+library, `-Xrunjdwp` and `-Xdebug`) or JMX (`-Dcom.sun.management.…`, such as `jmxremote.port` or a `config.file` that
+sets it), since the parent JVM holds their port. The options of `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and
+`_JAVA_OPTIONS` are among them, so the child does not get these variables, and gets each option once. Each child prints
+its output as it runs, in the default charset of the command's JVM, and writes its EDN report, to `-r` or else to
+`.mutate-cache/reports/<target>.edn`, and the run ends with the totals. A target that stops early ends only its own JVM,
+and the next target runs, but the exit code is 2. A child counts as stopped early when it ends without a report, such as
+when it crashes, when its exit code does not match its report, or when it still runs 30 s after it wrote its report, and
+the run ends it. When a process that a child started still holds the child's output 30 s after the child ended, the run
+goes on without the rest of that output. A target that stops because a test changed a file stops the whole run, since
+every child works in the same folder. Each child starts the JVM, loads the namespaces and runs a baseline, so this mode
+takes longer. The same command with `--fresh` in the two modes gives the same outcomes, unless one target changes the
+state of a later one.
+
 The run knows only the test namespaces it loads. With no `-t`, it loads every namespace under `--test-dir` whose name
 matches `--test-regex`: by default every namespace under `test/` whose name ends in `-test`. The name comes from the
 file's path, as `require` finds it, so `test/my/app_test.clj` holds `my.app-test`. Hidden files and folders are skipped.
@@ -39,6 +55,7 @@ the test namespaces instead, for example to make the baseline shorter.
 | `-r`, `--report FILE`        | Write every mutant and its outcome to this EDN file.                                               |
 | `--html FILE`                | Write the report as an HTML page that leads with the test gaps.                                    |
 | `-a`, `--all-tests`          | Run every test for each mutant, not only the tests that call the mutated function.                 |
+| `--jvm-per-target`           | Run each target in a JVM of its own, one after the other.                                          |
 | `--fresh`                    | Run every mutant again, and replace the cached outcomes.                                           |
 | `--iterate`                  | Reuse the caught and unviable outcomes after a change. See [Iterate](#iterate).                    |
 | `--apply 'ROW:COL:OPERATOR'` | Write the mutant at this place into the file, and run nothing. Needs no `-t`.                      |
@@ -163,9 +180,10 @@ to 100, from 40 before the swap, or earlier so the cut ends at the line end. The
 another part of the line. The survivors on later lines show only their position and swap, and a line points to `--html`
 and `-r` for them, or to the files the run writes.
 
-`-r FILE` writes every mutant and its outcome to EDN. Each mutant has an `:id` in the EDN report and the cache, such as
-`holds-focus?/490:43/remove->filter`: its definition, line, column and swap. It also has a place: the hash of its
-top-level definition's text, its line and column inside that definition, and its swap.
+`-r FILE` writes every mutant and its outcome to EDN. A run that stopped early has `:stopped`, the reason in words, and
+`:stop-reason`: `:stuck`, `:plan-stuck`, `:restore-error` or `:files-changed`. Each mutant has an `:id` in the EDN
+report and the cache, such as `holds-focus?/490:43/remove->filter`: its definition, line, column and swap. It also has a
+place: the hash of its top-level definition's text, its line and column inside that definition, and its swap.
 
 `--html FILE` writes a page that leads with the test gaps: each one's line before and after the change, a likely reason
 no test caught it, and the tests that run for it. Then come tables by function and by test, and the source. The page

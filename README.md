@@ -44,6 +44,9 @@ clojure -M:test:mutate my.app.core
 
 # every namespace under src/
 clojure -M:test:mutate
+
+# the same, each namespace in a JVM of its own
+clojure -M:test:mutate --jvm-per-target
 ```
 
 The first run runs every test once, to record which tests call each function. While the run goes, it prints a line for
