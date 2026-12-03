@@ -49,6 +49,15 @@
     (is (== 1/2 (rationalize (:score summary)))
         "unviable and timed-out mutants are not scored")))
 
+(deftest totals-sentence-names-each-count
+  (is (= "21 mutants: 1 killed, 2 survived, 3 no coverage, 4 unviable, 5 timed out."
+         (report/totals-sentence {:mutants 21
+                                  :killed 1
+                                  :survived 2
+                                  :no-coverage 3
+                                  :unviable 4
+                                  :timeout 5}))))
+
 (deftest exit-code-tells-survivors-from-a-stopped-run
   (is (= 0 (report/exit-code {}))
       "missing counts mean no gaps")

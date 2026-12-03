@@ -180,12 +180,8 @@
 (defn- output-file
   "Return where the report of `target` goes: `path` itself for a run of one target, or `<target><ext>` in the folder `path`."
   [path target ext one-target?]
-  (when path
-    (if one-target?
-      path
-      (let [file (io/file path (str target ext))]
-        (io/make-parents file)
-        (str file)))))
+  (some-> path
+          (cond-> (not one-target?) (-> (io/file (str target ext)) (doto io/make-parents) str))))
 
 (defn- print-totals
   "Print a line for the totals of each target in `summaries`, and the totals of all of them."

@@ -243,6 +243,7 @@
                                               (z/string ns-loc)))
                                (catch Exception e
                                  (throw (error/setup-error (str "The ns form cannot be read: " (ex-message e))))))
+          ; mutate: skip first: Clojure takes only one attribute map, and the other parts of an ns form are lists
           metadata (merge (meta ns-name) (first (filter map? more)))
           reason (:mutate/skip metadata)]
       (if (or (not (contains? metadata :mutate/skip)) (and (string? reason) (not (str/blank? reason))))
