@@ -68,8 +68,11 @@ cache, the reports and the progress. So no state is shared.
   Workers on the same fixed port would make a test fail, and that failure would count as a kill and hide a gap.
 - **Start of a worker.** After it connects, a worker gets an `:init` message: the targets, the test namespaces, the
   options of the run that change how tests run (`--timeout`, `-a`), and whether it records the coverage. It loads the
-  targets and the tests, and runs all the tests once without a mutation. Only then it asks for work. When a worker's
-  first run of the tests fails, the run stops with exit code 2, and says that the tests probably share a port, a
+  targets and the tests, sends `:baseline-started`, and runs all the tests once without a mutation. Only then it asks
+  for work. This first run keeps the fallback of `run/baseline`: when the tests fail only while the coverage is
+  recorded, as with a test that compares a stored function with its Var, they run again without the record, and every
+  mutant runs every test. The first worker then sends that the selection is off, and the other workers use it. When the
+  tests also fail without the record, the run stops with exit code 2, and says that the tests probably share a port, a
   database or a file between the workers, and to use the worker number or `--jobs 1`. So each worker shows that the
   tests pass in its own JVM.
 - **Shared coverage.** The first worker records which tests call each definition of every target, and the time of each
@@ -96,12 +99,14 @@ cache, the reports and the progress. So no state is shared.
   not go to the cache, so a run that stops before it, such as on Ctrl-C, runs the mutant again next time.
 - **Deadlines of a worker.** The main JVM gives each phase a deadline. The start of the JVM and the load of the
   namespaces get 5 minutes, since `--timeout` limits only tests, as `run/baseline` uses it now. The first run of all the
-  tests then gets the limit of the baseline, 10 minutes, or `--timeout` when it is given. The plan of a batch gets twice
-  the default timeout of the time that its tests took in the coverage record, since its own timeout is not known before
-  it ends. The deadline of a mutant is twice the timeout in the `:plan` message, plus time to load and restore it. When
-  a worker misses a deadline, a thread apart from the loop of the main JVM writes the thread dump of the worker to the
-  log (`jcmd PID Thread.print`), so the report shows where it hung. The dump has a time limit of its own, 10 s. Then the
-  worker is ended, with a dump or without one, and the loop goes on with the other workers meanwhile.
+  tests starts at `:baseline-started`, and gets the limit of the baseline, 10 minutes, or `--timeout` when it is given.
+  The check of a plan runs with the timeout of the run: `--timeout` when it is given, or else the default timeout from
+  the first run of all the tests. The plan of a batch gets twice that timeout, plus 10 s, so a check that is slow but
+  passes ends before the deadline. The deadline of a mutant is twice the timeout in the `:plan` message, plus time to
+  load and restore it. When a worker misses a deadline, a thread apart from the loop of the main JVM writes the thread
+  dump of the worker to the log (`jcmd PID Thread.print`), so the report shows where it hung. The dump has a time limit
+  of its own, 10 s. Then the worker is ended, with a dump or without one, and the loop goes on with the other workers
+  meanwhile.
 - **The end of a worker.** The main JVM sees the end of a worker by two signals: the end of the connection, and
   `Process.onExit`. It records the exit code with the reason, such as 137 when the system ended the worker for its
   memory. A worker that loses its connection to the main JVM halts at once, and the main JVM ends all workers when it
@@ -179,7 +184,8 @@ The messages:
 ```clojure
 ;; worker -> main JVM
 {:type :hello :token "…" :worker 2}
-{:type :ready}                                           ; loaded, the tests pass, it asks for work
+{:type :baseline-started}                                ; loaded, the first run of all the tests starts
+{:type :ready}                                           ; the tests pass, it asks for work
 {:type :coverage :defs {[app.core fmt] {:tests [app.core-test/formats] :recorded true}} :test-ms {app.core-test/formats 40}}
 {:type :plan :batch 17 :plan {:kind :subset :tests [app.core-test/formats]} :timeout-ms 2060}
 {:type :started :batch 17 :mutant "fmt/12:3/<->>"}         ; the deadline of the mutant starts
@@ -211,7 +217,9 @@ sequenceDiagram
   M->>W: start with --worker, port and token on stdin
   W->>M: connect, :hello with the token
   M->>W: :init, the targets, the tests and the options
-  Note over W: load the targets and the tests, run all tests once
+  Note over W: load the targets and the tests
+  W->>M: :baseline-started
+  Note over W: run all tests once
   W->>M: :ready
   M->>W: :coverage, the record of the first worker
   M->>W: :batch 17

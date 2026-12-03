@@ -21,8 +21,9 @@ send messages. They must work before any process starts, so that tests can drive
 
 ### Fix
 
-- The worker loop: `:hello`, `:init` with the targets, the tests and the options, load, run all tests once, `:ready`,
-  wait for `:coverage`, then for each `:batch` the `:plan` with its timeout, and `:started`, `:result` and `:done`.
+- The worker loop: `:hello`, `:init` with the targets, the tests and the options, load, `:baseline-started`, run all
+  tests once with the fallback of `run/baseline` when coverage recording fails, `:ready`, wait for `:coverage`, then for
+  each `:batch` the `:plan` with its timeout, and `:started`, `:result` and `:done`.
 - An outcome stays apart in the main JVM until a check of the file guard after it finds no change. Only then does it go
   to the cache. A timeout stays apart until its second run alone. The worker waits for `:checked` after each `:result`.
   A test changes a file in one mutant and undoes it in the next, with the messages handled late, and the run stops. A

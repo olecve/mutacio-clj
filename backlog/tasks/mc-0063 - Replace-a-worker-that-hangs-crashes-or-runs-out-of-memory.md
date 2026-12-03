@@ -22,10 +22,11 @@ A worker can get stuck, hang, crash or run out of memory. With N workers, this m
 ### Fix
 
 - A deadline for each phase: 5 minutes for the start and the load, the limit of the baseline or `--timeout` for the
-  first run of the tests, with a test of slow loading and fast tests, twice the default timeout from the coverage record
-  for a plan, and twice the timeout in the `:plan` message for a mutant. A test has a worker that never sends its first
-  plan. When a worker misses a deadline, a thread apart from the loop writes its thread dump to the log, with `jcmd`, or
-  `SIGQUIT` when there is no `jcmd`, within 10 s. Then the worker is ended, with a dump or without one.
+  first run of the tests from `:baseline-started`, with a test of slow loading and fast tests, twice the timeout of the
+  run plus 10 s for a plan, with a test where `--timeout` is much longer than the tests in the coverage record, and
+  twice the timeout in the `:plan` message for a mutant. A test has a worker that never sends its first plan. When a
+  worker misses a deadline, a thread apart from the loop writes its thread dump to the log, with `jcmd`, or `SIGQUIT`
+  when there is no `jcmd`, within 10 s. Then the worker is ended, with a dump or without one.
 - The end of a worker from two signals: the end of the connection and `Process.onExit`, with the exit code in the
   reason.
 - `-XX:+ExitOnOutOfMemoryError` and a collection usage threshold on the heap pools in the worker, so only memory that
