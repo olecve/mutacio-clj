@@ -24,6 +24,9 @@ default charset and not `stdout.encoding`. The parallel workers of ADR 0011 may 
 - CI installs Temurin 21, so the lowest JDK that the runner supports is the one that CI tests.
 - A child JVM gets `-Dstdout.encoding=UTF-8` and `-Dstderr.encoding=UTF-8`, and the parent reads its output as UTF-8. On
   JDK 18 and later, the writers of Clojure follow `stdout.encoding`. A test gives the child `-Dfile.encoding` and
-  `-Dstdout.encoding` of ISO-8859-1 and prints through Java and through Clojure.
+  `-Dstdout.encoding` and `-Dstderr.encoding` of ISO-8859-1, and prints to the output and the error through Java and
+  through Clojure.
+- The options set only the streams of the JVM. A process that a child starts must write UTF-8, and the reference says
+  so.
 
 <!-- SECTION:DESCRIPTION:END -->
