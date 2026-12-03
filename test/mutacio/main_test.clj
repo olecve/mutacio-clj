@@ -573,11 +573,6 @@
     (is (= (.getAbsolutePath (io/file " ")) (mutate/absolute-classpath " "))
         "a folder named by spaces stays")))
 
-(deftest encoding-options-set-the-output-of-every-jdk
-  (is (= ["-Dstdout.encoding=ISO-8859-1" "-Dstderr.encoding=ISO-8859-1" "-Dsun.stdout.encoding=ISO-8859-1"
-          "-Dsun.stderr.encoding=ISO-8859-1"]
-         (mutate/encoding-options "ISO-8859-1"))))
-
 (deftest without-option-variables-leaves-the-options-to-the-command
   (let [builder (ProcessBuilder. ["java"])
         environment (.environment builder)]
@@ -766,14 +761,14 @@
   "Return a JVM like this one whose `mutacio.main`, written under `dir`, writes a report of one killed mutant and prints `wrote`.
 
   By the target name, it waits 1.5 s first (`slow`), waits 4 s after (`stays`), leaves a process that holds its output for
-  up to 30 s until `release.txt` is in its folder and then prints `late` (`holds`), or prints a word with an accent (`accent`)."
+  up to 30 s until `release.txt` is in its folder and then prints `late` (`holds`), or prints a word with an accent through Java and one through Clojure (`accent`)."
   [dir]
   (fixtures/write! dir "mutacio/main.clj"
                    (str "(ns mutacio.main)\n"
                         "(defn -main [target & args]\n"
                         "  (when (= \"slow\" target) (Thread/sleep 1500))\n"
                         "  (when (= \"holds\" target) (.start (.inheritIO (ProcessBuilder. [\"sh\" \"-c\" \"for i in $(seq 300); do [ -f release.txt ] && break; sleep 0.1; done; echo late\"]))))\n"
-                        "  (when (= \"accent\" target) (.println System/out \"caf\\u00e9\"))\n"
+                        "  (when (= \"accent\" target) (.println System/out \"caf\\u00e9\") (println \"na\\u00efve\"))\n"
                         "  (spit (second (drop-while #(not= \"-r\" %) args)) (pr-str {:totals " (pr-str (totals-of 1 1 0)) "}))\n"
                         "  (println \"wrote\")\n"
                         "  (when (= \"stays\" target) (Thread/sleep 4000)))\n"))
@@ -803,7 +798,7 @@
                       (read
                         ([] (closed))
                         ([_ _ _] (closed))))))]
-    (is (nil? (@#'mutate/copy-output process "UTF-8" (atom true)))
+    (is (nil? (@#'mutate/copy-output process (atom true)))
         "as when the run ends a child that still prints")))
 
 (deftest mutate-in-children-goes-on-when-a-process-holds-the-output
@@ -832,8 +827,8 @@
 (deftest mutate-in-children-reads-the-output-in-the-encoding-the-child-writes
   (fixtures/with-temp-dir
     (fn [dir]
-      (let [jvm (update (fake-child-jvm dir) :jvm-options conj "-Dstdout.encoding=ISO-8859-1")]
-        (is (= "caf\u00e9\nwrote\n"
+      (let [jvm (update (fake-child-jvm dir) :jvm-options conj "-Dfile.encoding=ISO-8859-1" "-Dstdout.encoding=ISO-8859-1")]
+        (is (= "caf\u00e9\nna\u00efve\nwrote\n"
                (with-out-str (mutate/mutate-in-children jvm '[accent] '[a-test] {}))))))))
 
 (deftest mutate-in-children-stops-when-no-jvm-starts

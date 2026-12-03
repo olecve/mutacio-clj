@@ -18,7 +18,7 @@ test really checks.
 - **Runs you can stop and resume.** It caches each outcome, so a stopped run goes on where it stopped, and `--iterate`
   reuses the bugs your tests already caught, so after an edit it runs only the rest.
 
-It needs `deps.edn` and `clojure.test`. It does not run ClojureScript.
+It needs JDK 21 or later, `deps.edn` and `clojure.test`. It does not run ClojureScript.
 
 ## Use it
 
