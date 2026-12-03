@@ -86,16 +86,18 @@
            thread))))
 
 (defn- test-var
-  "Return the var of the test named by the qualified symbol `test-sym`, or stop the run when no loaded namespace has it."
+  "Return the var of the test named by the qualified symbol `test-sym`, or throw when no loaded namespace has it."
   [test-sym]
   (or (find-var test-sym)
-      (throw (error/setup-error (str "No test " test-sym " is loaded.")))))
+      (throw (ex-info (str "No test " test-sym " is loaded.") {:test test-sym}))))
 
 (defn run-tests
   "Run the test namespaces quietly in a thread of their own, and return {:outcome … :killed-by … :output … :thread …}.
 
   Given `tests`, qualified symbols of tests, only those tests run, with their namespaces' fixtures. The outcome is
-  :passed, :failed or :timeout, and :killed-by is the symbol of the test that failed first. A failure is
+  :passed, :failed or :timeout, and :killed-by is the symbol of the test that failed first. A name
+  of `tests` that no loaded namespace has makes the run fail, in the test thread, as when a mutant
+  removed that test. A failure is
   recorded before the run is cut short, so an assertion that catches exceptions, such as
   `thrown?`, cannot hide it, and a run that failed before it timed out counts as failed. A
   timed-out thread is interrupted, but a loop that never checks for it keeps running. A
@@ -106,8 +108,7 @@
   ([test-nss timeout-ms tests] (run-tests test-nss timeout-ms tests nil))
   ([test-nss timeout-ms tests target] (run-tests test-nss timeout-ms tests target test-nss))
   ([test-nss timeout-ms tests target watched-nss]
-   (let [test-vars (mapv test-var tests)
-         watched (cond-> (vec watched-nss) target (conj target))
+   (let [watched (cond-> (vec watched-nss) target (conj target))
          busy-before (busy-threads watched)
          failed (atom false)
          killed-by (atom nil)
@@ -127,8 +128,8 @@
                                                 (binding [t/*test-out* output
                                                           *out* output
                                                           t/report report]
-                                                  (if (seq test-vars)
-                                                    (t/test-vars test-vars)
+                                                  (if (seq tests)
+                                                    (t/test-vars (mapv test-var tests))
                                                     (apply t/run-tests test-nss)))
                                                 (if @failed :failed :passed)
                                                 (catch Throwable _ :failed)))))]

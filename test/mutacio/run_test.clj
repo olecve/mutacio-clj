@@ -39,6 +39,9 @@
     (run/load-text 'mutacio.fixtures.thrown "(def validate (fn [_] nil))")
     (is (= :failed (:outcome (run/run-tests ['mutacio.fixtures.thrown] 10000)))
         "thrown? assertion that fails is recorded before its catch can swallow it")
+    (let [{:keys [killed-by]} (run/run-tests ['mutacio.fixtures.thrown] 10000)]
+      (is (= 'mutacio.fixtures.thrown/rejects-zero killed-by) "the failing test, as a symbol")
+      (is (= killed-by (edn/read-string (pr-str killed-by))) "it reads back from EDN"))
     (finally (remove-ns 'mutacio.fixtures.thrown))))
 
 (deftest coverage-records-calls-made-on-worker-threads
@@ -665,6 +668,14 @@
           "with no stop, every batch runs")
       (is (= [[1 2]] (do (reset! batches []) (run/run-all {} (take 2 mutants)) @batches))))))
 
+(deftest run-tests-fails-on-a-test-that-is-not-loaded
+  (fixtures/with-project "labels"
+    (fn []
+      (is (= :failed (:outcome (run/run-tests ['mutacio.fixtures.target-test] 10000
+                                              ['mutacio.fixtures.target-test/labels
+                                               'mutacio.fixtures.target-test/removed])))
+          "a name that a mutant may have removed fails the run in its thread, and throws nothing"))))
+
 (deftest plans-and-results-are-plain-data
   (fixtures/with-project "labels"
     (fn []
@@ -676,12 +687,9 @@
                                :recorded #{"label"}
                                :test-count 2}
                      :plans (atom {})}
-            plan (run/test-plan context "label")
-            {:keys [killed-by]} (run/run-tests ['mutacio.fixtures.target-test] 10000 (:tests plan)
-                                               'mutacio.fixtures.target)]
+            plan (run/test-plan context "label")]
         (is (= :subset (:kind plan)))
-        (is (= plan (edn/read-string (pr-str plan))) "a plan reads back from EDN as it was")
-        (is (or (nil? killed-by) (symbol? killed-by)))))))
+        (is (= plan (edn/read-string (pr-str plan))) "a plan reads back from EDN as it was")))))
 
 (deftest recorded-plans-name-tests-coverage-saw-call-each-definition
   (let [covered {:tests {"a" #{'clojure.core/inc}
