@@ -1,11 +1,12 @@
 ---
 id: MC-0065
 title: "Show all three ways to close a gap"
-status: Review
+status: Done
 labels: ["report", "docs"]
 created_date: "2026-12-03"
 updated_date: "2026-12-03"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/19
 ---
 
 ## Description
