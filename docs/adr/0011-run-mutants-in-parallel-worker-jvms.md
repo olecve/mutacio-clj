@@ -1,0 +1,293 @@
+# ADR 0011: Run Mutants In Parallel In Worker JVMs That The Main JVM Feeds
+
+## Status
+
+Proposed, 2026-12-03
+
+## Context
+
+The runner runs one mutant at a time. One JVM cannot run two mutants at the same time: each mutant replaces a form in
+the live namespace, so the tests of one mutant would see the other ([ADR 0001](0001-mutation-testing-in-one-jvm.md)). So
+a run uses about one core. A full run of this repository takes about 30 min on a machine with 8 cores.
+
+[ADR 0010](0010-run-several-targets-in-one-command.md) runs several targets in one command, in one JVM or with
+`--jvm-per-target` in a child JVM for each target, one after the other. Its last step was `--jobs N`: child JVMs for the
+targets at the same time (MC-0016).
+
+The measurement in the Outcome of ADR 0010 gives these facts:
+
+- **No slowdown was seen in one long JVM.** The mutants of `mutacio.report` took 331 s after four other targets, and 348
+  s alone in a new JVM. The loaded classes grew from 41,895 to 74,690. This is one sample of five targets, so it does
+  not show that memory stays bounded on larger projects.
+- **One target takes most of the time.** `mutacio.report` took 331 s of 717 s. With one target for each child JVM, the
+  other children wait for the largest one.
+- **A new JVM costs a start and a baseline.** Each baseline of all the tests took 26 s to 44 s.
+- **Timeouts depend on the load.** A new JVM had 3 timeouts in `print-report` that one long JVM killed.
+
+The code today has these facts:
+
+- **A mutant cannot leave its JVM.** It holds rewrite-clj zippers (`:form-loc`, `:wrapper` in `run/run-mutant`). Test
+  plans, coverage and `killed-by` hold Vars.
+- **A test plan runs tests.** `run/test-plan` runs the selected tests of a definition without a mutation, to find a plan
+  that gets stuck, to fall back to every test when the selection is not safe, and to set the timeout of the plan.
+- **The baseline does three things.** It shows that the tests pass without a mutation, it records which tests call each
+  definition, and it times the tests for the default timeout. It also leaves state in its JVM.
+- **The file guard assumes one runner.** `guard/look` runs after each mutant, assumes that no test runs while it takes
+  its snapshot, and blames the mutant that ran last.
+- **Output on stdout is not only the runner's.** `run/run-tests` binds `*out*` only in the test thread. Logging, other
+  threads, the JVM and child processes write to the standard output directly.
+
+Two reviews of a first draft of this record, one by Claude and one by Codex, found these facts. They agreed on the
+architecture and on the changes below. A study of how other tools run work in worker processes added the rest: PIT, the
+mutation tester for Java, Gradle workers, Bazel persistent workers, Pekko, Erlang/OTP supervisors, Stryker and Surefire.
+
+## Decision
+
+With `--jobs N`, the main JVM coordinates N worker JVMs. Each worker starts once, loads the namespaces once, and takes
+batches of work from the main JVM until no work is left. The main JVM gives the most costly batch first, so the workers
+end at about the same time. The runner needs JDK 21 or later (MC-0059).
+
+The design follows the actor model. Each worker is an actor: it has its own state, the loaded namespaces, and it only
+receives and sends messages. The main JVM is one more actor, and it is the only one that changes the queue of work, the
+cache, the reports and the progress. So no state is shared.
+
+- **Default.** Without `--jobs`, the run stays in the main JVM, as now, so a REPL, a debugger and `JAVA_TOOL_OPTIONS`
+  work as before. The worker loop runs through a transport, so a test can drive it in the main JVM with no process.
+- **The main JVM.** It finds the targets and their mutants, as now. It keeps the batches, the assignments and the
+  deadlines, writes the cache and the reports of each target, prints the progress, and gives the exit code.
+- **The workers.** A worker is a child JVM with the classpath and the JVM options of `--jvm-per-target`. Each worker
+  gets `-XX:MaxRAMPercentage` of about 75 / N and `-XX:ActiveProcessorCount` of the cores / N, so that N workers do not
+  take all the memory and their garbage collectors and compilers do not take all the cores. It also gets
+  `-XX:+ExitOnOutOfMemoryError`, so a worker without memory ends and does not hang.
+- **Start of a worker.** A worker loads the targets and the tests, and runs all the tests once without a mutation. Only
+  then it asks for work. So each worker shows that the tests pass in its own JVM.
+- **Shared coverage.** The first worker records which tests call each definition of every target, and the time of each
+  test, and sends this to the main JVM (MC-0054). The other workers do not record coverage again. The keys hold the
+  target and the definition.
+- **Batches.** A batch is the mutants of one definition, or a part of a large definition, with no more than a set number
+  of mutants. Its cost is its number of mutants multiplied by the time of the tests that call the definition. The main
+  JVM keeps the batches in cost order and gives the next one to a worker that asks. Each worker has one batch at a time.
+  The cost only orders the work. It never changes an outcome.
+- **Plans.** The worker makes the test plan of a batch, as `run/test-plan` does now, before the first mutant, and sends
+  the plan that it used back with the results. So the cache and the reports show the plans that ran.
+- **Results.** A worker sends each outcome when it has it. The main JVM records it in the cache and the progress at
+  once. It prints the line of a definition when its batch ends, so the lines of N workers do not mix.
+- **Two kinds of time limit.** The worker times the tests of each mutant, as `run/run-tests` does now, and sends a
+  timeout as a normal result. The deadline of the main JVM is only a backstop for a worker that hangs, with a wider
+  margin, so the two do not race under load. A missed deadline is a hung worker, not a timeout of a mutant.
+- **Timeouts.** An explicit `--timeout` keeps its meaning. The default timeout of a plan allows for the load of N
+  workers. With `--jobs` greater than 1, a mutant that timed out runs again at the end, alone, before its outcome counts
+  (MC-0058). So the load cannot turn a survivor into a timeout, and hide a gap.
+- **Deadlines of a worker.** The main JVM gives each phase a deadline: the start, the load, the plan, and each mutant.
+  The deadline of a mutant is twice the timeout of its plan, plus time to load and restore it. Before the main JVM ends
+  a worker that missed a deadline, it writes the thread dump of the worker to the log (`jcmd PID Thread.print`), so the
+  report shows where it hung.
+- **The end of a worker.** The main JVM sees the end of a worker by two signals: the end of the connection, and
+  `Process.onExit`. It records the exit code with the reason, such as 137 when the system ended the worker for its
+  memory. A worker that loses its connection to the main JVM halts at once, and the main JVM ends all workers when it
+  ends, from a shutdown hook.
+- **Memory.** A worker watches its memory. When a pool is above 90 %, it sends `:memory-error` for the mutant that runs,
+  and ends. That mutant gets the outcome `:memory-error` and does not go back on the queue, since it would fail in the
+  same way again. Each `:done` message holds the used heap, so a growth from batch to batch shows.
+- **Stops.** A stuck mutant has an outcome: the worker is ended, and a new worker takes the rest of the batch. A plan
+  that stays stuck makes the mutants of its definition not run, and they do not go back on the queue. A failed restore
+  ends the worker, and keeps the outcome that the worker sent. A crash leaves the mutant that ran with no outcome: it
+  goes back on the queue once, and after a second crash it gets the outcome `:crashed`. Each of these stops gives exit
+  code 2 at the end.
+- **Limits of new workers.** A worker that fails before `:ready` stops the run at once, since a broken setup fails in
+  the same way each time. After that, the main JVM starts no new worker after a set number of new workers in a row with
+  no mutant done, as the restart intensity of an OTP supervisor does.
+- **Output of a worker.** The main JVM keeps the last lines of the output of each worker, and prints them with the
+  reason when the worker crashes, hangs or stops. It prints a line that it cannot read as a message as it came.
+- **File guard.** The main JVM takes the snapshot after all the workers started, and checks the folder between batches.
+  A file that changed stops the whole run, and the outcomes of all batches that ran at the time do not go to the cache.
+  The main JVM writes the reports after all workers ended. A project whose tests use a port, a database or files outside
+  their temporary folders must run with `--jobs 1`. The reference says this.
+
+### The protocol between the JVMs
+
+Each worker has one TCP connection to the main JVM on the loopback address. The standard output and error of a worker
+are only logs.
+
+1. The main JVM opens a `ServerSocket` on `127.0.0.1`, on port 0, so the system gives a free port. It makes a random
+   token for the run.
+2. It starts each worker with `--worker`, and writes the port and the token to the standard input of the worker, so that
+   the token does not show in the list of processes. The worker connects, and sends the token first. The main JVM closes
+   a connection with a wrong token, or with no token after a time limit. A Unix domain socket in a folder that only the
+   user can open, as PIT uses, is the other choice. It needs no token, but it does not work on old Windows.
+3. Each side sends one EDN map on each line, in UTF-8, with `*print-length*`, `*print-level*` and
+   `*print-namespace-maps*` bound, and flushes after each message. A message holds only keywords, symbols, strings,
+   numbers and collections of them. It holds no Var, zipper or function.
+4. The main JVM drains the standard output and error of each worker all the time, and prints each line with the number
+   of the worker. A full pipe would stop the worker in the middle of a test.
+
+The messages:
+
+```clojure
+;; worker -> main JVM
+{:type :hello :token "…" :worker 2}
+{:type :ready}                                           ; loaded, the tests pass, it asks for work
+{:type :coverage :calls {[app.core fmt] [app.core-test/formats]} :test-ms {app.core-test/formats 40}}
+{:type :started :batch 17 :mutant "fmt/12:3/<->>"}         ; the deadline of the mutant starts
+{:type :result :batch 17 :mutant "fmt/12:3/<->>" :outcome :killed :killed-by app.core-test/formats :ms 412}
+{:type :done :batch 17 :plan {:kind :subset :tests [app.core-test/formats]}}
+
+;; main JVM -> worker
+{:type :batch :batch 17 :target app.core :source-hash "…" :mutants ["fmt/12:3/<->>" "fmt/12:9/inc->dec"]}
+{:type :stop}
+```
+
+A worker makes the mutants of a batch again from the source of the target, with `forms/scope` and `cache/with-ids`. It
+checks that the hash of the source is the hash that the main JVM read. It resolves the test symbols to its own Vars.
+
+In the main JVM, one thread for each worker reads its lines, parses them, and puts `[worker message]` on one
+`LinkedBlockingQueue`, the inbox. One loop takes from the inbox with `poll` and a time limit, up to the next deadline.
+This loop owns all the state, so it needs no lock. An end of the connection, or a line that cannot be read, makes the
+worker crashed. The loop is a function of its state and one message, so tests can give it messages with no process.
+
+## Options
+
+### Threads in one JVM (rejected)
+
+Rejected because two mutants that are loaded at the same time change the outcome of the tests of each other.
+
+### A child JVM for each target, at the same time (rejected)
+
+This was the last step of ADR 0010.
+
+- Good, because `--jvm-per-target` already starts and reads the children.
+- Bad, because the largest target sets the time of the run: `mutacio.report` took 331 s of 717 s.
+- Bad, because each child runs its own baseline.
+
+### A new child JVM for each batch (rejected)
+
+PIT does this: it starts a new JVM for the mutants of each class.
+
+- Good, because the main JVM needs no protocol: a batch is a command line with `-d`.
+- Good, because each batch starts in a clean JVM.
+- Bad, because each batch pays a JVM start and the loading of the namespaces. PIT changes one class of a running JVM
+  cheaply. The runner loads Clojure namespaces, and a baseline takes 26 s to 44 s.
+
+### Long-lived workers that take batches from the main JVM (chosen)
+
+- Good, because a worker starts and loads once, and one record of coverage serves all workers.
+- Good, because a worker that ends its batch early takes the next one, so the load stays balanced.
+- Bad, because the main JVM and the workers need a protocol, and a worker that crashes or hangs must be found and
+  replaced.
+- Bad, because the outcomes of one target come from several workers.
+- Bad, because each worker runs in a different order than one JVM, so a test that leaves state behind can give another
+  outcome. ADR 0010 found no such test in this repository.
+
+### One mutant for each request (deferred)
+
+- Good, because it gives the best balance, and a crash loses one mutant.
+- Bad, because each mutant needs a round trip, and a worker makes the plan of a definition again when its mutants go to
+  different workers.
+
+Measure it against batches after step 6 of the Implementation.
+
+### Threads and queues of the JDK for the actors (chosen)
+
+- Good, because the runner gets no new dependency. The dependencies of the runner go on the classpath of the project
+  that it tests, next to the code under test.
+- Good, because a plain thread can block on the input of a socket, and `poll` with a time limit lets the loop end a
+  worker at its deadline.
+- Bad, because the loops are code of the runner, not of a library.
+
+### core.async for the actors (rejected)
+
+- Good, because channels show the events and the end of a worker clearly, and `alts!!` with `timeout` shows "an event or
+  a deadline".
+- Bad, because it adds `tools.analyzer.jvm` and ASM to the classpath of the project under test, where they can clash
+  with the versions of the project.
+- Bad, because a socket blocks, so each worker still needs a thread to read it. Then the channels give little more than
+  the queues of the JDK.
+
+### Manifold, Missionary or Promesa for the actors (rejected)
+
+Rejected because each one adds a dependency to the classpath of the project under test, and none removes the work of the
+process: framing, the end of a process, retries and deadlines. Missionary has the best model of cancel and clean up, but
+it is a large change of style for a pool of N processes.
+
+### Clojure agents for the actors (rejected)
+
+Rejected because an action that blocks cannot be stopped by a later action, and agents have no time limits, so the
+deadlines need another path anyway.
+
+### Virtual threads for the readers (rejected for now)
+
+Rejected because there are only N readers, so platform threads cost nothing that matters. JDK 21 allows them later.
+
+### The standard output of the worker for the protocol (rejected)
+
+Rejected because tests, logging, other threads, the JVM and child processes write to the standard output, and a line of
+theirs can break a message.
+
+### prepl, nREPL or files for the protocol (rejected)
+
+- prepl tags only the output of `*out*` that it binds, so it has the same problem as the standard output, and it opens
+  an eval surface.
+- nREPL adds a dependency.
+- Files need polling, and they leave files behind after a crash.
+
+## Consequences
+
+- ADR 0010 keeps the command, the namespace skip, the reports of each target and the exit code. Its last step, child
+  JVMs for the targets at the same time, is replaced by this record.
+- MC-0054 becomes the record of coverage that the first worker sends. MC-0016 is `--jobs N`. MC-0058 is part of it.
+- `--jvm-per-target` stays, for isolation of each target.
+- A run with `--jobs N` uses about N times the memory of one JVM.
+- The cache key holds the timeout policy, so an outcome of a run under load does not count for a later run without load
+  unless the policy is the same.
+
+## Confirmation
+
+- A full run of this repository with `--jobs 4` and `--fresh` gives the same outcomes and the same `killed-by` as the
+  run without `--jobs`. Each other timeout is checked and explained.
+- `--jobs 1` with a worker gives the same outcomes as the run without `--jobs`.
+- On the same commit and machine, with no other work, `--jobs 4` takes less than half of the time of the run without
+  `--jobs`. The record gives the times of 1, 2 and 4 workers, and the memory of all the processes.
+- Tests end a worker in the middle of a batch, crash it twice on the same mutant, and make a plan stay stuck. The run
+  ends each time, with exit code 2, and every other mutant has an outcome.
+
+## Implementation
+
+1. Plans, coverage and results with symbols, not Vars. `run/run-all` split into a function for each batch. Nothing
+   changes for the user.
+2. One record of coverage and of the time of each test for all targets, in one JVM (MC-0054). It saves a baseline for
+   each target.
+3. The worker loop and the loop of the main JVM, on a transport in one JVM, tested with no process.
+4. One worker over a socket, behind a hidden option, with the same outcomes as the run without `--jobs`.
+5. Deadlines, the replacement of a worker, the rules for a mutant that goes back on the queue, and the limit of new
+   workers.
+6. N workers, the batches by cost, the progress for each definition, the file guard between batches, the memory and the
+   core flags, and the timeouts under load with a second run of a timed-out mutant (MC-0058). These ship together.
+7. Measure as the Confirmation says, and decide the default.
+
+## Revisit when
+
+- `--jobs 4` is not faster than half of the run without `--jobs`, on a machine with 4 cores or more.
+- The outcomes of `--jobs N` and the run without `--jobs` differ for a reason other than a timeout that the second run
+  explains.
+- A worker uses more memory with each batch, so it must be replaced after a set amount of work.
+- The cost of a batch is wrong by more than a factor of 2 for most batches. Then take the cost from the times of the
+  last run in the cache.
+
+## More Information
+
+- The measurement: the Outcome of [ADR 0010](0010-run-several-targets-in-one-command.md), on commit
+  [`6ccafe0`](https://github.com/olecve/mutacio-clj/commit/6ccafe0000558fe7dc2df7c5e5f65f6507418a36).
+- The tasks: [MC-0016](../../backlog/tasks/mc-0016%20-%20Run-mutants-in-parallel.md),
+  [MC-0054](../../backlog/tasks/mc-0054%20-%20Share-one-baseline-across-targets.md),
+  [MC-0058](../../backlog/tasks/mc-0058%20-%20Fit-the-default-timeout-to-slow-tests.md),
+  [MC-0059](../../backlog/tasks/mc-0059%20-%20Require-JDK-21-and-drop-the-JDK-17-workaround.md).
+- The code that the design changes: `run-all`, `run-mutant`, `test-plan`, `coverage` and `baseline` in
+  [`src/mutacio/run.clj`](../../src/mutacio/run.clj); `mutate`, `mutate-source`, `this-jvm` and `copy-output` in
+  [`src/mutacio/main.clj`](../../src/mutacio/main.clj); `look` in
+  [`src/mutacio/guard.clj`](../../src/mutacio/guard.clj).
+- core.async 1.9.865: `io-thread` uses virtual threads when the JVM has them (ASYNC-272), and it depends on
+  `tools.analyzer.jvm`.
+- The study of other tools: [PIT](https://github.com/hcoles/pitest/tree/1c6bfcdfdc6078313f5377b31630331e3fb56a33)
+  (`MutationTestMinion`, `MutationTestProcess`, `MemoryWatchdog`), Gradle v9.9.3 (`ConnectionHandshake`, worker
+  processes), Bazel 9.3.3 (persistent workers), Pekko 1.7.1 (work pulling, supervision), OTP 29.1.3 (supervisor restart
+  intensity), Stryker-JS v10.1.1 (retry of a crashed runner) and Surefire 3.6.1 (`ForkedBooter`).

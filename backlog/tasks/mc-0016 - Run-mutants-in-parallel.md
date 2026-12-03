@@ -22,9 +22,9 @@ mutator and clj-mutate run mutants in parallel, each worker on its own copy of t
 
 ### Fix
 
-`--jobs N`: run the targets in up to N child JVMs at the same time, on top of the child JVMs of MC-0053
-([ADR 0010](../../docs/adr/0010-run-several-targets-in-one-command.md)). Evaluating forms in parallel in one JVM is not
-safe.
+`--jobs N`, as [ADR 0011](../../docs/adr/0011-run-mutants-in-parallel-worker-jvms.md) decides: the main JVM feeds N
+long-lived worker JVMs with batches of definitions, the most costly first, and the workers take the next batch when they
+are free. Evaluating forms in parallel in one JVM is not safe.
 
 Before it can be on:
 
