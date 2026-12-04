@@ -1,13 +1,14 @@
 ---
 id: MC-0054
 title: "Share one baseline across targets"
-status: Review
+status: Done
 labels: ["run"]
 milestone: m-0
 dependencies: ["MC-0060"]
 created_date: "2026-12-02"
 updated_date: "2026-12-03"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/24
 ---
 
 ## Description
