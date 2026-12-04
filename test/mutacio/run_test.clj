@@ -275,6 +275,16 @@
         (is (= 3000 (:timeout-ms result)))
         (is (= 2 @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))))))
 
+(deftest default-timeout-retry-runs-with-three-times-the-limit
+  (fixtures/with-project "retry-timeout"
+    (fn []
+      (let [result (run-slow-once {:slow-runs #{1}
+                                   :delay-ms 1800
+                                   :check? true} {})]
+        (is (= :failed (:outcome result))
+            "the second run takes 1.8 s, past the first limit of 1 s, and ends its tests within 3 s")
+        (is (= 3000 (:timeout-ms result)))))))
+
 (deftest default-timeout-retries-a-slow-survivor-with-its-selected-tests
   (fixtures/with-project "retry-timeout"
     (fn []
