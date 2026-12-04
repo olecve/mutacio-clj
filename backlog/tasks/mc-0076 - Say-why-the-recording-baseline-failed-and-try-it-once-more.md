@@ -1,7 +1,7 @@
 ---
 id: MC-0076
 title: "Say why the recording baseline failed, and try it once more"
-status: Next
+status: Review
 labels: ["run", "report", "bug"]
 priority: high
 created_date: "2026-12-04"
@@ -42,3 +42,31 @@ ADR 0013 gives the first run of the tests of a worker a deadline; it must leave 
 the parallel runs come. Feedback from an agent run of v0.1.4 on a consumer project, 2026-12-04.
 
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation
+
+- Retry a failed recording once before the plain baseline. Keep the second recording's calls and times when it passes.
+- Show a recovered recording in the console, with the first failure's test and output or its time limit.
+- On fallback, keep both failure reasons in the note. Name the test and show its output, or give the limit in
+  milliseconds. Say that recording failed twice. Every mutant now runs all N tests, and none is reported as having no
+  coverage.
+- Keep the existing stops for stuck recordings, the default baseline limit, and failed or timed-out plain baselines.
+- Keep the note in each target's report, page and cache through the existing note path.
+- Add real test runs for recovery, repeated failures, explicit timeouts, mixed failures, and stuck recordings. Stub only
+  the default 10-minute deadline and the test that inspects watched namespaces.
+- Capture a timed-out test run before interrupting it. An error caused by the interrupt must not turn its timeout reason
+  into a test failure. A full test run caught this race in `given-timeout-holds-for-selected-tests`.
+- Update the reference and guide to explain the retry and fallback cost.
+
+## Verification
+
+- `clojure -M:test`: 408 tests, 1,325 assertions, no failures or errors.
+- `clojure -M:cljfmt check src test test-projects`: passed.
+- `clojure -M:clj-kondo --lint src test test-projects`: no errors or warnings.
+- `npm exec --yes prettier@3.9.9 -- --check "**/*.md"`: passed.
+- Seven selected regression tests fail with the original `main` and `run` files from `HEAD`. They cover recovery after a
+  failure or timeout, persistent recording failures, both fallback reasons, and the recovered-run console output.
+- Mutation tests of `main/shared-baseline`, with `-d shared-baseline --fresh`: all 15 mutants killed with all test
+  namespaces, and all 15 killed with `-t mutacio.main-test`. No survivors, no-coverage results, unviable mutants or
+  timeouts. `run` keeps its existing skip marker because mutating the runner can break the run.
+- Removed `.mutate-cache/` after the mutation tests. No open items.

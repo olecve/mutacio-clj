@@ -532,37 +532,68 @@
 
 (def ^:private baseline-limit-ms 600000)
 
-(defn baseline
-  "Run the tests once on the unmutated targets, recording which tests call each definition.
+(def ^:private note-output-lines
+  "How many of the first lines of a failed recording run's test output its note keeps.
 
-  Return {:ms … :covered … :note …}, or throw when the tests fail or run past the limit. When
-  only the recording makes the tests fail, such as a test that compares a function with the one
-  a value stored, or makes them run past a timeout that was given, the tests run again without
-  it. The run then goes on without test selection, times its mutants by that plain run, and
-  the note says so. A recorded run whose thread still runs after its timeout stops everything,
-  since the plain run would share its state."
+  clojure.test names the failure in the first lines. The note goes to the console, every report, the page and the
+  cache, so a test that prints a lot must not fill them."
+  20)
+
+(defn- recording-failure
+  "Describe the failed recording `run`, with the start of its test output or the time limit."
+  [{:keys [outcome killed-by output]} limit]
+  (if (= :timeout outcome)
+    (str "the tests ran past " limit " ms.")
+    (let [lines (str/split-lines (str/trim (str output)))
+          shown (take note-output-lines lines)]
+      (str (if killed-by (str "test " killed-by " failed.") "the tests failed.")
+           (when (seq (str/trim (str output))) (str "\n" (str/join "\n" shown)))
+           (when (< (count shown) (count lines))
+             (str "\n(" (- (count lines) (count shown)) " more lines of its output left out)"))))))
+
+(defn baseline
+  "Run the tests on the unmutated targets, recording which tests call each definition.
+
+  Return {:ms … :covered … :note … :retry-note …}, or throw when the baseline cannot pass.
+  A failed recording, or one past a given timeout, gets one more recording run. A pass keeps
+  that run's record and time, with a :retry-note for the console. Two failures get a plain run.
+  A plain pass turns off test selection and times mutants by that run. Its :note names both
+  failures and the cost, for the reports and cache. A stuck recording or one past the default
+  baseline limit stops everything, since another run could share its state."
   ([target def-names test-nss timeout-ms]
    (update (baseline {target def-names} test-nss timeout-ms) :covered target-coverage target))
   ([targets test-nss timeout-ms]
    (let [limit (or timeout-ms baseline-limit-ms)
          too-slow #(error/setup-error (str "The tests ran past " limit " ms before any mutation. Raise --timeout."))
-         {:keys [outcome]
-          :as recorded-run} (timed #(coverage targets test-nss limit))]
-     (cond
-       (= :passed outcome) {:ms (:ms recorded-run)
-                            :covered (select-keys recorded-run
-                                                  [:tests :recorded :reached-outside :hooked? :test-count :test-ms])}
-       (or (stuck? recorded-run) (and (= :timeout outcome) (not timeout-ms))) (throw (too-slow))
-       :else (let [plain-run (timed #(run-tests test-nss limit nil nil (into (vec test-nss) (keys targets))))]
-               (case (:outcome plain-run)
-                 :passed {:ms (:ms plain-run)
-                          :covered {:recorded #{}
-                                    :test-ms (:test-ms plain-run)}
-                          :note (str "Recording which tests call each function made the tests fail or run too long, so"
-                                     " every mutant runs every test and none is reported as having no coverage.")}
-                 :timeout (throw (too-slow))
-                 (throw (error/setup-error (str "The tests fail before any mutation; fix them first.\n"
-                                                (:output plain-run))))))))))
+         record! (fn []
+                   (let [run (timed #(coverage targets test-nss limit))]
+                     (when (and (not= :passed (:outcome run))
+                                (or (stuck? run) (and (= :timeout (:outcome run)) (not timeout-ms))))
+                       (throw (too-slow)))
+                     run))
+         first-run (record!)
+         retried? (not= :passed (:outcome first-run))
+         recorded-run (if retried? (record!) first-run)]
+     (if (= :passed (:outcome recorded-run))
+       (cond-> {:ms (:ms recorded-run)
+                :covered (select-keys recorded-run
+                                      [:tests :recorded :reached-outside :hooked? :test-count :test-ms])}
+         retried? (assoc :retry-note (str "The first recording run failed: " (recording-failure first-run limit)
+                                          "\nThe second recording run passed; using its record.")))
+       (let [plain-run (timed #(run-tests test-nss limit nil nil (into (vec test-nss) (keys targets))))]
+         (case (:outcome plain-run)
+           :passed {:ms (:ms plain-run)
+                    :covered {:recorded #{}
+                              :test-ms (:test-ms plain-run)}
+                    :note (str "Recording which tests call each function failed twice."
+                               "\nFirst run: " (recording-failure first-run limit)
+                               "\nSecond run: " (recording-failure recorded-run limit)
+                               "\nEvery mutant now runs all " (:test-count recorded-run)
+                               " test" (when (not= 1 (:test-count recorded-run)) "s")
+                               ", and none is reported as having no coverage.")}
+           :timeout (throw (too-slow))
+           (throw (error/setup-error (str "The tests fail before any mutation; fix them first.\n"
+                                          (:output plain-run))))))))))
 
 (defn- files-changed-stop
   "Return how the run stops after the mutant `result`, whose tests changed the `changed` files in the guard's root.

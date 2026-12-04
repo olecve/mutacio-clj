@@ -999,17 +999,31 @@
         (is (= :up ((ns-resolve 'mutacio.fixtures.target 'label) 1)))
         (is (= 80 ((ns-resolve 'mutacio.fixtures.other 'label))))))))
 
-(deftest shared-baseline-keeps-hooks-and-disables-selection-for-every-target-on-recording-failure
+(deftest timeout-does-not-count-an-interrupted-sleep-as-a-test-failure
+  (fixtures/with-project "recording-baseline"
+    (fn []
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:slow-plain? true})
+      (let [{:keys [outcome killed-by thread]} (run/run-tests '[mutacio.fixtures.target-test] 2000)]
+        (when thread (.join ^Thread thread 5000))
+        (is (= :timeout outcome))
+        (is (nil? killed-by))))))
+
+(deftest shared-baseline-keeps-hooks-for-every-target
   (fixtures/with-namespaces "shared-coverage"
-    (conj shared-namespaces 'mutacio.fixtures.hooked-test 'mutacio.fixtures.identity-test)
+    (conj shared-namespaces 'mutacio.fixtures.hooked-test)
     (fn []
       (let [{:keys [covered]} (run/baseline shared-targets '[mutacio.fixtures.hooked-test] 10000)]
         (is (true? (:hooked? covered)))
-        (is (true? (:hooked? (run/target-coverage covered 'mutacio.fixtures.other)))))
+        (is (true? (:hooked? (run/target-coverage covered 'mutacio.fixtures.other))))))))
+
+(deftest shared-recording-failure-disables-selection-for-every-target
+  (fixtures/with-namespaces "shared-coverage"
+    (conj shared-namespaces 'mutacio.fixtures.identity-test)
+    (fn []
       (let [{:keys [covered note ms]} (run/baseline shared-targets
                                                     '[mutacio.fixtures.identity-test mutacio.fixtures.other-test] nil)]
         (is (pos? ms))
-        (is (str/includes? note "every mutant runs every test"))
+        (is (str/includes? note "Every mutant now runs all 2 tests"))
         (is (= covered (edn/read-string (pr-str covered))))
         (is (= '#{mutacio.fixtures.identity-test/stored-function mutacio.fixtures.other-test/labels}
                (set (keys (:test-ms covered)))))
@@ -1031,39 +1045,144 @@
         (is (= '#{mutacio.fixtures.target-test/labels} (get-in covered [:tests "label"])))
         (is (= 1 (:test-count covered)))))))
 
+(deftest recording-that-fails-once-keeps-the-second-record
+  (fixtures/with-project "recording-baseline"
+    (fn []
+      (let [{:keys [covered note retry-note ms]}
+            (run/baseline 'mutacio.fixtures.target ["label" "unused"] '[mutacio.fixtures.target-test] nil)]
+        (is (= 2 @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))
+        (is (nil? note))
+        (is (pos? ms))
+        (is (= #{"label" "unused"} (:recorded covered)))
+        (is (= '#{mutacio.fixtures.target-test/labels} (get-in covered [:tests "label"])))
+        (is (= 2 (:test-count covered)))
+        (is (= '#{mutacio.fixtures.target-test/labels mutacio.fixtures.target-test/unrelated}
+               (set (keys (:test-ms covered)))))
+        (is (str/includes? retry-note "test mutacio.fixtures.target-test/labels failed."))
+        (is (str/includes? retry-note "recording failure")
+            "the start of the test output names the failure")
+        (is (re-find #"\(\d+ more lines of its output left out\)" retry-note)
+            "a long output is cut, since the note goes to every report and the cache")
+        (is (< (count (str/split-lines retry-note)) 30))
+        (is (str/includes? retry-note "The second recording run passed; using its record."))))))
+
+(deftest recording-that-always-breaks-function-identity-names-the-test-and-cost
+  (fixtures/with-project "stored-function"
+    (fn []
+      (let [{:keys [covered note retry-note]}
+            (run/baseline 'mutacio.fixtures.target ["positive?" "label" "unused"] '[mutacio.fixtures.target-test] nil)]
+        (is (empty? (:recorded covered)))
+        (is (nil? retry-note))
+        (is (str/includes? note "Recording which tests call each function failed twice."))
+        (is (= 2 (count (re-seq #"test mutacio.fixtures.target-test/same-function failed\." note))))
+        (is (str/includes? note "expected: (= target/label (:label target/handlers))"))
+        (is (str/includes? note "Every mutant now runs all 2 tests, and none is reported as having no coverage."))))))
+
+(deftest recording-that-times-out-once-keeps-the-second-record
+  (fixtures/with-project "recording-baseline"
+    (fn []
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:slow-runs #{1}})
+      (let [{:keys [covered note retry-note]}
+            (run/baseline 'mutacio.fixtures.target ["label"] '[mutacio.fixtures.target-test] 2000)]
+        (is (= 2 @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))
+        (is (nil? note))
+        (is (= #{"label"} (:recorded covered)))
+        (is (str/includes? retry-note "The first recording run failed: the tests ran past 2000 ms."))
+        (is (str/includes? retry-note "The second recording run passed; using its record."))))))
+
+(deftest recording-that-times-out-twice-names-the-given-limit-and-cost
+  (fixtures/with-project "recording-baseline"
+    (fn []
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:slow-runs #{1 2}})
+      (let [{:keys [covered note]}
+            (run/baseline 'mutacio.fixtures.target ["label"] '[mutacio.fixtures.target-test] 2000)]
+        (is (= 3 @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))
+        (is (empty? (:recorded covered)))
+        (is (str/includes? note "failed twice"))
+        (is (str/includes? note "First run: the tests ran past 2000 ms."))
+        (is (str/includes? note "Second run: the tests ran past 2000 ms."))
+        (is (str/includes? note "Every mutant now runs all 2 tests, and none is reported as having no coverage."))))))
+
+(deftest recording-with-different-failures-keeps-both-reasons
+  (fixtures/with-project "recording-baseline"
+    (fn []
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:fail-runs #{1}
+                                                                     :slow-runs #{2}})
+      (let [{:keys [note]} (run/baseline 'mutacio.fixtures.target ["label"] '[mutacio.fixtures.target-test] 2000)]
+        (is (str/includes? note "First run: test mutacio.fixtures.target-test/labels failed."))
+        (is (str/includes? note "Second run: the tests ran past 2000 ms."))))))
+
+(deftest failing-plain-baseline-still-stops-with-its-test-output
+  (fixtures/with-project "failing-test"
+    (fn []
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo
+                            #"(?s)The tests fail before any mutation; fix them first\.\n.*FAIL in \(broken\)"
+                            (run/baseline 'mutacio.fixtures.target ["label"] '[mutacio.fixtures.target-test] nil))))))
+
+(deftest timed-out-plain-baseline-still-stops
+  (fixtures/with-project "recording-baseline"
+    (fn []
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:fail-runs #{1 2}
+                                                                     :slow-plain? true})
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo
+                            #"The tests ran past 2000 ms before any mutation. Raise --timeout."
+                            (run/baseline 'mutacio.fixtures.target ["label"] '[mutacio.fixtures.target-test] 2000)))
+      (is (= 3 @@(ns-resolve 'mutacio.fixtures.target-test 'runs))))))
+
+(deftest stuck-first-recording-stops-without-a-retry
+  (fixtures/with-project "recording-baseline"
+    (fn []
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:stuck-runs #{1}})
+      (try
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"The tests ran past 2000 ms before any mutation"
+                              (run/baseline 'mutacio.fixtures.target ["label"] '[mutacio.fixtures.target-test] 2000)))
+        (is (= 1 @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))
+        (finally
+          (reset! @(ns-resolve 'mutacio.fixtures.target-test 'release) true)
+          (is (true? (deref @(ns-resolve 'mutacio.fixtures.target-test 'finished) 5000 :unfinished))))))))
+
+(deftest stuck-second-recording-stops-without-a-plain-run
+  (fixtures/with-project "recording-baseline"
+    (fn []
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:fail-runs #{1}
+                                                                     :stuck-runs #{2}})
+      (try
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"The tests ran past 2000 ms before any mutation"
+                              (run/baseline 'mutacio.fixtures.target ["label"] '[mutacio.fixtures.target-test] 2000)))
+        (is (= 2 @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))
+        (finally
+          (reset! @(ns-resolve 'mutacio.fixtures.target-test 'release) true)
+          (is (true? (deref @(ns-resolve 'mutacio.fixtures.target-test 'finished) 5000 :unfinished))))))))
+
+(deftest recording-past-the-default-baseline-limit-stops-without-a-retry
+  (let [limits (atom [])]
+    (with-redefs [run/coverage (fn [_ _ limit]
+                                 (swap! limits conj limit)
+                                 {:outcome :timeout})]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"The tests ran past 600000 ms before any mutation"
+                            (run/baseline {} [] nil)))
+      (is (= [600000] @limits)))))
+
+(deftest retry-past-the-default-baseline-limit-stops-without-a-plain-run
+  (let [limits (atom [])]
+    (with-redefs [run/coverage (fn [_ _ limit]
+                                 (swap! limits conj limit)
+                                 {:outcome (if (= 1 (count @limits)) :failed :timeout)})]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"The tests ran past 600000 ms before any mutation"
+                            (run/baseline {} [] nil)))
+      (is (= [600000 600000] @limits)))))
+
 (deftest shared-baseline-watches-every-target-in-the-recorded-and-plain-runs
   (fixtures/with-namespaces "shared-coverage" shared-namespaces
     (fn []
       (let [watched (atom [])]
         (with-redefs [run/run-tests (fn [_ _ _ target nss]
                                       (swap! watched conj [target (set nss)])
-                                      {:outcome (if (= 1 (count @watched)) :failed :passed)
+                                      {:outcome (if (<= (count @watched) 2) :failed :passed)
                                        :test-ms {'mutacio.fixtures.other-test/labels 12}})]
           (let [{:keys [covered note]} (run/baseline shared-targets '[mutacio.fixtures.other-test] 10000)]
-            (is (= 2 (count @watched)))
+            (is (= 3 (count @watched)))
             (is (every? #{[nil '#{mutacio.fixtures.target mutacio.fixtures.other mutacio.fixtures.other-test}]}
                         @watched))
             (is (= {'mutacio.fixtures.other-test/labels 12} (:test-ms covered)))
-            (is (str/includes? note "every mutant runs every test"))))))))
-
-(deftest shared-baseline-stops-on-failures-and-timeouts-and-allows-a-plain-run-after-a-given-timeout
-  (doseq [[recorded-outcome plain-outcome timeout expected]
-          [[:failed :failed nil #"The tests fail before any mutation; fix them first.\nplain failure"]
-           [:failed :timeout 10 #"The tests ran past 10 ms before any mutation"]
-           [:timeout :passed nil #"The tests ran past 600000 ms before any mutation"]
-           [:timeout :passed 10 nil]]]
-    (with-redefs [run/coverage (fn [_ _ _] {:outcome recorded-outcome})
-                  run/run-tests (fn [_ _ _ _ _] {:outcome plain-outcome
-                                                 :output "plain failure"})]
-      (if expected
-        (is (thrown-with-msg? clojure.lang.ExceptionInfo expected (run/baseline shared-targets [] timeout)))
-        (is (str/includes? (:note (run/baseline shared-targets [] timeout)) "every mutant runs every test"))))))
-
-(deftest timeout-does-not-count-an-interrupted-sleep-as-a-test-failure
-  (fixtures/with-project "recording-baseline"
-    (fn []
-      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:slow-plain? true})
-      (let [{:keys [outcome killed-by thread]} (run/run-tests '[mutacio.fixtures.target-test] 2000)]
-        (when thread (.join ^Thread thread 5000))
-        (is (= :timeout outcome))
-        (is (nil? killed-by))))))
+            (is (str/includes? note "Every mutant now runs all 1 test, and none"))))))))

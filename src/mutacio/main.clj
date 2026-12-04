@@ -92,8 +92,9 @@
                         ", to record which tests call each function …"))
         _ (flush)
         baseline-start (System/nanoTime)
-        {:keys [ms]
+        {:keys [ms retry-note]
          :as baseline} (run/baseline targets test-nss timeout)
+        _ (when retry-note (println retry-note))
         _ (when ms
             (println (String/format Locale/ROOT "Baseline passed in %.1f s."
                                     (to-array [(/ (- (System/nanoTime) baseline-start) 1e9)]))))
