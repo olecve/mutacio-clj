@@ -121,34 +121,66 @@
     (flush [] (.flush stream))
     (close [] (.flush stream))))
 
-(defonce ^:private captures
+;; The process streams are replaced once and never put back. Each write goes to the last scope
+;; still open: a capture keeps bytes, a console scope decodes them to text in its own charset.
+;; Scopes only open and close their own entry, so nested runs can end in any order.
+(defonce ^:private scopes
   (atom {:console nil
-         :installed? false
-         :open []
-         :pending {}}))
+         :open []}))
+
+(defn- scope [out err text?]
+  {:out out
+   :err err
+   :text? text?
+   :pending (atom {})})
+
+(defn- current-scope []
+  (let [{:keys [console open]} @scopes]
+    (or (peek open) console)))
+
+(defn- decode!
+  "Return the text of the bytes that `scope` holds for `channel` and the new bytes, keeping an unfinished character.
+
+  With `end?`, decode every byte, so an unfinished character becomes a replacement character."
+  [{:keys [pending]} channel ^bytes bytes offset length end?]
+  (let [^bytes held (get @pending channel (byte-array 0))
+        input (doto (ByteBuffer/allocate (+ (alength held) (int length)))
+                (.put held)
+                (.put bytes (int offset) (int length))
+                (.flip))
+        output (CharBuffer/allocate (inc (.remaining input)))
+        decoder (doto (.newDecoder StandardCharsets/UTF_8)
+                  (.onMalformedInput CodingErrorAction/REPLACE)
+                  (.onUnmappableCharacter CodingErrorAction/REPLACE))]
+    (.decode decoder input output (boolean end?))
+    (when end?
+      (.flush decoder output))
+    (.flip output)
+    (let [tail (byte-array (.remaining input))]
+      (.get input tail)
+      (swap! pending assoc channel tail))
+    (.toString output)))
+
+(defn- settle!
+  "Print what `scope` still holds for `channel`, an unfinished character as a replacement character."
+  [scope channel]
+  (when (:text? scope)
+    (let [text (locking scopes (decode! scope channel (byte-array 0) 0 0 true))]
+      (when (seq text)
+        (.print ^PrintStream (get scope channel) ^String text)))))
 
 (defn- forward-bytes!
-  [channel bytes offset length]
-  (locking captures
-    (if-let [^PrintStream stream (get (peek (:open @captures)) channel)]
-      (.write stream ^bytes bytes (int offset) (int length))
-      (let [^bytes pending (get-in @captures [:pending channel] (byte-array 0))
-            input (doto (ByteBuffer/allocate (+ (alength pending) (int length)))
-                    (.put pending)
-                    (.put ^bytes bytes (int offset) (int length))
-                    (.flip))
-            output (CharBuffer/allocate (.remaining input))
-            decoder (doto (.newDecoder StandardCharsets/UTF_8)
-                      (.onMalformedInput CodingErrorAction/REPLACE)
-                      (.onUnmappableCharacter CodingErrorAction/REPLACE))
-            ^PrintStream console (get-in @captures [:console channel])]
-        ;; A byte write can end inside a UTF-8 character. Decode only the complete prefix.
-        (.decode decoder input output false)
-        (.flip output)
-        (let [tail (byte-array (.remaining input))]
-          (.get input tail)
-          (swap! captures assoc-in [:pending channel] tail))
-        (.print console (.toString output))))))
+  [channel ^bytes bytes offset length]
+  ;; The write itself happens outside the lock: a console that blocks must not stop a run from
+  ;; opening its capture.
+  (let [[^PrintStream stream text] (locking scopes
+                                     (let [current (current-scope)]
+                                       [(get current channel)
+                                        (when (:text? current)
+                                          (decode! current channel bytes offset length false))]))]
+    (if text
+      (.print stream ^String text)
+      (.write stream bytes (int offset) (int length)))))
 
 (defn- forwarding-stream
   [channel]
@@ -158,51 +190,47 @@
        ([value] (forward-bytes! channel (byte-array [(unchecked-byte value)]) 0 1))
        ([bytes offset length] (forward-bytes! channel bytes offset length)))
      (flush []
-       (locking captures
-         (.flush ^PrintStream (or (get (peek (:open @captures)) channel) (get-in @captures [:console channel]))))))
+       (.flush ^PrintStream (get (locking scopes (current-scope)) channel)))
+     (close []
+       (let [current (locking scopes (current-scope))]
+         (settle! current channel)
+         (.flush ^PrintStream (get current channel)))))
    true StandardCharsets/UTF_8))
 
 (defn- install-streams!
   []
-  (when-not (:installed? @captures)
-    (swap! captures assoc :console {:out System/out
-                                    :err System/err} :installed? true)
+  (when-not (:console @scopes)
+    (swap! scopes assoc :console (scope System/out System/err true))
     (System/setOut (forwarding-stream :out))
     (System/setErr (forwarding-stream :err))))
 
-(defn with-console
-  "Call `f` with `out` and `err` as the console for output outside a capture.
+(defn- with-scope
+  [scope f]
+  (locking scopes
+    (install-streams!)
+    (swap! scopes update :open conj scope))
+  (try
+    (f)
+    (finally
+      (locking scopes
+        (swap! scopes update :open #(filterv (fn [open] (not (identical? open scope))) %)))
+      (settle! scope :out)
+      (settle! scope :err))))
 
-  Install the forwarding process streams on first use. Later replacements of System.out or System.err stay in place."
-  [out err f]
-  (let [console (locking captures
-                  (install-streams!)
-                  (let [previous (:console @captures)]
-                    (swap! captures assoc :console {:out out
-                                                    :err err})
-                    previous))]
-    (try
-      (f)
-      (finally
-        (locking captures
-          (swap! captures assoc :console console))))))
+(defn with-console
+  "Call `f` while the process streams print text to `out` and `err` in their own charsets.
+
+  It is a scope like [[with-process-streams]], so a test can watch the console inside a run."
+  [^PrintStream out ^PrintStream err f]
+  (with-scope (scope out err true) f))
 
 (defn with-process-streams
   "Call `f` while the process streams write to `out` and `err`, also from other threads.
 
-  Captures nest: when `f` ends, the streams write to the last capture still open, or to the
-  console. Captures can end in any order."
+  Scopes nest: when `f` ends, the streams write to the last scope still open, or to the
+  console. Scopes can end in any order."
   [out err f]
-  (let [capture {:out out
-                 :err err}]
-    (locking captures
-      (install-streams!)
-      (swap! captures update :open conj capture))
-    (try
-      (f)
-      (finally
-        (locking captures
-          (swap! captures update :open #(filterv (fn [open] (not (identical? open capture))) %)))))))
+  (with-scope (scope out err false) f))
 
 (defn run-tests
   "Run the test namespaces quietly in a thread of their own, and return {:outcome … :killed-by … :output … :thread …}.

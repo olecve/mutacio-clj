@@ -112,6 +112,47 @@
     (is (= "café café" (.toString out "ISO-8859-1")))
     (is (= "café café" (.toString err "ISO-8859-1")))))
 
+(defn- text-stream
+  [bytes]
+  (java.io.PrintStream. ^java.io.OutputStream bytes true "UTF-8"))
+
+;; A test that prints to the blocked stream waits as it would without the runner, so these tests print nothing.
+(deftest a-console-that-blocks-does-not-stop-a-run-from-starting
+  (fixtures/with-project "labels"
+    (fn []
+      (let [release (promise)
+            blocking (java.io.PrintStream. (proxy [java.io.OutputStream] []
+                                             (write
+                                               ([_] @release)
+                                               ([_ _ _] @release))))]
+        (run/with-console blocking blocking
+          (fn []
+            (let [writer (future (.print System/out "waits"))
+                  run (future (run/run-tests '[mutacio.fixtures.target-test] 10000))]
+              (try
+                (is (= :passed (:outcome (deref run 5000 :blocked))))
+                (finally
+                  (deliver release true)
+                  @writer)))))))))
+
+(deftest an-unfinished-character-stays-with-its-console
+  (let [first-bytes (java.io.ByteArrayOutputStream.)
+        second-bytes (java.io.ByteArrayOutputStream.)]
+    (run/with-console (text-stream first-bytes) (text-stream first-bytes)
+      #(.write System/out (int 0xC3)))
+    (run/with-console (text-stream second-bytes) (text-stream second-bytes)
+      #(.print System/out "ok"))
+    (is (= "\uFFFD" (.toString first-bytes "UTF-8")))
+    (is (= "ok" (.toString second-bytes "UTF-8")))))
+
+(deftest closing-a-forwarding-stream-prints-an-unfinished-character
+  (let [bytes (java.io.ByteArrayOutputStream.)]
+    (run/with-console (text-stream bytes) (text-stream bytes)
+      #(doto ^java.io.PrintStream (@#'run/forwarding-stream :err)
+         (.write (int 0xC3))
+         (.close)))
+    (is (= "\uFFFD" (.toString bytes "UTF-8")))))
+
 (deftest run-tests-leaves-replaced-process-streams-in-place
   (assert-console-after-run
    (fixtures/capture-console

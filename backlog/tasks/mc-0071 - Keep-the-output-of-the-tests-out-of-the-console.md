@@ -43,8 +43,11 @@ Feedback from a run of v0.1.4 with 8 targets on a consumer project, 2026-12-04.
   outer run timed out before its inner run.
 - `run/with-process-streams` opens a capture for a call. `run-tests` and the test helper `fixtures/capture-console` use
   it, so a test that watches the console also works inside an outer run, as when the runner checks its own code.
-- Console output is decoded from UTF-8 and printed in the console's charset; a character split across two writes waits
-  for the rest.
+  `run/with-console` opens a scope that prints text to a console in its own charset, in the same list.
+- A console scope decodes UTF-8 and keeps a character split across two writes until the rest comes. When the scope ends,
+  or the stream closes, an unfinished character prints as a replacement character to its own console.
+- The lock covers only choosing the scope and decoding. The write happens outside it, so a console that blocks does not
+  stop a run from opening its capture. A test that prints to that console still waits, as it would without the runner.
 - A process stream that other code replaces after the first capture stays in place. A logger that stored an original
   stream before the first capture still writes to the console.
 - The kept output shows when the baseline fails, and its first 20 lines in the note of a failed recording.
@@ -59,5 +62,11 @@ Feedback from a run of v0.1.4 with 8 targets on a consumer project, 2026-12-04.
 - The new tests of the first design fail on the source of main. Each review fix has a test that failed before it: wide
   `int` writes, a nested run that ends after its outer run, a test's own capture around a nested run, and that capture
   around a nested run whose outer run times out.
+- Each round 4 fix has a test that fails on the commit before it: a console that blocks, an unfinished character after a
+  change of console, and closing a forwarding stream.
 - Mutation check of the changed definitions of `mutacio.main` with only `mutacio.main-test`: no survivors. The capture
   code is in `run`, which has `:mutate/skip`.
+- A self-mutation run of `mutacio.parser` with all tests passes its baseline of 446 tests and kills 5 of 5 mutants, so
+  the tests that watch the console also pass inside a run.
+- Limit: when nested runs end out of order, as only happens when the runner checks its own tests, other edge cases may
+  remain. They cannot reach a user's project, whose tests do not start runs.
