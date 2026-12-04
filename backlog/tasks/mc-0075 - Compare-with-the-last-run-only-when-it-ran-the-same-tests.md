@@ -1,7 +1,7 @@
 ---
 id: MC-0075
 title: "Compare with the last run only when it ran the same tests"
-status: Next
+status: Review
 labels: ["cache", "report", "bug"]
 priority: high
 created_date: "2026-12-04"
@@ -31,3 +31,19 @@ and read such "new survivors"; with the other test namespace back, all were kill
 - Test: a run with every test namespace, then one with a single `-t`; no gap is marked new, and the console says why.
 
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation
+
+- Save the last report's test namespaces as sorted symbols and its `-a` setting beside its outcomes.
+- Keep that test record with the last report when an interrupted run writes new outcomes. Read older caches without a
+  test record, but do not compare them.
+- Compare gaps only with a report that used the same namespaces and `-a`. Keep the cache key's namespace order for
+  outcome reuse. Each target uses its own last report.
+- Show the same explanation on the console and the page when tests differ. Record
+  `:progress {:not-compared :other-tests}` in EDN. Add no gap tags or closed gaps in that case.
+- Warn once when `-t` leaves out namespaces the default search finds. Keep the named tests unchanged. Child JVMs do not
+  repeat that warning for the `-t` arguments their parent made.
+- Add a regression that runs all fixture tests, then only the target's tests. The boundary mutant changes from killed to
+  surviving without a new-gap tag. The test fails against the original source in five assertions.
+- Cover old caches, reordered test names, changed `-a`, interrupted runs, separate target histories, and warnings.
+- Update the reference and guide for test selection and progress comparisons.

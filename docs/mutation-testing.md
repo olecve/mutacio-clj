@@ -36,6 +36,10 @@ clojure -M:test:mutate cljs-patrol.groups.reagent -t cljs-patrol.groups.reagent-
 clojure -M:test:mutate
 ```
 
+With `-t`, only the named test namespaces run. The console warns how many namespaces `-t` leaves out of the default test
+search. A gap may be one that a left-out test closes. Omit `-t` to search `--test-dir` (by default `test/`) for names
+that match `--test-regex` (by default `-test$`).
+
 For example, a run of one definition in cljs-patrol ended with:
 
 ```text
@@ -168,14 +172,20 @@ reuses them:
 Run one runner at a time on a target: each run writes the whole cache, so the last write wins.
 
 A plain run reuses an outcome only when the sources, the `-t` namespaces, the runner and `-a` and `--timeout` are the
-same; the [reference](reference.md#cache-key) lists what counts. Each run tags each gap that the last run that printed
-its report also had as new or still open, on the console and the page, also after you edit other functions, and counts
-the gaps closed since:
+same; the [reference](reference.md#cache-key) lists what counts. Each target compares with its own last run that printed
+a report, only when both runs used the same test namespaces and the same `-a` setting. The order of the namespaces does
+not matter for this comparison. It tags each gap that the last run also had as new or still open, on the console and the
+page, also after you edit other functions, and counts the gaps closed since:
 
 ```text
 Since the last run: 1 gap closed, 0 new, 3 still open.
   Closed: holds-focus?/490:43/remove->filter
 ```
+
+If the tests or `-a` differ, the console and the page say "Not compared with the last run: it ran other tests." No gap
+is tagged new or still open, and none is listed as closed. The EDN report records
+`:progress {:not-compared :other-tests}`. An older cache without a record of its last run's tests is also not
+comparable. The next completed report saves that record.
 
 The name of each planted bug, its `:id` in the cache and in the `-r` report, is its function, its line and column, and
 its swap, such as `holds-focus?/490:43/remove->filter`.
