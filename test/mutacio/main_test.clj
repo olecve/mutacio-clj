@@ -1745,31 +1745,37 @@
 (deftest explicit-tests-warn-how-many-default-tests-they-leave-out
   (fixtures/with-temp-dir
     (fn [dir]
-      (let [found (mutate/test-namespaces ["test"] "-test$")
-            output (with-out-str
-                     (is (= 2 (mutate/run-cli ["mutacio.no-such-target" "-t" (str (first found))]
-                                              (str (io/file dir "applied.edn")) nil))))]
-        (is (= 1 (count (re-seq #"Warning: -t leaves out" output))))
-        (is (str/includes? output
-                           (str "Warning: -t leaves out " (dec (count found))
-                                " test namespaces; a gap may be one that a left-out test closes.")))))))
+      (finding-only-in ["test"]
+                       (fn []
+                         (let [found (mutate/test-namespaces ["test"] "-test$")
+                               output (with-out-str
+                                        (is (= 2 (mutate/run-cli ["mutacio.no-such-target" "-t" (str (first found))]
+                                                                 (str (io/file dir "applied.edn")) nil))))]
+                           (is (= 1 (count (re-seq #"Warning: -t leaves out" output))))
+                           (is (str/includes? output
+                                              (str "Warning: -t leaves out " (dec (count found))
+                                                   " test namespaces; a gap may be one that a left-out test closes.")))))))))
 
 (deftest explicit-tests-do-not-warn-when-they-include-the-default-tests
   (fixtures/with-temp-dir
     (fn [dir]
-      (let [found (mutate/test-namespaces ["test"] "-test$")
-            args (concat ["mutacio.no-such-target"] (mapcat #(vector "-t" (str %)) found))
-            output (with-out-str
-                     (is (= 2 (mutate/run-cli args (str (io/file dir "applied.edn")) nil))))]
-        (is (not (str/includes? output "Warning: -t leaves out")))))))
+      (finding-only-in ["test"]
+                       (fn []
+                         (let [found (mutate/test-namespaces ["test"] "-test$")
+                               args (concat ["mutacio.no-such-target"] (mapcat #(vector "-t" (str %)) found))
+                               output (with-out-str
+                                        (is (= 2 (mutate/run-cli args (str (io/file dir "applied.edn")) nil))))]
+                           (is (not (str/includes? output "Warning: -t leaves out")))))))))
 
 (deftest default-test-search-does-not-warn-about-left-out-tests
   (fixtures/with-temp-dir
     (fn [dir]
-      (let [output (with-out-str
-                     (is (= 2 (mutate/run-cli ["mutacio.no-such-target" "--test-dir" "test" "--test-regex" "main-test$"]
-                                              (str (io/file dir "applied.edn")) nil))))]
-        (is (not (str/includes? output "Warning: -t leaves out")))))))
+      (finding-only-in ["test"]
+                       (fn []
+                         (let [output (with-out-str
+                                        (is (= 2 (mutate/run-cli ["mutacio.no-such-target" "--test-dir" "test" "--test-regex" "main-test$"]
+                                                                 (str (io/file dir "applied.edn")) nil))))]
+                           (is (not (str/includes? output "Warning: -t leaves out")))))))))
 
 (deftest several-targets-compare-with-their-own-last-tests
   (fixtures/with-temp-dir
@@ -1794,16 +1800,18 @@
 (deftest child-tests-do-not-repeat-the-left-out-tests-warning
   (fixtures/with-temp-dir
     (fn [dir]
-      (let [property "mutacio.tests-selected"
-            before (System/getProperty property)]
-        (try
-          (System/setProperty property "true")
-          (let [output (with-out-str
-                         (is (= 2 (mutate/run-cli ["mutacio.no-such-target" "-t" "mutacio.main-test"]
-                                                  (str (io/file dir "applied.edn")) nil))))]
-            (is (not (str/includes? output "Warning: -t leaves out"))))
-          (finally
-            (if before (System/setProperty property before) (System/clearProperty property))))))))
+      (finding-only-in ["test"]
+                       (fn []
+                         (let [property "mutacio.tests-selected"
+                               before (System/getProperty property)]
+                           (try
+                             (System/setProperty property "true")
+                             (let [output (with-out-str
+                                            (is (= 2 (mutate/run-cli ["mutacio.no-such-target" "-t" "mutacio.main-test"]
+                                                                     (str (io/file dir "applied.edn")) nil))))]
+                               (is (not (str/includes? output "Warning: -t leaves out"))))
+                             (finally
+                               (if before (System/setProperty property before) (System/clearProperty property))))))))))
 
 (deftest generated-child-test-arguments-do-not-warn-about-left-out-tests
   (fixtures/with-temp-dir
