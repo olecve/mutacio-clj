@@ -120,31 +120,40 @@
     (flush [] (.flush stream))
     (close [] (.flush stream))))
 
-;; A run's tests can start a run of their own, as the runner's tests do. When the outer run times
-;; out, the inner one can end after it, so each run puts back the streams of the runs still open.
+;; A run's tests can start a run of their own, as the runner's tests do. Each capture keeps the
+;; streams it replaced and gives them back when it ends. When a timed-out outer run ends before
+;; its inner run, the inner run gets the outer run's streams to give back in place of the outer
+;; run's capture, which no one reads any more.
 (defonce ^:private captures
-  (atom {:console nil
-         :open []}))
+  (atom []))
 
 (defn- capture-streams!
   "Point the process streams at `stream` until [[release-streams!]] gets the same `stream`."
   [^PrintStream stream]
   (locking captures
-    (let [{:keys [open]} @captures]
-      (when (empty? open)
-        (swap! captures assoc :console [System/out System/err]))
-      (swap! captures update :open conj stream)
-      (System/setOut stream)
-      (System/setErr stream))))
+    (swap! captures conj {:stream stream
+                          :out System/out
+                          :err System/err})
+    (System/setOut stream)
+    (System/setErr stream)))
 
 (defn- release-streams!
-  "Point the process streams at the last capture still open, or at the console when none is."
+  "Give back the streams that the capture of `stream` replaced, or pass them to a capture that started after it."
   [stream]
   (locking captures
-    (let [{:keys [console open]} (swap! captures update :open #(filterv (fn [s] (not (identical? s stream))) %))
-          [^PrintStream out ^PrintStream err] (if-let [last-open (peek open)] [last-open last-open] console)]
-      (System/setOut out)
-      (System/setErr err))))
+    (let [open @captures
+          index (first (keep-indexed #(when (identical? (:stream %2) stream) %1) open))
+          {:keys [out err]} (open index)
+          later (subvec open (inc index))]
+      (if (seq later)
+        (reset! captures (into (subvec open 0 index)
+                               (map #(cond-> %
+                                       (identical? (:out %) stream) (assoc :out out)
+                                       (identical? (:err %) stream) (assoc :err err)))
+                               later))
+        (do (reset! captures (subvec open 0 index))
+            (System/setOut out)
+            (System/setErr err))))))
 
 (defn run-tests
   "Run the test namespaces quietly in a thread of their own, and return {:outcome … :killed-by … :output … :thread …}.

@@ -67,6 +67,19 @@
             (is err-restored?)))
         (finally (remove-ns 'mutacio.fixtures.nested-test))))))
 
+(deftest run-tests-gives-back-the-streams-a-test-set-before-a-nested-run
+  (fixtures/with-project "test-output"
+    (fn []
+      (load-string (str "(ns mutacio.fixtures.nested-test (:require [clojure.test :refer [deftest is]]"
+                        " [mutacio.fixtures :as fixtures] [mutacio.run :as run]))"
+                        "(deftest nested (let [{:keys [out-restored? err-restored?]}"
+                        " (fixtures/capture-console #(run/run-tests '[mutacio.fixtures.target-test] 10000))]"
+                        " (is out-restored?) (is err-restored?)))"))
+      (try
+        (let [{:keys [result]} (fixtures/capture-console #(run/run-tests '[mutacio.fixtures.nested-test] 20000))]
+          (is (= :passed (:outcome result)) (:output result)))
+        (finally (remove-ns 'mutacio.fixtures.nested-test))))))
+
 (deftest load-outcome-tells-unviable-from-killed
   (fixtures/sample-ns 'mutacio.fixtures.load)
   (try
