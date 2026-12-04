@@ -100,7 +100,8 @@
   removed that test. A failure is
   recorded before the run is cut short, so an assertion that catches exceptions, such as
   `thrown?`, cannot hide it, and a run that failed before it timed out counts as failed. A
-  timed-out thread is interrupted, but a loop that never checks for it keeps running. A
+  timed-out thread is interrupted after its outcome is captured, so an error caused by that
+  interrupt does not count as a test failure. A loop that never checks for it keeps running. A
   timed-out run also returns :watched, the test namespaces and `target`, and :busy-before, the threads that already ran their code before the tests, so
   [[stuck?]] can find a thread the tests started, such as a `future`. Given `watched-nss`, those
   namespaces are watched in place of `test-nss`."
@@ -153,12 +154,13 @@
         :killed-by @killed-by
         :test-ms @test-ms
         :output (str output)}
-       (do (.interrupt thread)
-           {:outcome (if @failed :failed :timeout)
-            :killed-by @killed-by
-            :thread thread
-            :watched watched
-            :busy-before busy-before})))))
+       (let [run {:outcome (if @failed :failed :timeout)
+                  :killed-by @killed-by
+                  :thread thread
+                  :watched watched
+                  :busy-before busy-before}]
+         (.interrupt thread)
+         run)))))
 
 (defonce ^:private instrument-options
   (atom {}))

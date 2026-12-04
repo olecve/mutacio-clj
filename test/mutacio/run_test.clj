@@ -1058,3 +1058,12 @@
       (if expected
         (is (thrown-with-msg? clojure.lang.ExceptionInfo expected (run/baseline shared-targets [] timeout)))
         (is (str/includes? (:note (run/baseline shared-targets [] timeout)) "every mutant runs every test"))))))
+
+(deftest timeout-does-not-count-an-interrupted-sleep-as-a-test-failure
+  (fixtures/with-project "recording-baseline"
+    (fn []
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:slow-plain? true})
+      (let [{:keys [outcome killed-by thread]} (run/run-tests '[mutacio.fixtures.target-test] 2000)]
+        (when thread (.join ^Thread thread 5000))
+        (is (= :timeout outcome))
+        (is (nil? killed-by))))))
