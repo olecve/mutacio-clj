@@ -1,12 +1,13 @@
 ---
 id: MC-0078
 title: "Finish a run whose last mutant gets stuck, and count the loop as caught"
-status: Review
+status: Done
 labels: ["run", "cache", "bug"]
 priority: high
 created_date: "2026-12-04"
 updated_date: "2026-12-04"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/28
 ---
 
 ## Description
