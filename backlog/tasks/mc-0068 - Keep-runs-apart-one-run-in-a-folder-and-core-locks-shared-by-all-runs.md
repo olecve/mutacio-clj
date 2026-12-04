@@ -24,7 +24,7 @@ take 1.5 times the cores, their tests slow down, and survivors can turn into tim
 
 ### Fix
 
-As [ADR 0011](../../docs/adr/0011-run-mutants-in-parallel-worker-jvms.md), "Isolation between runs", decides:
+As [ADR 0014](../../docs/adr/0014-keep-mutation-runs-apart.md), "Isolation between runs", decides:
 
 1. **One run in a folder.** The first step of each command, also `--apply` and `--restore`, takes a lock named by a hash
    of the canonical project path, in the lock folder, not in the project. A second command for the same folder stops

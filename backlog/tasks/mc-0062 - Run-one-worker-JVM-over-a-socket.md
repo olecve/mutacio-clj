@@ -17,7 +17,8 @@ references: []
 ### Problem
 
 The worker loop of MC-0061 runs in one JVM. It must run in a child JVM, with a protocol that the output of tests cannot
-break ([ADR 0011](../../docs/adr/0011-run-mutants-in-parallel-worker-jvms.md), "The protocol between the JVMs").
+break ([ADR 0012](../../docs/adr/0012-talk-to-workers-in-edn-over-a-loopback-socket.md), "The protocol between the
+JVMs").
 
 ### Fix
 

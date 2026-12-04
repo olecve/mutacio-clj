@@ -16,8 +16,8 @@ references: []
 
 ### Problem
 
-[ADR 0011](../../docs/adr/0011-run-mutants-in-parallel-worker-jvms.md) has a worker loop and a loop of the main JVM that
-send messages. They must work before any process starts, so that tests can drive them.
+[ADR 0012](../../docs/adr/0012-talk-to-workers-in-edn-over-a-loopback-socket.md) has a worker loop and a loop of the
+main JVM that send messages. They must work before any process starts, so that tests can drive them.
 
 ### Fix
 
