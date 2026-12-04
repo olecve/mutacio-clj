@@ -3,8 +3,9 @@ id: MC-0038
 title: "Accept a qualified function name as the target"
 status: Next
 labels: ["cli"]
+priority: high
 created_date: "2026-11-28"
-updated_date: "2026-11-28"
+updated_date: "2026-12-04"
 references: []
 ---
 
@@ -33,6 +34,16 @@ clojure -M:test:mutate my.app.core -d parse-line
 ```
 
 More `-d` options add to that name. `--apply` takes only a namespace, so a qualified name with `--apply` is an error.
+
+Several qualified names, also with `-s`, make one run of several targets, and names of one namespace make one target:
+
+```bash
+clojure -M:test:mutate my.a/f my.a/g my.b/h -s HEAD
+# my.a with -d f -d g, then my.b with -d h
+```
+
+Today `-d` takes only one named target, so an agent that wanted a few definitions of several namespaces split the run
+into one command for each namespace and wrote a script around them (feedback from a consumer project, 2026-12-04).
 
 ### Notes
 

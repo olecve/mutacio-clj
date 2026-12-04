@@ -17,7 +17,7 @@ references: []
 ### Problem
 
 A worker can get stuck, hang, crash or run out of memory. With N workers, this must not stop the run or lose an outcome
-([ADR 0011](../../docs/adr/0011-run-mutants-in-parallel-worker-jvms.md), "Failures").
+([ADR 0013](../../docs/adr/0013-supervise-the-worker-jvms.md), "Failures").
 
 ### Fix
 
