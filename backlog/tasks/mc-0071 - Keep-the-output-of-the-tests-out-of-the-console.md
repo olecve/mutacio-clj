@@ -1,7 +1,7 @@
 ---
 id: MC-0071
 title: "Keep the output of the tests out of the console"
-status: Idea
+status: Next
 labels: ["run", "report"]
 created_date: "2026-12-04"
 updated_date: "2026-12-04"

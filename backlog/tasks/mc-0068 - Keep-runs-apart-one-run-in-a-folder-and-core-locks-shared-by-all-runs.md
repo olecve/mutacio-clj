@@ -24,27 +24,49 @@ take 1.5 times the cores, their tests slow down, and survivors can turn into tim
 
 ### Fix
 
-As [ADR 0014](../../docs/adr/0014-keep-mutation-runs-apart.md), "Isolation between runs", decides:
+Build the guarantees of [ADR 0014](../../docs/adr/0014-keep-mutation-runs-apart.md) with file locks. The ADR states what
+the runs guarantee; this task settles how, in code, with a test for each case below.
 
-1. **One run in a folder.** The first step of each command, also `--apply` and `--restore`, takes a lock named by a hash
-   of the canonical project path, in the lock folder, not in the project. A second command for the same folder stops
-   with exit code 2 and a message to wait or use another worktree. A child JVM of `--jvm-per-target` gets the run id,
-   the token and the process id of its parent, takes no lock, and halts when its parent ends. This step needs no worker
-   JVM and can ship first. Tests: a second run, and an `--apply`, while a run holds the lock; a project folder that
-   cannot be written; `--jvm-per-target` with two targets; a parent killed with `kill -9`, whose child then halts.
-2. **The lock folder and registry.** `~/.cache/mutacio/locks/<host>/`, or `mutacio.lock-dir` or `MUTACIO_LOCK_DIR`. One
-   registry in each JVM holds each lock file open once, and counts a lock of its own JVM as taken. Tests: contention in
-   one JVM and from another process.
-3. **Core locks.** One for each core the JVM sees. Only workers take them, and a run in one JVM takes one. A run takes
-   at least one in one step, waits up to a set time, then starts one worker without a lock and says so. `--jobs auto`
-   takes at most half of the cores and no more than the free core locks, at least one. Tests: one core with `--jobs`,
-   two runs on two cores, a wait that ends.
-4. **The machine lock and the second run of a timeout.** Every worker of every run, also one without a core lock, holds
-   the machine lock as a shared lock. The second run of a timeout runs in one worker of its run, after the other workers
-   ended, and takes the machine lock as an exclusive lock, waiting up to a set time. When the time passes, the outcome
-   stays "timed out under load", goes to no cache, and the run exits 2. Tests: a second run that cannot be alone; a
-   worker of another run that tries to start during a second run, and waits.
-5. **A worker belongs to one run**, with the run id and token in every message, and is ended only through its own
-   `Process` object. This part goes with MC-0062 and MC-0063, and this task checks it with two runs at the same time.
+1. **One command in a folder.** The first step of each command, also `--apply` and `--restore`. Can ship first, with no
+   worker JVM.
+2. **The lock folder and a registry in each JVM.** `~/.cache/mutacio/locks/<host>/`, or `mutacio.lock-dir` or
+   `MUTACIO_LOCK_DIR`.
+3. **The budget of cores.** One lock for each core the JVM sees. `--jobs auto` takes at most half of the cores and no
+   more than the free share, at least one.
+4. **The machine lock and the second run of a timeout.**
+5. **A worker belongs to one run**, with MC-0062 and MC-0063, checked here with two runs at the same time.
+
+### Cases the code and its tests must handle
+
+Found by three review rounds of ADR 0014:
+
+- **No deadlock.** On one core, a run with `--jobs` must start a worker: the main JVM of `--jobs` takes no share of the
+  cores. Two runs on two cores must not each hold one lock while they wait for another: take what a run needs in one
+  step.
+- **Bounded waits.** A run that finds no free core waits up to a set time, then starts one worker without a lock and
+  says so. A wait for a lock is its own phase, not part of the start or load deadline of ADR 0013, so a worker that
+  waits behind a long second run of another run does not count as one that failed to start.
+- **Children keep the folder taken.** A child of `--jvm-per-target` or a worker takes no second folder lock, but the
+  folder must stay taken until the last process of the run ended. Watching the parent with `ProcessHandle/onExit` alone
+  leaves a gap after `kill -9`, since the system releases the parent's lock before the child sees the end: a suspended
+  child shows it. Each process of a run must hold something that a new command checks, such as a shared lock that every
+  process of the run holds on a second folder file, which a new command must get as exclusive. Test: suspend a child,
+  kill its parent, start a command, resume the child.
+- **`--apply` and `--restore`** take the folder lock before they read or write anything.
+- **Locks within one JVM.** `tryLock` throws `OverlappingFileLockException` for a lock that the same JVM holds, also a
+  second shared one, and closing a second channel to a file can release a lock on some systems. So one registry in each
+  JVM holds each file open once: an exclusive lock that the JVM holds counts as taken, and the shared machine lock keeps
+  a count of its holders in the JVM. Tests: contention in one JVM and from another process; two runs in different
+  folders in one JVM that both hold the shared machine lock.
+- **No upgrade of a lock.** A Java file lock cannot change from shared to exclusive. The worker of a second run of a
+  timeout stops its tests, releases its shared machine lock, and then tries for the exclusive one within the limit.
+  Test: a second run that succeeds, from a normal worker with a shared lock.
+- **The second run is alone, or its outcome stays open.** Every worker of every run holds the machine lock as shared,
+  also one with no core lock. Tests: a second run that cannot be alone keeps "timed out under load", no cache, exit 2; a
+  worker of another run that starts during a second run waits.
+- **Nothing in the project.** The folder lock is named by a hash of the canonical project path, in the lock folder.
+  Test: a project folder that cannot be written.
+- **The lock folder.** Per host, so a shared home folder does not join two machines. Needs `FileChannel` locks between
+  processes, such as on a local disk.
 
 <!-- SECTION:DESCRIPTION:END -->

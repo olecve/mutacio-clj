@@ -15,55 +15,53 @@ worktrees of the same project. A run never ends, uses or counts the workers of a
 
 ## Decision
 
-Keep each worker in one run, allow one command in each project folder, and share cores through locks between runs. The
-folder lock applies also without `--jobs`, needs no worker JVM and can ship first.
+Each run gives the guarantees below, and keeps them with file locks in a lock folder of its own, outside the project.
+This record states what the runs guarantee. MC-0068 holds the mechanics of the locks and the cases that tests must
+cover, since they depend on how the JDK and the system treat file locks, and are best settled in code.
 
-### Isolation between runs
+### Guarantees
 
 - **A worker belongs to one run.** Each run makes a random run id and token. A worker gets them on its standard input,
   connects only to the port of its own run, and sends both in every message. The main JVM closes a connection, and drops
   a message, without its own run id and token. The main JVM ends a worker only through the `Process` object that it
-  started, never by a search for processes by name or command line, and its shutdown hook ends only those. A worker that
-  loses the connection to its run halts, so a run that dies leaves no worker behind.
-- **One run in a folder.** A command takes a lock for the project folder as its first step, before the check for an
-  applied mutant, `--apply` or `--restore`, the load of the namespaces and the cache. The lock file is outside the
-  project, in the lock folder below, named by a hash of the canonical path of the project folder, so a project folder
-  that cannot be written, and a run with its cache elsewhere or with no cache, work as now. A second command for the
-  same folder stops at once, with exit code 2 and "Another mutacio run uses this folder. Wait for it, or run in another
-  worktree." Two runs in one folder would share the cache, the logs of the workers and the file guard, and an `--apply`
-  in the middle of a run would change the source under it. Runs in two worktrees have two folders, so they do not meet.
-  This lock applies also without `--jobs`. A child JVM of `--jvm-per-target`, and a worker, is part of the run of its
-  parent: it gets the run id and token, and takes no lock of the folder, since its parent holds it for the whole run. It
-  also gets the process id of its parent, and halts when that process ends (`ProcessHandle/onExit`), so a parent that is
-  killed with no shutdown hook, such as by `kill -9`, leaves no child at work in the folder after its lock is gone.
-- **Core locks shared by all runs.** The runs of one user on one machine share the cores through lock files, one for
-  each core the JVM sees (`availableProcessors`). Only workers take core locks. A run in one JVM, without `--jobs`,
-  takes one core lock for itself. The main JVM of `--jobs` takes none, since it mostly waits for messages. Before it
-  starts workers, a run takes at least one core lock in one step, so a run never holds a lock while it waits for
-  another, and two runs cannot block each other. When no core lock is free, the run waits for one, up to a set time, and
-  then starts one worker without a lock and says so, so a run never waits forever. `--jobs auto` takes at most half of
-  the cores, as ADR 0011 says, and no more than the core locks that are free, at least one.
-- **The lock folder.** It is `~/.cache/mutacio/locks/` followed by the host name, so runs on two machines with a shared
-  home folder do not share core locks. The system property `mutacio.lock-dir` and the environment variable
-  `MUTACIO_LOCK_DIR` set another folder, for example one that containers on one host share. The locks need a file system
-  that supports `FileChannel/tryLock` between processes, such as a local disk. In one JVM, a single lock registry holds
-  each lock file open once: `tryLock` throws `OverlappingFileLockException` for a lock that the same JVM holds, and
-  closing a second channel to the same file can release a lock on some systems, so the registry counts a lock of its own
-  JVM as taken without a second channel. The system releases the lock of a process that ends, also a crash.
-- **The machine lock.** Next to the core locks is one more lock file, the machine lock. Every worker of every run holds
-  it as a shared lock while it runs, also a worker that started without a core lock, and a run in one JVM holds it too.
-  Shared locks do not block each other, so this costs nothing in a normal run. A process takes it as an exclusive lock
-  only for the second run of a timeout, below, and the system gives that only when no other process holds it. While a
-  run holds it exclusive, a worker that starts waits, and the wait ends with the second run, which its own timeout
-  limits.
-- **The second run of a timeout.** A mutant that timed out runs again in one worker of its run, after the run has ended
-  its other workers. That worker takes the machine lock as an exclusive lock, so no other worker of any run, with or
-  without a core lock, runs during it. It waits for that lock up to a set time. When that time passes, the outcome stays
-  "timed out under load": it does not go to the cache, the report lists it apart, and the run gives exit code 2, so a
-  timeout that load may have caused never counts as a confirmed one. Core locks do not see programs that are not mutacio
-  runs, or JVMs that tests start, so the second run alone is the best that the run can do, and the report says this.
+  started, never by a search for processes by name or command line. A worker that loses its run halts, so a run that
+  dies leaves no worker behind.
+- **One command in a project folder.** As its first step, before the check for an applied mutant, `--apply`,
+  `--restore`, the load of the namespaces and the cache, a command makes sure that no other command works in the same
+  project folder. A second command for the folder stops at once, with exit code 2 and "Another mutacio run uses this
+  folder. Wait for it, or run in another worktree." This covers every process of a run: its children of
+  `--jvm-per-target` and its workers keep the folder taken until they all ended, also when the parent is killed with no
+  shutdown hook. Two runs in one folder would share the cache, the logs of the workers and the file guard, and an
+  `--apply` in the middle of a run would change the source under it. Runs in two worktrees have two folders, so they do
+  not meet. This applies also without `--jobs`, needs no worker JVM, and can ship first. Nothing is written in the
+  project for it, so a project folder that cannot be written, and a run with its cache elsewhere or with no cache, work
+  as now.
+- **One budget of cores for all runs.** The runs of one user on one machine share the cores the JVM sees. Workers of all
+  runs together use no more of them, and a run in one JVM counts as one. `--jobs auto` takes at most half of the cores,
+  as ADR 0011 says, and no more than the share that is free, at least one. Two runs cannot block each other while they
+  wait for cores.
+- **No wait is without end.** Each wait for a free core, or for the machine to itself, has a set limit. When the limit
+  passes, the run goes on with one worker and says so, or keeps the outcome as below. A wait for a lock is a phase of
+  its own: it does not count against the deadlines of [ADR 0013](0013-supervise-the-worker-jvms.md), so a worker that
+  waits behind another run is not a worker that failed to start.
+- **The second run of a timeout is alone, or its outcome stays open.** A mutant that timed out runs again in one worker
+  of its run, after the run has ended its other workers, while no worker of any run, with or without a share of the
+  cores, runs. When the run cannot have the machine to itself within the limit, the outcome stays "timed out under
+  load": it does not go to the cache, the report lists it apart, and the run gives exit code 2, so a timeout that load
+  may have caused never counts as a confirmed one. The locks do not see programs that are not mutacio runs, or JVMs that
+  tests start, so the second run alone is the best that the run can do, and the report says this.
 
-This is how a command gets its place on the machine, and how the second run of a timeout gets the machine to itself:
+### The means
+
+The locks live in `~/.cache/mutacio/locks/` followed by the host name, so runs on two machines with a shared home folder
+do not share them. The system property `mutacio.lock-dir` and the environment variable `MUTACIO_LOCK_DIR` set another
+folder, for example one that containers on one host share. They need a file system that supports `FileChannel` locks
+between processes, such as a local disk. The system releases the lock of a process that ends, also a crash, so a run
+that dies keeps no lock. A lock for the project folder is named by a hash of its canonical path. One lock for each core
+keeps the budget of cores, and one machine lock, shared while workers run and exclusive for the second run of a timeout,
+keeps that run alone.
+
+These are the steps of a command, from its place on the machine to the second run of a timeout:
 
 ```mermaid
 flowchart TD
