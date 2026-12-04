@@ -42,14 +42,29 @@ The test projects follow the same formatting and lint as our own code. They shar
 
 ## Mutation testing new code
 
-Every branch a change adds needs a test that fails when the branch breaks. Run the runner on the new code:
+Every branch a change adds needs a test that fails when the branch breaks. Run the runner on the new code only, in two
+steps:
 
 ```bash
-clojure -M:test:mutate mutacio.main -d test-namespaces --fresh
+# 1. The changed definitions against the namespace's own test file.
+nice clojure -M:test:mutate mutacio.main -d test-namespaces -t mutacio.main-test
+# 2. All tests, only for the definitions with survivors from step 1.
+nice clojure -M:test:mutate mutacio.main -d test-namespaces
 ```
 
-With no `-t`, it loads every test namespace under `test/`. Kill every mutant of the new code, or skip it with a reason.
-Delete `.mutate-cache/` after a check run if it is not wanted.
+With no `-t`, it loads every test namespace under `test/`, and its baseline alone takes about two minutes. All tests
+select a superset of the tests the own file has, so a mutant that step 1 kills is almost always killed in step 2 too. A
+survivor of step 1 that step 2 kills is one that only another namespace kills: give it a test in the own file, or a
+reason. Kill every mutant of the new code, or skip it with a reason.
+
+While you fix survivors, rerun the same command with `--iterate`. Any change to a file changes the cache key, so a plain
+rerun runs every mutant again. `--iterate` reuses the killed outcomes and runs only the touched definitions and the
+survivors. It also reuses a kill after the test that made it changed, so run step 1 once more without `--iterate` before
+a commit.
+
+Other sessions and agents share this machine. Run one mutation run at a time, under `nice`. A timeout counts as a kill,
+and a busy machine makes timeouts more likely, so check each timed-out mutant by hand. Delete `.mutate-cache/` after a
+check run if it is not wanted.
 
 With no target, `clojure -M:test:mutate --fresh` runs it on all of our code under `src/`, one namespace after the other.
 `run`, `cache`, `guard` and `git` have `:mutate/skip` in their `ns` forms, so it leaves them out.
