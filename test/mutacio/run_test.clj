@@ -684,12 +684,12 @@
                         "(def calls (atom 0))\n"
                         "(deftest again\n"
                         "  (when (= 1 (swap! calls inc))\n"
-                        "    (Thread/sleep 200)\n"
                         "    (again))\n"
+                        "  (Thread/sleep 200)\n"
                         "  (is true))\n"))
     (let [ms (get-in (run/run-tests ['mutacio.fixtures.again] 10000) [:test-ms 'mutacio.fixtures.again/again])]
-      (is (<= 200 ms) "the outer call, with its sleep before the inner call")
-      (is (< ms 400) "counted once, not with the inner call again"))
+      (is (<= 400 ms) "the outer call, with the inner call and its own sleep, 200 ms each")
+      (is (< ms 550) "counted once: the inner call again would make it about 600 ms"))
     (finally (remove-ns 'mutacio.fixtures.again))))
 
 (deftest plans-and-results-are-plain-data
