@@ -79,10 +79,12 @@
 
 (defn- tests-of [html] (text-of (html-between html "<h2>By test</h2>" "</section>")))
 
-(deftest page-shows-timeout-limits-and-stuck-tests-at-their-source
+(deftest page-shows-a-stuck-mutant-as-caught-at-its-source
   (let [text (-> [(mutant "label" 5 6 "if" "if-not" :timeout :timeout-ms 2400 :stuck? true)] summary page text-of)]
-    (is (str/includes? text "if to if-not: timeout. Its tests ran past 2400 ms. --timeout 7200 gives them more time."))
-    (is (str/includes? text "Its tests kept running after the timeout, so the run stopped here."))))
+    (is (str/includes? text "if to if-not: timeout. Its tests kept running after the timeout."))
+    (is (str/includes? text "An endless loop in a mutant is expected and counts as caught."))
+    (is (str/includes? text "Raise --timeout only if the tests are slow."))
+    (is (not (str/includes? text "so the run stopped here")))))
 
 (deftest page-shows-the-second-run-and-its-outcome
   (let [text (-> [(mutant "label" 5 6 "if" "if-not" :killed :retried? true :timeout-ms 7200)] summary page text-of)]

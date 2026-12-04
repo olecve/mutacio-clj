@@ -663,8 +663,9 @@
   the context's :guard after a mutant that loaded differs from the reference, the last
   snapshot with no change. A mutant that changed a file gets no outcome, and the context's
   :on-forget, when given, gets the mutant, so the cache drops what it held of it and the next
-  run runs it again. It is not listed as unreached."
-  [{:keys [guard]
+  run runs it again. It is not listed as unreached. A stuck final mutant does not stop the run
+  when neither `batch` nor the context's :more-mutants? leaves another mutant to run."
+  [{:keys [guard more-mutants?]
     :as context}
    batch]
   (loop [[mutant & more] batch
@@ -695,12 +696,14 @@
             (when-let [on-result (:on-result context)]
               (on-result result))
             (cond
-              stuck? {:results results
-                      :unreached more
-                      :stop-reason :stuck
-                      :stopped (str "the tests of the mutant at " (:row result) ":" (:col result) " " (:from result)
-                                    " still run after the timeout, and would disturb every later run. Fix the loop,"
-                                    " or raise --timeout.")}
+              (and stuck? (or (seq more) more-mutants?))
+              {:results results
+               :unreached more
+               :stop-reason :stuck
+               :stopped (str "the tests of the mutant at " (:row result) ":" (:col result) " " (:from result)
+                             " still run after the timeout, and would disturb every later run."
+                             " An endless loop in a mutant is expected and counts as caught."
+                             " Raise --timeout only if the tests are slow.")}
               restore-error {:results results
                              :unreached more
                              :stop-reason :restore-error
@@ -718,7 +721,7 @@
     (if (nil? batch)
       {:results results}
       (let [{:keys [stop-reason]
-             :as run} (run-batch context batch)
+             :as run} (run-batch (assoc context :more-mutants? (or (:more-mutants? context) (seq more))) batch)
             results (into results (:results run))]
         (if stop-reason
           (assoc run

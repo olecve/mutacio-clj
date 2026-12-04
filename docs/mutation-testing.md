@@ -96,13 +96,20 @@ when the line is long. For more, read the page that `--html FILE` writes.
 The default timeout is 1.5 times the unmutated test time, plus 2 s. For selected tests, it uses the larger of their plan
 check and the sum of their times in the baseline. This gives tests whose time varies, such as tests that start JVMs,
 more room. A mutant that passes that limit gets one more run with three times as long, if its threads end within the
-half-second grace. The second run decides whether it was caught, passed, or still timed out. A stuck run stops as
-before. `--timeout MS` sets an exact limit and gives a mutant no second run.
+half-second grace. The second run decides whether it was caught, passed, or still timed out. A stuck mutant stops the
+run only when another mutant is left to run, in this target or a later one. `--timeout MS` sets an exact limit and gives
+a mutant no second run.
 
-The console and the page's source view say which planted bugs ran again. Each timed-out bug shows its limit and a larger
-value to try, such as "Its tests ran past 2400 ms. --timeout 7200 gives them more time." Run again with that value and
-`--fresh` to tell a slow test from a loop. The cache keeps the second run's outcome, limit and retry flag. Updating the
-runner invalidates old cached timeouts, also with `--iterate`.
+The console and the page's source view say which planted bugs ran again. A timeout whose threads ended shows its limit
+and a larger value to try, such as "Its tests ran past 2400 ms. --timeout 7200 gives them more time." Run again with
+that value and `--fresh` to tell a slow test from a loop. The cache keeps the second run's outcome, limit and retry
+flag. Updating the runner invalidates old cached timeouts, also with `--iterate`.
+
+An endless loop in a planted bug is expected and counts as caught. Raise `--timeout` only if the tests are slow. A bug
+whose tests keep running after the timeout is listed under "Timed out". If it is the last bug left in the whole run, the
+run finishes with exit 0 when there are no gaps, or 1 when there are gaps. Its thread stays alive until it ends or the
+JVM exits. When other bugs are left, the run stops with exit 2 to keep the thread from disturbing them. The cache keeps
+the caught bug, so the next run runs the others.
 
 With no `-t`, the run loads every test namespace under `test/`; `-t` names them instead. The run exits 1 when there is a
 test gap; the [reference](reference.md#exit-codes) lists every exit code. Every option, what is not mutated, and when
@@ -179,15 +186,15 @@ Each run writes the outcomes to `.mutate-cache/<target-ns>.edn` after each plant
 reuses them:
 
 - **Resume.** A run that stopped early, or was killed, goes on where it ended. A planted bug whose tests kept running
-  runs again last, after every other one: if it loops again, the run stops there with nothing else lost. A function
-  whose tests keep running without any planted bug stops every run at the same place, until you fix those tests. `-d`
-  and `-s` runs share the cache with a full run.
-- **No change, no tests.** When every planted bug in scope is cached, the run reads the cache and runs no test. A plain
-  timeout is reused too; run with `--fresh` to give it another try.
+  counts as caught and is reused, so the next run runs the others. A function whose tests keep running without any
+  planted bug stops every run at the same place, until you fix those tests. `-d` and `-s` runs share the cache with a
+  full run.
+- **No change, no tests.** When every planted bug in scope is cached, the run reads the cache and runs no test. A
+  timeout is reused even when its tests stayed stuck; run with `--fresh` to give it another try.
 - **`--iterate`.** After you add tests or change code, run with `--iterate`: it keeps the caught planted bugs, and those
-  that did not compile, of each function whose text did not change, and runs the others, such as the gaps, the timeouts
-  and every planted bug of a function you edited. It says how many it kept. It trusts that those are still caught, so
-  run once without it before a merge: that run checks them again.
+  that did not compile, of each function whose text did not change, and runs the others, such as the gaps and every
+  planted bug of a function you edited. Timeouts, including stuck loops, are caught and kept too. It says how many it
+  kept. It trusts that those are still caught, so run once without it before a merge: that run checks them again.
 - **`--fresh`.** Runs every planted bug again and replaces the cache. It keeps the last run for the progress marks.
 
 Run one runner at a time on a target: each run writes the whole cache, so the last write wins.
@@ -245,9 +252,10 @@ rewrote with the same bytes may still be rewritten by each target.
 
 To keep the targets apart, give `--jvm-per-target`. Each target then runs in a JVM of its own, with the classpath and
 JVM options of the command. A target that stops early ends only its own JVM, and the run goes on with the next one, with
-exit 2 at the end. A target whose tests changed a file still stops the whole run, since every JVM works in the same
-folder. It takes longer, since each JVM starts and loads the code again. Run the same command with `--fresh` in the two
-modes to compare them: an outcome that differs shows a target that changes a later one.
+exit 2 at the end. A stuck last bug of a child finishes that child normally, even when later targets are left. A target
+whose tests changed a file still stops the whole run, since every JVM works in the same folder. It takes longer, since
+each JVM starts and loads the code again. Run the same command with `--fresh` in the two modes to compare them: an
+outcome that differs shows a target that changes a later one.
 
 Some namespaces should not be mutated, such as one that starts a server or that the tests use to run. Put `:mutate/skip`
 with the reason in its `ns` form, and a run with no target leaves it out and says why:

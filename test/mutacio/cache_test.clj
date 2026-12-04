@@ -370,12 +370,16 @@
         (is (= {"f/9:1/when->when-not" {:outcome :failed
                                         :place "p1"
                                         :trusted? true}
+                "f/9:5/<-><=" {:outcome :timeout
+                               :place "p5"
+                               :trusted? true}
                 "f/9:6/>->>=" {:outcome :timeout
                                :stuck? true
-                               :place "p6"}}
+                               :place "p6"
+                               :trusted? true}}
                (:results @(:entry store)))
             (str "caught and loop kept under new id, without its killing test and far kill mark; unviable gone from"
-                 " target dropped, gaps and timeout run again"))
+                 " target dropped, gaps run again"))
         (is (= {} (cache/cached-plans store))
             "plans of other sources dropped")
         (is (nil? (cache/run-note store nil ["f"])))))))
@@ -515,15 +519,15 @@
         (is (nil? (plan-message store ["f/9:9/new->old"]))
             "nothing reused, nothing to say")))))
 
-(deftest plan-run-runs-past-loop-again-after-every-other-mutant
+(deftest plan-run-reuses-a-past-stuck-timeout
   (with-old-cache
     (fn [file]
       (let [{:keys [reused to-run]} (cache/plan-run (open file {:make-key (key-of "s1")})
                                                     (map mutant ["f/1:1/when->when-not" "f/1:6/>->>="
                                                                  "f/9:9/new->old" "f/9:10/when->when-not"]))]
-        (is (= ["f/1:1/when->when-not"] (keys reused))
-            "loop never reused")
-        (is (= ["f/9:9/new->old" "f/9:10/when->when-not" "f/1:6/>->>="] (map :id to-run)))))))
+        (is (= #{"f/1:1/when->when-not" "f/1:6/>->>="} (set (keys reused)))
+            "a stuck timeout is caught")
+        (is (= ["f/9:9/new->old" "f/9:10/when->when-not"] (map :id to-run)))))))
 
 (deftest plan-run-says-why-it-reuses-nothing
   (with-old-cache
@@ -555,7 +559,7 @@
       (let [store (open file {:make-key (key-of "s2")
                               :current-places (constantly (assoc current-places "p4" "f/9:4/=->not="))
                               :iterate true})]
-        (is (= (str "Reused the last run's outcome for 2 of 4 mutants (1 caught, 1 did not compile), as --iterate"
+        (is (= (str "Reused the last run's outcome for 3 of 4 mutants (2 caught, 1 did not compile), as --iterate"
                     " asks; running the rest." trust-warning)
                (plan-message store ["f/9:1/when->when-not" "f/9:4/=->not=" "f/9:6/>->>=" "f/9:2/if->if-not"])))
         (is (= (str "The 1 mutant comes from the last run, as --iterate asks; the tests run once to find which tests"
@@ -577,7 +581,7 @@
             "same key resumes, also with --iterate")))))
 
 (deftest stop-note-matches-why-run-stopped
-  (is (str/includes? (cache/stop-note :stuck true) "the next run runs the rest, and this one last"))
+  (is (str/includes? (cache/stop-note :stuck true) "the next run runs the rest"))
   (is (= " The cache keeps the mutants that finished, but the next run stops here again until these tests stop looping."
          (cache/stop-note :plan-stuck true)))
   (is (= " The next run stops here again until these tests stop looping." (cache/stop-note :plan-stuck false))

@@ -151,16 +151,24 @@ coverage), and another timeout stays a timeout. The report and cache keep that i
 explicit `--timeout` gives a mutant no second run. The check for a kill by only another namespace's tests uses the
 second limit too.
 
-The console's "Timed out" section and the page's source view show the limit the tests passed and a `--timeout` value
-three times as large. For example: "Its tests ran past 2400 ms. --timeout 7200 gives them more time." This gives a slow
-test more time; it does not promise a loop will end. Run again with that value and `--fresh` to tell them apart.
+For a timeout whose threads ended, the console's "Timed out" section and the page's source view show the limit the tests
+passed and a `--timeout` value three times as large. For example: "Its tests ran past 2400 ms. --timeout 7200 gives them
+more time." This gives a slow test more time; it does not promise a loop will end. Run again with that value and
+`--fresh` to tell them apart.
 
-If a mutant's tests still run half a second after the timeout, the run stops, since a looping thread would disturb every
-later run. That counts a thread the tests or the target started during the run, such as a `future`, while it still runs
-their code when the half second ends. The runner finds such a thread by the code on its stack, so it misses a thread
-that runs only code of another namespace, a thread that ran the tests' or the target's code before the tests started,
-and a virtual thread, since the JVM does not list those. The report names the definitions whose mutants it did not
-reach, with how many. Run those with `-d` to get past it.
+If a mutant's tests still run half a second after the timeout, it is marked `:stuck? true`. An endless loop in a mutant
+is expected and counts as caught. Raise `--timeout` only if the tests are slow. When another mutant is left in the
+batch, target or a later target, the run stops with exit 2, since a looping thread would disturb it. The cache keeps the
+caught outcome, so the next run runs the others. When no mutant is left in the whole run, it finishes normally: the
+stuck mutant is a timeout, with no stop reason. The exit code is 0 with no gaps and 1 with gaps. Its thread stays alive
+until it ends or the JVM exits. With `--jvm-per-target`, each child is its own run, so its stuck final mutant does not
+stop it.
+
+The check counts a thread the tests or the target started during the run, such as a `future`, while it still runs their
+code when the half second ends. The runner finds such a thread by the code on its stack, so it misses a thread that runs
+only code of another namespace, a thread that ran the tests' or the target's code before the tests started, and a
+virtual thread, since the JVM does not list those. The report names the definitions whose mutants it did not reach, with
+how many. Run those with `-d` to get past it.
 
 ## Outcomes
 
@@ -276,11 +284,10 @@ The key is a hash of:
 - a hash of the runner's own sources: `mutacio/main.clj` and the other `mutacio/*.clj` files but the page, `html.clj`;
 - `-a` and `--timeout`.
 
-A run with the same key reuses each cached outcome, a plain timeout included, and runs only the other mutants. `-d` and
-`-s` runs share one cache. A mutant whose tests kept running after the timeout is never reused: the next run runs it
-again after every other mutant. When every mutant in scope of every target is cached under the same key, no test runs,
-the baseline included. If any target needs a baseline, one baseline records the calls for all targets. Another key makes
-the run start over. `--fresh` runs every mutant again.
+A run with the same key reuses each cached outcome, timeouts with or without stuck threads included, and runs only the
+other mutants. `-d` and `-s` runs share one cache. When every mutant in scope of every target is cached under the same
+key, no test runs, the baseline included. If any target needs a baseline, one baseline records the calls for all
+targets. Another key makes the run start over. `--fresh` runs every mutant again.
 
 An outcome found by the second run is cached as that outcome, with its second limit and retry flag. A second timeout is
 cached as a timeout. The hash of the runner's sources changes with the timeout rule, so timeouts cached by an older
@@ -288,11 +295,11 @@ runner cannot skip the second run, also with `--iterate`.
 
 ### Iterate
 
-`--iterate` needs only the same `-t` namespaces, runner and options. It reuses the killed and unviable outcomes by
-place. After a change, it runs the baseline, and it runs again every other mutant in scope: the mutants of the
-definitions the change touched, and the survivors, no-coverage and timed-out mutants of the others. A definition whose
-outcomes are all reused shows the tests the baseline saw call it. The cache keeps the test lists the report used, so a
-later run with no baseline still shows them.
+`--iterate` needs only the same `-t` namespaces, runner and options. It reuses the killed, timed-out and unviable
+outcomes by place. After a change, it runs the baseline, and it runs again every other mutant in scope: the mutants of
+the definitions the change touched, and the survivors and no-coverage mutants of the others. A definition whose outcomes
+are all reused shows the tests the baseline saw call it. The cache keeps the test lists the report used, so a later run
+with no baseline still shows them.
 
 On unchanged sources, `--iterate` resumes: it keeps reusing the outcomes it trusts and runs no baseline when nothing is
 left. It marks those outcomes `:trusted?` and drops the name of the test that caught them, and whether only a test of
@@ -355,6 +362,8 @@ run again.
 | 0    | The run finished, and no mutant survived or had no coverage. Timeouts and unviable mutants do not count. |
 | 1    | The run finished, and at least one mutant survived or had no coverage.                                   |
 | 2    | The run could not start, or it stopped early.                                                            |
+
+A stuck final timeout counts as caught. It does not make the run stop early.
 
 ## Code
 

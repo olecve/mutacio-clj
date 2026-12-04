@@ -1,7 +1,7 @@
 ---
 id: MC-0078
 title: "Finish a run whose last mutant gets stuck, and count the loop as caught"
-status: Next
+status: Review
 labels: ["run", "cache", "bug"]
 priority: high
 created_date: "2026-12-04"
@@ -41,3 +41,31 @@ Running such a mutant again in a worker JVM that can be ended, and going on with
 JVMs of milestone m-0 make possible. Feedback from an agent run of v0.1.4 on a consumer project.
 
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation
+
+- Pass whether later batches or targets have mutants left to the batch runner. A stuck final mutant stays a timeout with
+  `:stuck? true`, without a stop reason. Restore errors and file changes still stop the run.
+- Reuse stuck timeouts under the same cache key. Keep timeouts as caught outcomes with `--iterate`. `--fresh` runs them
+  again. A stopped run keeps the loop's caught outcome and runs the other mutants next time.
+- Use the same plain loop advice on the console and the HTML page. Explain that an endless loop in a mutant is expected
+  and caught. Name `--timeout` only for slow tests.
+- Add real runs for final loops with and without gaps, cache reuse, fresh and iterate, later batches and targets, and
+  child JVMs. Release and join looping test threads after each scenario.
+- Update the timeout, cache and exit-code docs.
+
+## Verification
+
+- `clojure -M:test`: 427 tests, 1,469 assertions, no failures or errors.
+- Six regression scenarios fail against the original source: 21 failed assertions, no errors. They cover final loops
+  with and without gaps, reuse without tests, iterate after a source change, the final target, and a child JVM.
+- `clojure -M:cljfmt check src test test-projects`: passed.
+- `clojure -M:clj-kondo --lint src test test-projects`: no errors or warnings.
+- `npm exec --yes prettier@3.9.9 -- --check "**/*.md"`: passed.
+- Mutation checks used every test namespace, then only the target's own test namespace with `-t`. All used `--fresh`.
+  - `mutacio.main`, `-d mutate-source -d mutate`: 29 of 29 killed in each run.
+  - `mutacio.report`, `-d test-run-note -d print-report`: 35 of 35 killed in each run.
+  - `mutacio.html`, `-d source-view`: 27 of 27 killed in each run.
+- No mutant survived or needed only another namespace's tests to catch it. The report's existing skip of `first -> last`
+  stays: any survivor is a valid example. The runner and cache remain excluded by their namespace skip reasons.
+- Deleted `.mutate-cache/` after the checks. No open work remains for this task.
