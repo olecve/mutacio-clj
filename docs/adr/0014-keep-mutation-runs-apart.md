@@ -33,14 +33,16 @@ folder lock applies also without `--jobs`, needs no worker JVM and can ship firs
   worktree." Two runs in one folder would share the cache, the logs of the workers and the file guard, and an `--apply`
   in the middle of a run would change the source under it. Runs in two worktrees have two folders, so they do not meet.
   This lock applies also without `--jobs`. A child JVM of `--jvm-per-target`, and a worker, is part of the run of its
-  parent: it gets the run id and token, and takes no lock of the folder, since its parent holds it for the whole run.
+  parent: it gets the run id and token, and takes no lock of the folder, since its parent holds it for the whole run. It
+  also gets the process id of its parent, and halts when that process ends (`ProcessHandle/onExit`), so a parent that is
+  killed with no shutdown hook, such as by `kill -9`, leaves no child at work in the folder after its lock is gone.
 - **Core locks shared by all runs.** The runs of one user on one machine share the cores through lock files, one for
   each core the JVM sees (`availableProcessors`). Only workers take core locks. A run in one JVM, without `--jobs`,
   takes one core lock for itself. The main JVM of `--jobs` takes none, since it mostly waits for messages. Before it
   starts workers, a run takes at least one core lock in one step, so a run never holds a lock while it waits for
   another, and two runs cannot block each other. When no core lock is free, the run waits for one, up to a set time, and
-  then starts one worker without a lock and says so, so a run never waits forever. `--jobs auto` takes the core locks
-  that are free, at least one.
+  then starts one worker without a lock and says so, so a run never waits forever. `--jobs auto` takes at most half of
+  the cores, as ADR 0011 says, and no more than the core locks that are free, at least one.
 - **The lock folder.** It is `~/.cache/mutacio/locks/` followed by the host name, so runs on two machines with a shared
   home folder do not share core locks. The system property `mutacio.lock-dir` and the environment variable
   `MUTACIO_LOCK_DIR` set another folder, for example one that containers on one host share. The locks need a file system
@@ -48,14 +50,20 @@ folder lock applies also without `--jobs`, needs no worker JVM and can ship firs
   each lock file open once: `tryLock` throws `OverlappingFileLockException` for a lock that the same JVM holds, and
   closing a second channel to the same file can release a lock on some systems, so the registry counts a lock of its own
   JVM as taken without a second channel. The system releases the lock of a process that ends, also a crash.
-- **The second run of a timeout.** A mutant that timed out runs again in a worker that holds the run's only core lock,
-  after the run has released the core locks of its other workers. It waits until no other run holds a core lock, up to a
-  set time. When that time passes, the outcome stays "timed out under load": it does not go to the cache, the report
-  lists it apart, and the run gives exit code 2, so a timeout that load may have caused never counts as a confirmed one.
-  Core locks do not see programs that are not mutacio runs, or JVMs that tests start, so the second run alone is the
-  best that the run can do, and the report says this.
+- **The machine lock.** Next to the core locks is one more lock file, the machine lock. Every worker of every run holds
+  it as a shared lock while it runs, also a worker that started without a core lock, and a run in one JVM holds it too.
+  Shared locks do not block each other, so this costs nothing in a normal run. A process takes it as an exclusive lock
+  only for the second run of a timeout, below, and the system gives that only when no other process holds it. While a
+  run holds it exclusive, a worker that starts waits, and the wait ends with the second run, which its own timeout
+  limits.
+- **The second run of a timeout.** A mutant that timed out runs again in one worker of its run, after the run has ended
+  its other workers. That worker takes the machine lock as an exclusive lock, so no other worker of any run, with or
+  without a core lock, runs during it. It waits for that lock up to a set time. When that time passes, the outcome stays
+  "timed out under load": it does not go to the cache, the report lists it apart, and the run gives exit code 2, so a
+  timeout that load may have caused never counts as a confirmed one. Core locks do not see programs that are not mutacio
+  runs, or JVMs that tests start, so the second run alone is the best that the run can do, and the report says this.
 
-This is how a command gets its place on the machine, and how the second run of a timeout gets the cores to itself:
+This is how a command gets its place on the machine, and how the second run of a timeout gets the machine to itself:
 
 ```mermaid
 flowchart TD
@@ -74,10 +82,10 @@ flowchart TD
   E --> J
   J --> K{"Did a mutant time out?"}
   K -- no --> Z["End: release every lock"]
-  K -- yes --> L["Release the core locks of the other workers"]
-  L --> M{"Does another run hold a core lock?"}
-  M -- no --> N["Run the mutant again in the one worker, and keep the new outcome"]
-  M -- yes --> O{"Did the set time pass?"}
+  K -- yes --> L["End the other workers of the run"]
+  L --> M{"Can the worker take the machine lock as exclusive?"}
+  M -- yes --> N["Run the mutant again in the one worker, no other worker runs, and keep the new outcome"]
+  M -- no --> O{"Did the set time pass?"}
   O -- no --> M
   O -- yes --> P["Keep the outcome timed out under load: no cache, listed apart, exit code 2"]
   N --> Z
