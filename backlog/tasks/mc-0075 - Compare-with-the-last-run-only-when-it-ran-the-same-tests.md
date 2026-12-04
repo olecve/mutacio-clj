@@ -1,12 +1,13 @@
 ---
 id: MC-0075
 title: "Compare with the last run only when it ran the same tests"
-status: Review
+status: Done
 labels: ["cache", "report", "bug"]
 priority: high
 created_date: "2026-12-04"
 updated_date: "2026-12-04"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/25
 ---
 
 ## Description
