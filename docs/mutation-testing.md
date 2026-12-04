@@ -82,8 +82,9 @@ mark.
 The tests' output stays out of the console: `*out*`, `*err*`, `System.out` and `System.err`, including writes to the
 process streams from threads the tests start. A failing baseline shows its kept output. A failed recording's note shows
 its first 20 lines. The runner's progress and report still print as usual. To see what the tests write as they run, add
-`--show-test-output`. A logging library that stored `System.err` or `System.out` when it started can still print to the
-console.
+`--show-test-output`. The runner points the process streams through itself, keeps test output and passes other output to
+the console. A logging library that stored the original `System.err` or `System.out` before the first run still writes
+straight to the console.
 
 A failed recording gets one more try. This also applies when it runs past a limit given with `--timeout`. If the second
 try passes, the run uses its record and test times. The console names the first failure's test and shows its output, or

@@ -45,37 +45,37 @@
               (.setContextClassLoader current loader)
               (f (fn [& args]
                    (fixtures/capture-console
-                    #(mutate/run-cli (concat ["--src-dir" "test-projects/test-output/src"
-                                              "--test-dir" "test-projects/test-output/test"] args)
-                                     (str (io/file dir "applied.edn"))
-                                     (str (io/file dir "cache"))))))
+                    #(fixtures/after-run (fn [] (mutate/run-cli (concat ["--src-dir" "test-projects/test-output/src"
+                                                                         "--test-dir" "test-projects/test-output/test"] args)
+                                                                (str (io/file dir "applied.edn"))
+                                                                (str (io/file dir "cache"))))))))
               (finally (.setContextClassLoader current previous)))))))))
 
 (deftest run-cli-keeps-test-output-out-of-the-console
   (with-output-project {}
     (fn [run]
-      (let [{:keys [result out err out-restored? err-restored?]} (run)]
+      (let [{:keys [result out err]} (run)]
         (is (= 1 result) out)
         (is (not (str/includes? out "test *out*")) out)
         (doseq [line test-output-lines]
           (is (not (str/includes? (str out err) line)) line))
-        (is (= "" err))
         (is (str/includes? out "Baseline passed"))
         (is (str/includes? out "[3/3]"))
         (is (str/includes? out "Survived:"))
         (is (str/includes? out "3 mutants: 2 killed, 1 survived"))
-        (is out-restored?)
-        (is err-restored?)))))
+        (is (str/includes? out "after run System.out"))
+        (is (= "after run System.err\n" err))))))
 
 (deftest run-cli-shows-kept-output-when-the-baseline-fails
   (with-output-project {:fail? true}
     (fn [run]
       (let [{:keys [result out err]} (run)]
         (is (= 2 result) out)
+        (is (str/includes? out "after run System.out"))
         (is (str/includes? out "The tests fail before any mutation; fix them first."))
         (doseq [line test-output-lines]
           (is (= 1 (count (filter #{line} (str/split-lines out)))) line))
-        (is (= "" err))))))
+        (is (= "after run System.err\n" err))))))
 
 (deftest run-cli-shows-the-start-of-kept-output-in-recording-failure-notes
   (with-output-project {:fail-recordings? true
@@ -89,7 +89,8 @@
         (is (str/includes? out "extra test line 0"))
         (is (not (str/includes? out "extra test line 24")))
         (is (str/includes? out "more lines of its output left out"))
-        (is (= "" err))))))
+        (is (str/includes? out "after run System.out"))
+        (is (= "after run System.err\n" err))))))
 
 (deftest run-cli-shows-test-output-on-request
   (with-output-project {}
@@ -98,6 +99,8 @@
         (is (= 1 result) out)
         (doseq [line test-output-lines]
           (is (str/includes? (str out err) line) line))
+        (is (str/includes? out "after run System.out"))
+        (is (str/includes? err "after run System.err"))
         (is (str/includes? out "3 mutants: 2 killed, 1 survived"))))))
 
 (deftest show-test-output-is-refused-with-apply

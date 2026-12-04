@@ -10,11 +10,12 @@
    [mutacio.parser :as parser]
    [rewrite-clj.zip :as z])
   (:import
-   (java.io ByteArrayOutputStream PrintStream Writer)
-   (java.nio.charset StandardCharsets)))
+   (java.io ByteArrayOutputStream OutputStream PrintStream Writer)
+   (java.nio ByteBuffer CharBuffer)
+   (java.nio.charset CodingErrorAction StandardCharsets)))
 
 (def ^:dynamic *show-test-output*
-  "Leave `*out*`, `*err*` and the process streams on the console during test runs when true."
+  "Keep the current destinations of `*out*`, `*err*` and the process streams during test runs when true."
   false)
 
 (defn load-text
@@ -120,40 +121,88 @@
     (flush [] (.flush stream))
     (close [] (.flush stream))))
 
-;; A run's tests can start a run of their own, as the runner's tests do. Each capture keeps the
-;; streams it replaced and gives them back when it ends. When a timed-out outer run ends before
-;; its inner run, the inner run gets the outer run's streams to give back in place of the outer
-;; run's capture, which no one reads any more.
 (defonce ^:private captures
-  (atom []))
+  (atom {:console nil
+         :installed? false
+         :open []
+         :pending {}}))
 
-(defn- capture-streams!
-  "Point the process streams at `stream` until [[release-streams!]] gets the same `stream`."
-  [^PrintStream stream]
+(defn- forward-bytes!
+  [channel bytes offset length]
   (locking captures
-    (swap! captures conj {:stream stream
-                          :out System/out
-                          :err System/err})
-    (System/setOut stream)
-    (System/setErr stream)))
+    (if-let [^PrintStream stream (get (peek (:open @captures)) channel)]
+      (.write stream ^bytes bytes (int offset) (int length))
+      (let [^bytes pending (get-in @captures [:pending channel] (byte-array 0))
+            input (doto (ByteBuffer/allocate (+ (alength pending) (int length)))
+                    (.put pending)
+                    (.put ^bytes bytes (int offset) (int length))
+                    (.flip))
+            output (CharBuffer/allocate (.remaining input))
+            decoder (doto (.newDecoder StandardCharsets/UTF_8)
+                      (.onMalformedInput CodingErrorAction/REPLACE)
+                      (.onUnmappableCharacter CodingErrorAction/REPLACE))
+            ^PrintStream console (get-in @captures [:console channel])]
+        ;; A byte write can end inside a UTF-8 character. Decode only the complete prefix.
+        (.decode decoder input output false)
+        (.flip output)
+        (let [tail (byte-array (.remaining input))]
+          (.get input tail)
+          (swap! captures assoc-in [:pending channel] tail))
+        (.print console (.toString output))))))
 
-(defn- release-streams!
-  "Give back the streams that the capture of `stream` replaced, or pass them to a capture that started after it."
-  [stream]
-  (locking captures
-    (let [open @captures
-          index (first (keep-indexed #(when (identical? (:stream %2) stream) %1) open))
-          {:keys [out err]} (open index)
-          later (subvec open (inc index))]
-      (if (seq later)
-        (reset! captures (into (subvec open 0 index)
-                               (map #(cond-> %
-                                       (identical? (:out %) stream) (assoc :out out)
-                                       (identical? (:err %) stream) (assoc :err err)))
-                               later))
-        (do (reset! captures (subvec open 0 index))
-            (System/setOut out)
-            (System/setErr err))))))
+(defn- forwarding-stream
+  [channel]
+  (PrintStream.
+   (proxy [OutputStream] []
+     (write
+       ([value] (forward-bytes! channel (byte-array [(unchecked-byte value)]) 0 1))
+       ([bytes offset length] (forward-bytes! channel bytes offset length)))
+     (flush []
+       (locking captures
+         (.flush ^PrintStream (or (get (peek (:open @captures)) channel) (get-in @captures [:console channel]))))))
+   true StandardCharsets/UTF_8))
+
+(defn- install-streams!
+  []
+  (when-not (:installed? @captures)
+    (swap! captures assoc :console {:out System/out
+                                    :err System/err} :installed? true)
+    (System/setOut (forwarding-stream :out))
+    (System/setErr (forwarding-stream :err))))
+
+(defn with-console
+  "Call `f` with `out` and `err` as the console for output outside a capture.
+
+  Install the forwarding process streams on first use. Later replacements of System.out or System.err stay in place."
+  [out err f]
+  (let [console (locking captures
+                  (install-streams!)
+                  (let [previous (:console @captures)]
+                    (swap! captures assoc :console {:out out
+                                                    :err err})
+                    previous))]
+    (try
+      (f)
+      (finally
+        (locking captures
+          (swap! captures assoc :console console))))))
+
+(defn with-process-streams
+  "Call `f` while the process streams write to `out` and `err`, also from other threads.
+
+  Captures nest: when `f` ends, the streams write to the last capture still open, or to the
+  console. Captures can end in any order."
+  [out err f]
+  (let [capture {:out out
+                 :err err}]
+    (locking captures
+      (install-streams!)
+      (swap! captures update :open conj capture))
+    (try
+      (f)
+      (finally
+        (locking captures
+          (swap! captures update :open #(filterv (fn [open] (not (identical? open capture))) %)))))))
 
 (defn run-tests
   "Run the test namespaces quietly in a thread of their own, and return {:outcome … :killed-by … :output … :thread …}.
@@ -171,9 +220,10 @@
   namespaces are watched in place of `test-nss`.
 
   Keep `*out*`, `*err*`, clojure.test output and both process streams in one UTF-8 buffer.
-  Restore the process streams on return, also after a timeout. With [[*show-test-output*]],
-  leave `*out*`, `*err*` and the process streams alone, and keep only the clojure.test output. A logger that stored a process stream before
-  the run still writes to that stream."
+  Forward the process streams to the last capture still open, or the console when none is open.
+  With [[*show-test-output*]], leave `*out*`, `*err*` and the process streams alone, and keep only
+  the clojure.test output. A logger that stored an original process stream before the first capture
+  still writes straight to the console."
   ([test-nss timeout-ms] (run-tests test-nss timeout-ms nil))
   ([test-nss timeout-ms tests] (run-tests test-nss timeout-ms tests nil))
   ([test-nss timeout-ms tests target] (run-tests test-nss timeout-ms tests target test-nss))
@@ -221,28 +271,26 @@
                                                     (apply t/run-tests test-nss)))
                                                 (if @failed :failed :passed)
                                                 (catch Throwable _ :failed)))))]
-     (try
-       (when-not show-test-output?
-         (capture-streams! stream))
-       (.setDaemon thread true)
-       (.start thread)
-       (.join thread (long timeout-ms))
-       (if (realized? result)
-         {:outcome @result
-          :killed-by @killed-by
-          :test-ms @test-ms
-          :output (.toString output StandardCharsets/UTF_8)}
-         (let [run {:outcome (if @failed :failed :timeout)
-                    :killed-by @killed-by
-                    :output (.toString output StandardCharsets/UTF_8)
-                    :thread thread
-                    :watched watched
-                    :busy-before busy-before}]
-           (interrupt-test-thread! thread)
-           run))
-       (finally
-         (when-not show-test-output?
-           (release-streams! stream)))))))
+     (letfn [(run-thread []
+               (.setDaemon thread true)
+               (.start thread)
+               (.join thread (long timeout-ms))
+               (if (realized? result)
+                 {:outcome @result
+                  :killed-by @killed-by
+                  :test-ms @test-ms
+                  :output (.toString output StandardCharsets/UTF_8)}
+                 (let [run {:outcome (if @failed :failed :timeout)
+                            :killed-by @killed-by
+                            :output (.toString output StandardCharsets/UTF_8)
+                            :thread thread
+                            :watched watched
+                            :busy-before busy-before}]
+                   (interrupt-test-thread! thread)
+                   run)))]
+       (if show-test-output?
+         (run-thread)
+         (with-process-streams stream stream run-thread))))))
 
 (defonce ^:private instrument-options
   (atom {}))

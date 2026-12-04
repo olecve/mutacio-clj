@@ -198,13 +198,15 @@ includes writes to the process streams from threads the tests start. The console
 fails. A failed recording's note shows only its first 20 lines. Passing tests and tests that kill a mutant print no
 output. The runner's progress lines and reports still print as usual.
 
-`--show-test-output` leaves `*out*`, `*err*` and both process streams on the console, so their output prints as the
-tests run. The reports of `clojure.test`, such as `FAIL` lines, stay kept, since each killed mutant would print them.
-The option also goes to each child of `--jvm-per-target`. `--apply` and `--restore` refuse it, as they refuse other run
-options.
+`--show-test-output` keeps the current destinations of `*out*`, `*err*` and both process streams, so their output prints
+as the tests run. In a nested run, process output still goes to an outer run that is keeping it. The reports of
+`clojure.test`, such as `FAIL` lines, stay kept, since each killed mutant would print them. The option also goes to each
+child of `--jvm-per-target`. `--apply` and `--restore` refuse it, as they refuse other run options.
 
-The process streams are restored after each test run, also after a timeout. A logging library that stored `System.err`
-or `System.out` when it started still writes to that stored stream, so its output can still reach the console.
+On the first capture, the runner points the process streams through itself. It keeps test output and passes other output
+to the console, also after a timeout. A logging library that stored the original `System.err` or `System.out` before the
+first run still writes straight to the console. If other code later replaces a process stream, the runner leaves that
+replacement in place.
 
 While a run goes, the console prints the number of tests and namespaces of the baseline and how long it took. With
 several targets, it also names the targets that share the baseline. Then it prints one line for each definition: its
