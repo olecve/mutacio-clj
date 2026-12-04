@@ -374,11 +374,13 @@
   definition could not be recorded, when something called it outside a test, when a test
   namespace orders its tests with `test-ns-hook`, when every test calls it anyway, and when its
   tests fail on their own, since one may rely on what an earlier test left behind. That last
-  check runs once for each definition, on the unmutated namespace, and its time sets the
-  subset's timeout unless one was given."
+  check runs once for each definition, on the unmutated namespace. The larger of its time and
+  the sum of the selected tests' baseline times sets the timeout unless one was given."
   [{:keys [target test-nss timeout-ms fixed-timeout? select? covered plans]} def-name]
   (let [{:keys [tests recorded reached-outside hooked? test-count]} covered
         def-tests (vec (sort (get tests def-name)))
+        ; the tests can run slower now than in this check, as tests that start JVMs do
+        baseline-ms (reduce + 0 (keep #(get-in covered [:test-ms %]) def-tests))
         decide (fn []
                  (cond
                    (or (not (contains? recorded def-name)) (contains? reached-outside def-name)) {:kind :every}
@@ -390,7 +392,9 @@
                              (stuck? run) {:kind :stuck}
                              (= :passed outcome) {:kind :subset
                                                   :tests def-tests
-                                                  :timeout-ms (if fixed-timeout? timeout-ms (default-timeout-ms ms))}
+                                                  :timeout-ms (if fixed-timeout?
+                                                                timeout-ms
+                                                                (default-timeout-ms (max ms baseline-ms)))}
                              :else {:kind :every}))))]
     (or (get @plans def-name)
         (get (swap! plans assoc def-name (decide)) def-name))))
@@ -467,8 +471,10 @@
   and after the original is back, since loading a form replaces the wrapper, with the options
   that [[with-instrument-recording]] recorded. A mutant that only a test of another namespace than
   the target's own test namespace, [[own-test-ns]], kills is returned with :own-tests-passed?, so
-  the report can tell a far kill from a near one. A first run that is still stuck skips the second."
-  [{:keys [target file test-nss timeout-ms]
+  the report can tell a far kill from a near one. A default timeout whose threads end within
+  the grace gets one more run with three times the limit. That run decides the outcome and
+  sets :retried? and :timeout-ms. A stuck run or an explicit timeout gets no retry."
+  [{:keys [target file test-nss timeout-ms fixed-timeout?]
     :as context}
    {:keys [form-loc wrapper]
     :as mutant}]
@@ -498,17 +504,23 @@
                             :outcome load-result
                             :at-load? true)
                      (let [mutant-timeout-ms (:timeout-ms plan timeout-ms)
+                           first-run (run-tests test-nss mutant-timeout-ms tests target)
+                           first-stuck (stuck? first-run)
+                           retry? (and (= :timeout (:outcome first-run)) (not fixed-timeout?) (not first-stuck))
+                           limit (if retry? (* 3 mutant-timeout-ms) mutant-timeout-ms)
                            {:keys [outcome killed-by]
-                            :as run} (run-tests test-nss mutant-timeout-ms tests target)
-                           stuck (stuck? run)
+                            :as run} (if retry? (run-tests test-nss limit tests target) first-run)
+                           stuck (if retry? (stuck? run) first-stuck)
                            own-ns (own-test-ns target test-nss)
                            own-run (when (and own-ns (= :failed outcome) (not stuck) killed-by
                                               (not= own-ns (ns-of-test killed-by)))
-                                     (own-tests-run context own-ns tests mutant-timeout-ms))]
+                                     (own-tests-run context own-ns tests limit))]
                        (cond-> (assoc mutant
                                       :outcome (if (and (= :passed outcome) (= :uncovered kind)) :no-coverage outcome)
                                       :killed-by killed-by
                                       :stuck? (or stuck (stuck? own-run)))
+                         (= :timeout outcome) (assoc :timeout-ms limit)
+                         retry? (assoc :retried? true :timeout-ms limit)
                          (= :passed (:outcome own-run)) (assoc :own-tests-passed? true))))]
         (try
           (load! (in-wrapper original))

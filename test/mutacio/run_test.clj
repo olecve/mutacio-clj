@@ -230,6 +230,103 @@
         (is (= {:kind :every} (run/test-plan (context (assoc covered :hooked? true)) "label"))
             "test-ns-hook runs every test")))))
 
+(deftest selected-timeout-uses-the-sum-of-larger-baseline-times
+  (fixtures/with-project "state-between-tests"
+    (fn []
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'state) 1)
+      (let [context {:test-nss ['mutacio.fixtures.target-test]
+                     :timeout-ms 100000
+                     :select? true
+                     :covered {:tests {"label" '#{mutacio.fixtures.target-test/labels
+                                                  mutacio.fixtures.target-test/needs-state}}
+                               :recorded #{"label"}
+                               :test-count 3
+                               :test-ms {'mutacio.fixtures.target-test/labels 20000
+                                         'mutacio.fixtures.target-test/needs-state 30000
+                                         'mutacio.fixtures.target-test/unselected 900000}}
+                     :plans (atom {})}]
+        (is (= 77000 (:timeout-ms (run/test-plan context "label"))))
+        (is (= 100000 (:timeout-ms (run/test-plan (assoc context :fixed-timeout? true :plans (atom {})) "label"))))))))
+
+(defn- retry-context [options]
+  (merge {:target 'mutacio.fixtures.target
+          :file "target.clj"
+          :test-nss ['mutacio.fixtures.target-test]
+          :timeout-ms 1000
+          :covered {}
+          :plans (atom {})}
+         options))
+
+(defn- retry-mutant [swap]
+  (first (filter #(= swap (:swap %)) (:selected (forms/scope (fixtures/target-of "retry-timeout") {})))))
+
+(defn- run-slow-once [settings options]
+  (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) settings)
+  (first (:results (run/run-batch (retry-context options) [(retry-mutant :body)]))))
+
+(deftest default-timeout-retries-a-slow-kill
+  (fixtures/with-project "retry-timeout"
+    (fn []
+      (let [result (run-slow-once {:slow-runs #{1}
+                                   :check? true} {})]
+        (is (= :failed (:outcome result)))
+        (is (= 'mutacio.fixtures.target-test/checks-width (:killed-by result)))
+        (is (true? (:retried? result)))
+        (is (= 3000 (:timeout-ms result)))
+        (is (= 2 @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))))))
+
+(deftest default-timeout-retries-a-slow-survivor-with-its-selected-tests
+  (fixtures/with-project "retry-timeout"
+    (fn []
+      (let [result (run-slow-once {:slow-runs #{1}}
+                                  {:plans (atom {"width" {:kind :subset
+                                                          :tests ['mutacio.fixtures.target-test/checks-width]
+                                                          :timeout-ms 1000}})})]
+        (is (= :passed (:outcome result)))
+        (is (true? (:retried? result)))
+        (is (nil? (:killed-by result)))
+        (is (= 2 @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))))))
+
+(deftest default-timeout-retry-keeps-no-coverage-for-a-pass
+  (fixtures/with-project "retry-timeout"
+    (fn []
+      (let [result (run-slow-once {:slow-runs #{1}} {:covered {:recorded #{"width"}}})]
+        (is (= :no-coverage (:outcome result)))
+        (is (true? (:retried? result)))))))
+
+(deftest default-timeout-retries-only-once-when-tests-still-take-too-long
+  (fixtures/with-project "retry-timeout"
+    (fn []
+      (let [result (run-slow-once {:always-slow? true} {})]
+        (is (= :timeout (:outcome result)))
+        (is (true? (:retried? result)))
+        (is (= 3000 (:timeout-ms result)))
+        (is (false? (:stuck? result)))
+        (is (= 2 @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))))))
+
+(deftest explicit-timeout-gets-no-retry
+  (fixtures/with-project "retry-timeout"
+    (fn []
+      (let [result (run-slow-once {:slow-runs #{1}} {:fixed-timeout? true})]
+        (is (= :timeout (:outcome result)))
+        (is (= 1000 (:timeout-ms result)))
+        (is (nil? (:retried? result)))
+        (is (= 1 @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))))))
+
+(deftest retry-checks-for-a-far-kill-with-the-longer-limit
+  (fixtures/with-namespaces "retry-timeout"
+    '[mutacio.fixtures.target mutacio.fixtures.target-test mutacio.fixtures.page-test]
+    (fn []
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:delay-ms 1400})
+      (let [result (first (:results (run/run-batch
+                                     (retry-context {:test-nss '[mutacio.fixtures.page-test mutacio.fixtures.target-test]})
+                                     [(retry-mutant :number)])))]
+        (is (= :failed (:outcome result)))
+        (is (= 'mutacio.fixtures.page-test/checks-page-width (:killed-by result)))
+        (is (true? (:retried? result)))
+        (is (true? (:own-tests-passed? result)))
+        (is (= 1 @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))))))
+
 (deftest coverage-notices-a-test-ns-hook
   (fixtures/with-project "test-ns-hook"
     (fn []
@@ -276,7 +373,7 @@
       (let [release @(ns-resolve 'mutacio.fixtures.target-test 'release)
             source (fixtures/target-of "loop-until-done")]
         (try
-          (let [{:keys [stopped unreached stop-reason]}
+          (let [{:keys [stopped unreached stop-reason results]}
                 (binding [*out* (java.io.StringWriter.)]
                   (run/run-all {:target 'mutacio.fixtures.target
                                 :file "target.clj"
@@ -289,6 +386,7 @@
             (is (str/starts-with? stopped "the tests of the mutant at 2:16 body still run after the timeout")
                 "message names position and operator")
             (is (= :stuck stop-reason))
+            (is (= [[:timeout true nil]] (map (juxt :outcome :stuck? :retried?) results)))
             (is (= ["true"] (map :from unreached))
                 "later mutant at same position left unreached"))
           (finally (reset! release true)))))))

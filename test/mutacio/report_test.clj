@@ -441,6 +441,49 @@
     (is (not (str/includes? (report-of {:mutants [(assoc timed-out :stuck? true)]}) "kept running"))
         "without cache next run does not know of loop")))
 
+(deftest report-keeps-the-limit-and-retry-with-every-outcome
+  (let [results (mapv #(hash-map :def "f" :outcome % :retried? true :timeout-ms 7200)
+                      [:failed :passed :no-coverage :timeout])
+        mutants (:mutants (report/summarize {:defs-in-scope ["f"]
+                                             :results results}))]
+    (is (= [[:killed true 7200] [:survived true 7200] [:survived true 7200] [:timeout true 7200]]
+           (map (juxt :outcome :retried? :timeout-ms) mutants)))))
+
+(deftest report-gives-a-larger-timeout-for-each-timed-out-mutant
+  (let [mutant {:def "slow"
+                :row 1
+                :col 2
+                :from "f"
+                :to "g"
+                :outcome :timeout
+                :timeout-ms 2400}]
+    (is (str/includes? (report-of {:mutants [mutant]})
+                       "Its tests ran past 2400 ms. --timeout 7200 gives them more time."))
+    (is (str/includes? (report-of {:mutants [(assoc mutant :retried? true :timeout-ms 7200)]})
+                       (str "Its tests ran again after the default timeout. "
+                            "Its tests ran past 7200 ms. --timeout 21600 gives them more time.")))))
+
+(deftest report-shows-outcomes-found-by-a-second-run
+  (let [mutant {:def "slow"
+                :row 1
+                :col 2
+                :from "f"
+                :to "g"
+                :outcome :killed
+                :retried? true
+                :timeout-ms 7200}
+        output (report-of {:mutants [mutant]})]
+    (is (str/includes? output "Ran again after the default timeout:\n  1:2  f -> g  in slow"))
+    (is (str/includes? output "killed. Its tests ran again after the default timeout, with a limit of 7200 ms."))
+    (is (not (str/includes? (report-of {}) "Ran again after the default timeout:")))))
+
+(deftest test-run-note-leaves-ordinary-runs-without-a-note
+  (is (nil? (report/test-run-note {:outcome :killed
+                                   :timeout-ms 2400})))
+  (is (nil? (report/test-run-note {:outcome :timeout})))
+  (is (nil? (report/test-run-note {:outcome :survived
+                                   :retried? true}))))
+
 (deftest report-counts-gaps-closed-since-last-run
   (is (str/includes? (report-of {:progress {:closed ["f/1:1/when->when-not" "f/2:1/if->if-not"]
                                             :new 1

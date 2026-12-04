@@ -79,6 +79,21 @@
 
 (defn- tests-of [html] (text-of (html-between html "<h2>By test</h2>" "</section>")))
 
+(deftest page-shows-timeout-limits-and-stuck-tests-at-their-source
+  (let [text (-> [(mutant "label" 5 6 "if" "if-not" :timeout :timeout-ms 2400 :stuck? true)] summary page text-of)]
+    (is (str/includes? text "if to if-not: timeout. Its tests ran past 2400 ms. --timeout 7200 gives them more time."))
+    (is (str/includes? text "Its tests kept running after the timeout, so the run stopped here."))))
+
+(deftest page-shows-the-second-run-and-its-outcome
+  (let [text (-> [(mutant "label" 5 6 "if" "if-not" :killed :retried? true :timeout-ms 7200)] summary page text-of)]
+    (is (str/includes? text "if to if-not: killed. Its tests ran again after the default timeout, with a limit of 7200 ms."))
+    (is (not (str/includes? text "Its tests kept running after the timeout")))))
+
+(deftest page-shows-the-limit-after-both-runs-time-out
+  (is (str/includes? (-> [(mutant "label" 5 6 "if" "if-not" :timeout :retried? true :timeout-ms 7200)] summary page text-of)
+                     (str "Its tests ran again after the default timeout. "
+                          "Its tests ran past 7200 ms. --timeout 21600 gives them more time."))))
+
 (defn- row-numbers [html] (map second (re-seq #"<span class=\"no\">([^<]*)</span>" html)))
 
 (deftest context-rows-climb-enclosing-forms-to-definition

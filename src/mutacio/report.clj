@@ -86,7 +86,8 @@
      :score (when (pos? scored) (double (/ (:killed counts) scored)))
      :covered-score (when (pos? covered) (double (/ (:killed counts) covered)))
      :mutants (mapv #(-> %
-                         (select-keys [:id :def :row :col :end-row :end-col :from :swap :at-load? :own-tests-passed?])
+                         (select-keys [:id :def :row :col :end-row :end-col :from :swap :at-load? :own-tests-passed?
+                                       :retried? :timeout-ms])
                          (assoc :to (pr-str (:to %))
                                 :outcome (outcome-key (:outcome %)))
                          (cond->
@@ -202,6 +203,18 @@
   (format "%d mutants: %d killed, %d survived, %d no coverage, %d unviable, %d timed out."
           mutants killed survived no-coverage unviable timeout))
 
+(defn test-run-note
+  "Describe a mutant's timeout or second run, or return nil when neither has a recorded limit."
+  [{:keys [outcome timeout-ms retried?]}]
+  (when timeout-ms
+    (cond
+      (= :timeout outcome)
+      (str (when retried? "Its tests ran again after the default timeout. ")
+           "Its tests ran past " timeout-ms " ms. --timeout " (* 3 timeout-ms) " gives them more time.")
+
+      retried?
+      (str "Its tests ran again after the default timeout, with a limit of " timeout-ms " ms."))))
+
 (defn print-report
   "Print the console report of `summary`: the counts, what was not mutated, the survivors, far kills, and the score.
 
@@ -237,9 +250,16 @@
                :as mutant} shown]
         (print-head mutant)
         (println (str "      " (str/trim (nth source-lines (dec row) ""))))
+        (when-let [run-note (test-run-note mutant)]
+          (println (str "      " run-note)))
         (when (and stuck? cached?)
           (println (str "      Its tests kept running after the timeout, so the run stopped here. The next run runs it"
                         " again, after every other mutant.")))))
+    (when-let [retried (seq (filter #(and (:retried? %) (not= :timeout (:outcome %))) mutants))]
+      (println "\nRan again after the default timeout:")
+      (doseq [mutant retried]
+        (print-head mutant)
+        (println (str "      " (name (:outcome mutant)) ". " (test-run-note mutant)))))
     (when-let [far (seq (filter #(and (= :killed (:outcome %)) (:own-tests-passed? %)) mutants))]
       (println (str "\nKilled only by the tests of other namespaces, not by " target "-test:"))
       (doseq [{:keys [def row col from to killed-by]} far]

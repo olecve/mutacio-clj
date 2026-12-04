@@ -378,6 +378,13 @@
                (for [{:keys [from to outcome]} gaps]
                  [:span {:class "sub"} [:span] [:span]
                   (str from " to " to ": " (if (= :no-coverage outcome) "never run" "not caught") "\n")])
+               (for [{:keys [from to outcome stuck?]
+                      :as mutant} here
+                     :let [run-note (report/test-run-note mutant)]
+                     :when run-note]
+                 [:span {:class "sub"} [:span] [:span]
+                  (str from " to " to ": " (name outcome) ". " run-note
+                       (when stuck? " Its tests kept running after the timeout, so the run stopped here.") "\n")])
                (for [{:keys [from to reason]} ignored]
                  [:span {:class "sub ignored"} [:span] [:span] (str from " to " to ": ignored, " reason "\n")])))]]]))
 
