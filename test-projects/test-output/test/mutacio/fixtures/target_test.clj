@@ -18,6 +18,8 @@
   (when (:long-output? @settings)
     (doseq [n (range 25)]
       (.println System/err (str "extra test line " n))))
+  (when (:wide-char? @settings)
+    (.write ^java.io.Writer *out* (int 0x10041)))
   (when-let [ms (:sleep-ms @settings)]
     (Thread/sleep ms))
   (is (not (:fail? @settings)))

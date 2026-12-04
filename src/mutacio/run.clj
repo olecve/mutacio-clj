@@ -110,7 +110,7 @@
     (write
       ([value]
        (cond
-         (number? value) (.print stream (char value))
+         (number? value) (.print stream (unchecked-char value))
          (string? value) (.print stream ^String value)
          :else (.print stream ^chars value)))
       ([value offset length]
@@ -119,6 +119,32 @@
                         (String. ^chars value offset length)))))
     (flush [] (.flush stream))
     (close [] (.flush stream))))
+
+;; A run's tests can start a run of their own, as the runner's tests do. When the outer run times
+;; out, the inner one can end after it, so each run puts back the streams of the runs still open.
+(defonce ^:private captures
+  (atom {:console nil
+         :open []}))
+
+(defn- capture-streams!
+  "Point the process streams at `stream` until [[release-streams!]] gets the same `stream`."
+  [^PrintStream stream]
+  (locking captures
+    (let [{:keys [open]} @captures]
+      (when (empty? open)
+        (swap! captures assoc :console [System/out System/err]))
+      (swap! captures update :open conj stream)
+      (System/setOut stream)
+      (System/setErr stream))))
+
+(defn- release-streams!
+  "Point the process streams at the last capture still open, or at the console when none is."
+  [stream]
+  (locking captures
+    (let [{:keys [console open]} (swap! captures update :open #(filterv (fn [s] (not (identical? s stream))) %))
+          [^PrintStream out ^PrintStream err] (if-let [last-open (peek open)] [last-open last-open] console)]
+      (System/setOut out)
+      (System/setErr err))))
 
 (defn run-tests
   "Run the test namespaces quietly in a thread of their own, and return {:outcome … :killed-by … :output … :thread …}.
@@ -152,8 +178,6 @@
          output (ByteArrayOutputStream.)
          stream (PrintStream. output true StandardCharsets/UTF_8)
          writer (output-writer stream)
-         out System/out
-         err System/err
          show-test-output? *show-test-output*
          console-out (if show-test-output? *out* writer)
          console-err (if show-test-output? *err* writer)
@@ -190,8 +214,7 @@
                                                 (catch Throwable _ :failed)))))]
      (try
        (when-not show-test-output?
-         (System/setOut stream)
-         (System/setErr stream))
+         (capture-streams! stream))
        (.setDaemon thread true)
        (.start thread)
        (.join thread (long timeout-ms))
@@ -209,8 +232,8 @@
            (interrupt-test-thread! thread)
            run))
        (finally
-         (System/setOut out)
-         (System/setErr err))))))
+         (when-not show-test-output?
+           (release-streams! stream)))))))
 
 (defonce ^:private instrument-options
   (atom {}))

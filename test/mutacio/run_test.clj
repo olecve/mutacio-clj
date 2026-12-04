@@ -41,6 +41,32 @@
         (is out-restored?)
         (is err-restored?)))))
 
+;; Writer.write(int) writes the low 16 bits of any int, so 0x10041 is "A".
+(deftest run-tests-keeps-a-wide-char-write-as-a-plain-writer-does
+  (fixtures/with-project "test-output"
+    (fn []
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:wide-char? true})
+      (let [{:keys [result]} (fixtures/capture-console #(run/run-tests '[mutacio.fixtures.target-test] 10000))]
+        (is (= :passed (:outcome result)) (:output result))
+        (is (str/includes? (:output result) "A"))))))
+
+(deftest run-tests-restores-the-console-when-a-nested-run-ends-after-the-outer-one
+  (fixtures/with-project "test-output"
+    (fn []
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:sleep-ms 2000})
+      (load-string (str "(ns mutacio.fixtures.nested-test (:require [clojure.test :refer [deftest]] [mutacio.run :as run]))"
+                        "(deftest nested (run/run-tests '[mutacio.fixtures.target-test] 60000))"))
+      (try
+        (dotimes [_ 5]
+          (let [{:keys [out-restored? err-restored?]}
+                (fixtures/capture-console
+                 #(let [result (run/run-tests '[mutacio.fixtures.nested-test] 200)]
+                    (.join ^Thread (:thread result) 5000)
+                    (is (= :timeout (:outcome result)))))]
+            (is out-restored?)
+            (is err-restored?)))
+        (finally (remove-ns 'mutacio.fixtures.nested-test))))))
+
 (deftest load-outcome-tells-unviable-from-killed
   (fixtures/sample-ns 'mutacio.fixtures.load)
   (try
