@@ -4,7 +4,7 @@ title: "Run mutants in parallel"
 status: Idea
 labels: ["run"]
 milestone: m-0
-dependencies: ["MC-0063", "MC-0058"]
+dependencies: ["MC-0063", "MC-0077"]
 created_date: "2026-11-28"
 updated_date: "2026-12-03"
 references: []

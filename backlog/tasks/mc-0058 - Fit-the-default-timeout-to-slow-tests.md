@@ -1,10 +1,9 @@
 ---
 id: MC-0058
 title: "Fit the default timeout to slow tests"
-status: Idea
+status: Done
 labels: ["run", "bug"]
 priority: high
-milestone: m-0
 dependencies: ["MC-0062"]
 created_date: "2026-12-03"
 updated_date: "2026-12-04"
@@ -16,9 +15,9 @@ references:
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
 
-**First part done in [#26](https://github.com/olecve/mutacio-clj/pull/26):** the default timeout, a second run of a
-timed-out mutant with three times the limit, and the message. The second run alone, under the load of other runs, comes
-with the parallel runs of milestone m-0 (ADR 0011 and ADR 0014).
+**Done in [#26](https://github.com/olecve/mutacio-clj/pull/26):** the default timeout, a second run of a timed-out
+mutant with three times the limit, and the message. The second run alone, under the load of other runs, is MC-0077, in
+milestone m-0.
 
 ### Problem
 

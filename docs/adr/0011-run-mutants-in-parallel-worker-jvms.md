@@ -78,7 +78,7 @@ cache, the reports and the progress. So no state is shared.
   the line of a definition when its batch ends, so the lines of N workers do not mix.
 - **Timeouts.** An explicit `--timeout` keeps its meaning. The default timeout of a plan allows for the load of N
   workers. With `--jobs` greater than 1, a mutant that timed out runs again at the end, alone, before its outcome counts
-  (MC-0058). So the load cannot turn a survivor into a timeout, and hide a gap. Until that second run, the timeout does
+  (MC-0077). So the load cannot turn a survivor into a timeout, and hide a gap. Until that second run, the timeout does
   not go to the cache, so a run that stops before it, such as on Ctrl-C, runs the mutant again next time.
   [ADR 0014](0014-keep-mutation-runs-apart.md) sets the core lock rules for this second run.
 - **File guard.** The main JVM takes the snapshot after all the workers started, and checks the folder after each
@@ -160,7 +160,7 @@ PIT does this: it starts a new JVM for the mutants of each class.
 - Bad, because each mutant needs a round trip, and a worker makes the plan of a definition again when its mutants go to
   different workers.
 
-Measure it against batches after the timeouts and N workers ship together (MC-0058 and MC-0016).
+Measure it against batches after the timeouts and N workers ship together (MC-0077 and MC-0016).
 
 ### Threads and queues of the JDK for the actors (chosen)
 
@@ -198,7 +198,7 @@ Rejected because there are only N readers, so platform threads cost nothing that
 
 - ADR 0010 keeps the command, the namespace skip, the reports of each target and the exit code. Its last step, child
   JVMs for the targets at the same time, is replaced by this record.
-- MC-0054, now done, provides the record of coverage that the first worker sends. MC-0016 is `--jobs N`. MC-0058 is part
+- MC-0054, now done, provides the record of coverage that the first worker sends. MC-0016 is `--jobs N`. MC-0077 is part
   of it.
 - `--jvm-per-target` stays, for isolation of each target.
 - A run with `--jobs N` uses about N times the memory of one JVM.
@@ -222,7 +222,7 @@ The backlog milestone "Parallel worker JVMs" (`m-0`) holds these steps, one pull
    changes for the user (MC-0060).
 2. One record of coverage and of the time of each test for all targets, in one JVM. It saves a baseline for each target
    (MC-0054, now done).
-3. Timeouts under load, with a second run of a timed-out mutant (MC-0058), and N workers, the batches by cost, the
+3. Timeouts under load, with a second run of a timed-out mutant (MC-0077), and N workers, the batches by cost, the
    progress for each definition, the file guard after each result, and the memory and core flags (MC-0016). These ship
    in the same release.
 4. Measure as the Confirmation says, and decide the default (MC-0064).
@@ -253,7 +253,9 @@ locks (MC-0068) are in [ADR 0014](0014-keep-mutation-runs-apart.md).
   [MC-0064](../../backlog/tasks/mc-0064%20-%20Measure-jobs-and-choose-the-default.md),
   [MC-0016](../../backlog/tasks/mc-0016%20-%20Run-mutants-in-parallel.md),
   [MC-0054](../../backlog/tasks/mc-0054%20-%20Share-one-baseline-across-targets.md),
-  [MC-0058](../../backlog/tasks/mc-0058%20-%20Fit-the-default-timeout-to-slow-tests.md),
+  [MC-0058](../../backlog/tasks/mc-0058%20-%20Fit-the-default-timeout-to-slow-tests.md) (done: the default timeout and
+  the second run),
+  [MC-0077](../../backlog/tasks/mc-0077%20-%20Run-a-timed-out-mutant-again-alone-under-the-load-of-other-runs.md),
   [MC-0059](../../backlog/tasks/mc-0059%20-%20Require-JDK-21-and-drop-the-JDK-17-workaround.md).
 - The code that the design changes: `run-all`, `run-mutant`, `test-plan`, `coverage` and `baseline` in
   [`src/mutacio/run.clj`](../../src/mutacio/run.clj); `mutate`, `mutate-source`, `this-jvm` and `copy-output` in
