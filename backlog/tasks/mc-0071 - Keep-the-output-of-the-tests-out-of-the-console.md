@@ -1,11 +1,12 @@
 ---
 id: MC-0071
 title: "Keep the output of the tests out of the console"
-status: Review
+status: Done
 labels: ["run", "report"]
 created_date: "2026-12-04"
 updated_date: "2026-12-04"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/29
 ---
 
 ## Description
