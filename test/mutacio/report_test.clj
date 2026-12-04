@@ -427,19 +427,34 @@
                        "No coverage, no test calls them through their var: a (new), b (still open), c\n")
         "one new gap makes function new")))
 
-(deftest report-explains-loop-it-reuses
+(deftest report-counts-a-stuck-mutant-as-caught
   (let [timed-out {:def "f"
                    :row 1
                    :col 2
                    :from "f"
                    :to "g"
-                   :outcome :timeout}]
-    (is (str/includes? (report-of {:mutants [(assoc timed-out :stuck? true)]} {:cached? true})
-                       (str "  1:2  f -> g  in f\n      (f)\n      Its tests kept running after the timeout, so the run"
-                            " stopped here. The next run runs it again, after every other mutant.\n")))
-    (is (not (str/includes? (report-of {:mutants [timed-out]} {:cached? true}) "kept running")))
-    (is (not (str/includes? (report-of {:mutants [(assoc timed-out :stuck? true)]}) "kept running"))
-        "without cache next run does not know of loop")))
+                   :outcome :timeout
+                   :timeout-ms 300}
+        output (report-of {:mutants [(assoc timed-out :stuck? true)]})]
+    (is (str/includes? output "Timed out:"))
+    (is (str/includes? output "Its tests kept running after the timeout."))
+    (is (str/includes? output "An endless loop in a mutant is expected and counts as caught."))
+    (is (str/includes? output "Raise --timeout only if the tests are slow."))
+    (is (not (str/includes? output "Stopped early:")))
+    (is (not (str/includes? output "--timeout 900")))
+    (is (not (str/includes? (report-of {:mutants [timed-out]}) "kept running")))))
+
+(deftest report-keeps-the-stop-when-a-stuck-mutant-leaves-others
+  (let [output (report-of {:mutants [{:def "f"
+                                      :row 1
+                                      :col 2
+                                      :from "f"
+                                      :to "g"
+                                      :outcome :timeout
+                                      :stuck? true}]
+                           :stopped "the tests would disturb every later run"})]
+    (is (str/includes? output "An endless loop in a mutant is expected and counts as caught."))
+    (is (str/includes? output "Stopped early: the tests would disturb every later run"))))
 
 (deftest report-keeps-the-limit-and-retry-with-every-outcome
   (let [results (mapv #(hash-map :def "f" :outcome % :retried? true :timeout-ms 7200)

@@ -1030,7 +1030,7 @@
 
 (def ^:private looping-tests (fixtures/tests-of "loop-until-done"))
 
-(deftest run-runs-mutant-whose-tests-kept-running-again-last
+(deftest run-reuses-a-stuck-timeout-and-runs-the-rest-next-time
   (fixtures/with-temp-dir
     (fn [dir]
       (fixtures/with-project "loop-until-done"
@@ -1041,23 +1041,174 @@
             (try
               (let [[first-run first-output] (run)
                     _ (reset! release true)
-                    [second-run second-output] (run)
-                    [third-run third-output] (run)]
-                (is (str/ends-with? (:stopped first-run)
-                                    (str "The cache keeps the mutants that finished, so the next run runs the rest,"
-                                         " and this one last.")))
+                    [second-run second-output] (run)]
+                (is (= 2 (report/exit-code first-run)))
+                (is (= :stuck (:stop-reason first-run)))
                 (is (= [["done?/2:16/body->nil" :timeout true]]
                        (map (juxt :id :outcome :stuck?) (:mutants first-run))))
-                (is (str/includes? first-output "The next run runs it again, after every other mutant."))
-                (is (not (str/includes? second-output "Reused"))
-                    "loop not reused")
-                (is (= [["done?/2:16/body->nil" :survived nil] ["done?/2:16/true->false" :survived nil]]
-                       (map (juxt :id :outcome :stuck?) (:mutants second-run)))
-                    "mutant that no longer loops gets its real outcome")
+                (is (str/includes? first-output "An endless loop in a mutant is expected and counts as caught."))
+                (is (str/includes? first-output "the next run runs the rest."))
+                (is (str/includes? second-output "Reused the last run's outcome for 1 of 2 mutants"))
+                (is (= [["done?/2:16/body->nil" :timeout true] ["done?/2:16/true->false" :survived nil]]
+                       (map (juxt :id :outcome :stuck?) (:mutants second-run))))
                 (is (nil? (:stopped second-run)))
-                (is (str/includes? third-output "All 2 mutants come from the last run, so no test runs."))
-                (is (= (:totals second-run) (:totals third-run))))
+                (is (= 1 (report/exit-code second-run))))
               (finally (reset! release true)))))))))
+
+(defn- with-last-loop [f]
+  (fixtures/with-namespaces "last-loop"
+    '[mutacio.fixtures.target mutacio.fixtures.other mutacio.fixtures.target-test mutacio.fixtures.other-test]
+    (fn []
+      (let [release @(ns-resolve 'mutacio.fixtures.target-test 'release)
+            threads @(ns-resolve 'mutacio.fixtures.target-test 'threads)
+            loader (clojure.lang.DynamicClassLoader. (clojure.lang.RT/baseLoader))
+            current (Thread/currentThread)
+            previous (.getContextClassLoader current)]
+        (doseq [dir ["src" "test"]]
+          (.addURL loader (-> (io/file "test-projects/last-loop" dir) .toURI .toURL)))
+        (try
+          (.setContextClassLoader current loader)
+          (f)
+          (finally
+            (.setContextClassLoader current previous)
+            (reset! release true)
+            (doseq [^Thread thread @threads]
+              (.join thread 2000)
+              (is (not (.isAlive thread)) "the looping test thread ended"))))))))
+
+(defn- run-last-loop [options]
+  (run-cached (fixtures/target-of "last-loop") (:file options) (fixtures/tests-of "last-loop")
+              (merge {:timeout 300} (dissoc options :file))))
+
+(deftest last-stuck-mutant-finishes-with-no-gaps
+  (with-last-loop
+    (fn []
+      (let [[summary output] (run-last-loop {:defs ["done?"]})]
+        (is (= 0 (report/exit-code summary)))
+        (is (= 1 (get-in summary [:totals :timeout])))
+        (is (true? (:stuck? (first (:mutants summary)))))
+        (is (nil? (:stopped summary)))
+        (is (nil? (:stop-reason summary)))
+        (is (empty? (:unreached summary)))
+        (is (str/includes? output "Timed out:"))
+        (is (str/includes? output "An endless loop in a mutant is expected and counts as caught."))
+        (is (not (str/includes? output "Stopped early:")))))))
+
+(deftest last-stuck-mutant-finishes-with-a-gap
+  (with-last-loop
+    (fn []
+      (let [[summary] (run-last-loop {})]
+        (is (= 1 (report/exit-code summary)))
+        (is (= [1 1] ((juxt :no-coverage :timeout) (:totals summary))))
+        (is (nil? (:stopped summary)))
+        (is (nil? (:stop-reason summary)))))))
+
+(deftest last-stuck-mutant-is-reused-without-running-tests
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (with-last-loop
+        (fn []
+          (let [options {:file (io/file dir "target.edn")
+                         :defs ["done?"]}
+                [first-run] (run-last-loop options)
+                runs @(ns-resolve 'mutacio.fixtures.target-test 'runs)
+                ran @runs
+                [second-run output] (run-last-loop options)]
+            (is (= 0 (report/exit-code second-run)))
+            (is (= ran @runs))
+            (is (= first-run (without-progress second-run)))
+            (is (str/includes? output "The 1 mutant comes from the last run"))
+            (is (str/includes? output "so no test runs."))))))))
+
+(deftest fresh-runs-a-cached-stuck-timeout-again
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (with-last-loop
+        (fn []
+          (let [options {:file (io/file dir "target.edn")
+                         :defs ["done?"]}
+                _ (run-last-loop options)
+                runs @(ns-resolve 'mutacio.fixtures.target-test 'runs)
+                ran @runs
+                [summary output] (run-last-loop (assoc options :fresh true))]
+            (is (= 0 (report/exit-code summary)))
+            (is (< ran @runs))
+            (is (str/includes? output "Running every mutant again, as --fresh asks."))
+            (is (true? (:stuck? (first (:mutants summary)))))))))))
+
+(deftest iterate-keeps-a-stuck-timeout-after-sources-change
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (with-last-loop
+        (fn []
+          (let [file (io/file dir "target.edn")
+                _ (run-last-loop {:file file
+                                  :defs ["done?"]})
+                runs @(ns-resolve 'mutacio.fixtures.target-test 'runs)
+                ran @runs
+                [summary output] (run-cached (str (fixtures/target-of "last-loop") "\n") file
+                                             (fixtures/tests-of "last-loop")
+                                             {:timeout 300
+                                              :defs ["done?"]
+                                              :iterate true})]
+            (is (= 0 (report/exit-code summary)))
+            (is (= (inc ran) @runs) "only the baseline runs")
+            (is (true? (:stuck? (first (:mutants summary)))))
+            (is (str/includes? output "--iterate trusts the caught outcomes"))))))))
+
+(defn- run-loop-targets [dir targets & [options]]
+  (let [code (atom nil)
+        output (with-out-str
+                 (reset! code (mutate/mutate targets
+                                             '[mutacio.fixtures.target-test mutacio.fixtures.other-test]
+                                             (merge {:timeout 300
+                                                     :guard-root nil
+                                                     :report (str dir)} options))))]
+    [@code output]))
+
+(deftest last-mutant-of-first-target-still-stops-the-run
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (with-last-loop
+        (fn []
+          (let [[code output] (run-loop-targets dir '[mutacio.fixtures.target mutacio.fixtures.other])
+                summary (edn/read-string (slurp (io/file dir "mutacio.fixtures.target.edn")))]
+            (is (= 2 code) output)
+            (is (= :stuck (:stop-reason summary)))
+            (is (str/includes? output "Stopped early:"))
+            (is (not (.exists (io/file dir "mutacio.fixtures.other.edn"))))))))))
+
+(deftest last-mutant-of-last-target-finishes-the-run
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (with-last-loop
+        (fn []
+          (let [[code output] (run-loop-targets dir '[mutacio.fixtures.other mutacio.fixtures.target])
+                summary (edn/read-string (slurp (io/file dir "mutacio.fixtures.target.edn")))]
+            (is (= 1 code) output)
+            (is (nil? (:stopped summary)))
+            (is (nil? (:stop-reason summary)))
+            (is (= 1 (get-in summary [:totals :timeout])))
+            (is (.exists (io/file dir "mutacio.fixtures.other.edn")))))))))
+
+(deftest last-stuck-mutant-finishes-when-later-target-is-cached
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (with-last-loop
+        (fn []
+          (let [options {:timeout 300
+                         :guard-root nil
+                         :cache-dir (str (io/file dir "cache"))}
+                _ (binding [*out* (StringWriter.)]
+                    (mutate/mutate '[mutacio.fixtures.other]
+                                   '[mutacio.fixtures.target-test mutacio.fixtures.other-test] options))
+                [code output] (run-loop-targets dir '[mutacio.fixtures.target mutacio.fixtures.other] options)
+                summary (edn/read-string (slurp (io/file dir "mutacio.fixtures.target.edn")))]
+            (is (= 1 code) output)
+            (is (nil? (:stopped summary)))
+            (is (nil? (:stop-reason summary)))
+            (is (= 1 (get-in summary [:totals :timeout])))
+            (is (.exists (io/file dir "mutacio.fixtures.other.edn")))))))))
 
 (deftest stopped-run-without-cache-promises-no-resume
   (fixtures/with-project "loop-until-done"
@@ -1070,7 +1221,7 @@
                                                                looping-source
                                                                ['mutacio.fixtures.target-test]
                                                                {:timeout 300})))]
-            (is (str/ends-with? (:stopped @summary) "or raise --timeout."))
+            (is (str/ends-with? (:stopped @summary) "Raise --timeout only if the tests are slow."))
             (is (not (str/includes? output "The next run runs it again"))
                 "no cache, no promise in timed-out list"))
           (finally (reset! release true)))))))
@@ -1668,3 +1819,30 @@
                      (is (= 1 (mutate/mutate-in-children jvm '[mutacio.fixtures.target mutacio.fixtures.other]
                                                          '[mutacio.fixtures.target-test] {}))))]
         (is (not (str/includes? output "Warning: -t leaves out")))))))
+
+(deftest each-child-finishes-on-its-own-stuck-last-mutant
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [jvm {:java (str (io/file (System/getProperty "java.home") "bin" "java"))
+                 :jvm-options []
+                 :classpath (str/join File/pathSeparator
+                                      [(-> (io/file "test-projects/last-loop/src") .getAbsolutePath)
+                                       (-> (io/file "test-projects/last-loop/test") .getAbsolutePath)
+                                       (mutate/absolute-classpath (System/getProperty "java.class.path"))])
+                 :dir (str dir)}
+            reports (io/file dir "reports")
+            code (atom nil)
+            output (with-out-str
+                     (reset! code (mutate/mutate-in-children jvm
+                                                             '[mutacio.fixtures.target mutacio.fixtures.other]
+                                                             '[mutacio.fixtures.target-test mutacio.fixtures.other-test]
+                                                             {:timeout 1000
+                                                              :report (str reports)})))
+            first-run (edn/read-string (slurp (io/file reports "mutacio.fixtures.target.edn")))
+            last-run (edn/read-string (slurp (io/file reports "mutacio.fixtures.other.edn")))]
+        (is (= 1 @code) output)
+        (is (= 1 (get-in first-run [:totals :timeout])))
+        (is (true? (:stuck? (last (:mutants first-run)))))
+        (is (nil? (:stopped first-run)))
+        (is (nil? (:stop-reason first-run)))
+        (is (= 0 (report/exit-code last-run)))))))

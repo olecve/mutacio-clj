@@ -1299,3 +1299,51 @@
                         @watched))
             (is (= {'mutacio.fixtures.other-test/labels 12} (:test-ms covered)))
             (is (str/includes? note "Every mutant now runs all 1 test, and none"))))))))
+
+(defn- with-looping-batch [f]
+  (fixtures/with-project "last-loop"
+    (fn []
+      (let [release @(ns-resolve 'mutacio.fixtures.target-test 'release)
+            threads @(ns-resolve 'mutacio.fixtures.target-test 'threads)
+            context {:target 'mutacio.fixtures.target
+                     :file "target.clj"
+                     :test-nss ['mutacio.fixtures.target-test]
+                     :timeout-ms 200
+                     :fixed-timeout? true
+                     :covered {}
+                     :plans (atom {})}
+            selected (:selected (forms/scope (fixtures/target-of "last-loop") {}))]
+        (try
+          (f context selected)
+          (finally
+            (reset! release true)
+            (doseq [^Thread thread @threads]
+              (.join thread 2000)
+              (is (not (.isAlive thread)) "the looping test thread ended"))))))))
+
+(deftest run-batch-finishes-on-a-stuck-final-mutant
+  (with-looping-batch
+    (fn [context selected]
+      (let [{:keys [results stopped stop-reason unreached]}
+            (run/run-batch context (filter #(= "done?" (:def %)) selected))]
+        (is (= [[:timeout true]] (map (juxt :outcome :stuck?) results)))
+        (is (nil? stopped))
+        (is (nil? stop-reason))
+        (is (empty? unreached))))))
+
+(deftest run-all-stops-when-a-later-batch-is-left
+  (with-looping-batch
+    (fn [context selected]
+      (let [{:keys [results stop-reason unreached]} (run/run-all context (reverse selected))]
+        (is (= [[:timeout true]] (map (juxt :outcome :stuck?) results)))
+        (is (= :stuck stop-reason))
+        (is (= ["gap"] (map :def unreached)))))))
+
+(deftest run-batch-stops-when-a-later-target-is-left
+  (with-looping-batch
+    (fn [context selected]
+      (let [{:keys [results stop-reason unreached]}
+            (run/run-batch (assoc context :more-mutants? true) (filter #(= "done?" (:def %)) selected))]
+        (is (= [[:timeout true]] (map (juxt :outcome :stuck?) results)))
+        (is (= :stuck stop-reason))
+        (is (empty? unreached))))))

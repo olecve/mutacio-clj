@@ -122,9 +122,10 @@
   IDEs, and the swap, lock and backup files of editors do not count.
 
   [[mutate]] supplies `prepared` scope and cache data and a `baseline-result` shared by the
-  targets. A direct call prepares its own scope and runs a baseline when needed."
+  targets, and `more-mutants?` says whether a later target has mutants left to run. A direct
+  call prepares its own scope and runs a baseline when needed."
   [target file source test-nss {:keys [defs since timeout report html all-tests cache fresh iterate guard-root prepared
-                                       baseline-result]}]
+                                       baseline-result more-mutants?]}]
   (let [{:keys [defs-in-scope loaded-once const-defs other-forms selected ignored store def-names baseline?
                 reused to-run message]}
         (or prepared (prepare-source file source {:defs defs
@@ -163,6 +164,7 @@
                  :covered covered
                  :plans plans
                  :guard file-guard
+                 :more-mutants? more-mutants?
                  :on-result (fn [result]
                               (cache/record! store result @plans note)
                               (progress/record! progress result))
@@ -198,8 +200,7 @@
                                   :report report
                                   :since since
                                   :source-lines (str/split-lines source)
-                                  :target target
-                                  :cached? (some? @(:file store))})
+                                  :target target})
     (cache/finish! store (into {} (map (juxt (comp places :id) :outcome)) (:mutants summary)) report-plans)
     (when report
       (spit report (with-out-str (pprint/pprint (assoc summary
@@ -282,17 +283,20 @@
                                 (shared-baseline (into (array-map) (map (fn [{:keys [target prepared]}]
                                                                           [target (:def-names prepared)])) jobs)
                                                  test-nss (assoc options :guard-root guard-root)))
-              summaries (reduce (fn [done {:keys [target file source options prepared]}]
-                                  (let [summary (mutate-source target file source test-nss
+              summaries (reduce (fn [done [{:keys [target file source options prepared]} & later]]
+                                  ; a stuck mutant stops the run only when a later target has mutants to run
+                                  (let [more-mutants? (some (comp seq :to-run :prepared) later)
+                                        summary (mutate-source target file source test-nss
                                                                (assoc options
                                                                       :prepared prepared
-                                                                      :baseline-result baseline-result))
+                                                                      :baseline-result baseline-result
+                                                                      :more-mutants? more-mutants?))
                                         done (conj done [target summary])]
                                     (if (= 2 (report/exit-code summary))
                                       (reduced done)
                                       done)))
                                 []
-                                jobs)]
+                                (take-while seq (iterate rest jobs)))]
           (when-not one-target?
             (print-totals summaries))
           (apply max (map (comp report/exit-code second) summaries)))))))

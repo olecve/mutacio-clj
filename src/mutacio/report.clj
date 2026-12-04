@@ -204,26 +204,29 @@
           mutants killed survived no-coverage unviable timeout))
 
 (defn test-run-note
-  "Describe a mutant's timeout or second run, or return nil when neither has a recorded limit."
-  [{:keys [outcome timeout-ms retried?]}]
-  (when timeout-ms
-    (cond
-      (= :timeout outcome)
-      (str (when retried? "Its tests ran again after the default timeout. ")
-           "Its tests ran past " timeout-ms " ms. --timeout " (* 3 timeout-ms) " gives them more time.")
+  "Describe a mutant's stuck tests, timeout or second run, or return nil when none applies."
+  [{:keys [outcome timeout-ms retried? stuck?]}]
+  (if stuck?
+    (str "Its tests kept running after the timeout. An endless loop in a mutant is expected and counts as caught."
+         " Raise --timeout only if the tests are slow.")
+    (when timeout-ms
+      (cond
+        (= :timeout outcome)
+        (str (when retried? "Its tests ran again after the default timeout. ")
+             "Its tests ran past " timeout-ms " ms. --timeout " (* 3 timeout-ms) " gives them more time.")
 
-      retried?
-      (str "Its tests ran again after the default timeout, with a limit of " timeout-ms " ms."))))
+        retried?
+        (str "Its tests ran again after the default timeout, with a limit of " timeout-ms " ms.")))))
 
 (defn print-report
   "Print the console report of `summary`: the counts, what was not mutated, the survivors, far kills, and the score.
 
   The survivors on the first 10 lines show the line before and after each swap. `source-lines` are the target's lines,
   `since` is the ref of `-s` or nil, `target` names the namespace for the example --apply command and its test namespace, `report` and
-  `html` are the files of `-r` and `--html`, or nil, and `cached?` is true when the run keeps a cache."
+  `html` are the files of `-r` and `--html`, or nil."
   [{:keys [definitions not-mutated not-covered loaded-once const-defs other-forms unreached totals score
            covered-score mutants ignored stopped note progress]}
-   {:keys [source-lines since target cached?]
+   {:keys [source-lines since target]
     :as options}]
   (let [survivors (filter #(= :survived (:outcome %)) mutants)
         def-tag (fn [def-name]
@@ -246,15 +249,12 @@
             :let [shown (filter #(= outcome (:outcome %)) mutants)]
             :when (seq shown)]
       (println (str "\n" title ":"))
-      (doseq [{:keys [row stuck?]
+      (doseq [{:keys [row]
                :as mutant} shown]
         (print-head mutant)
         (println (str "      " (str/trim (nth source-lines (dec row) ""))))
         (when-let [run-note (test-run-note mutant)]
-          (println (str "      " run-note)))
-        (when (and stuck? cached?)
-          (println (str "      Its tests kept running after the timeout, so the run stopped here. The next run runs it"
-                        " again, after every other mutant.")))))
+          (println (str "      " run-note)))))
     (when-let [retried (seq (filter #(and (:retried? %) (not= :timeout (:outcome %))) mutants))]
       (println "\nRan again after the default timeout:")
       (doseq [mutant retried]

@@ -247,23 +247,23 @@
   #{:survived :no-coverage})
 
 (defn- kept-by-iterate?
-  "True when --iterate keeps a cached outcome: caught, or unviable, which no test changes; a loop is kept to run it last."
-  [{:keys [outcome stuck?]}]
-  (or (contains? #{:failed :unviable} outcome) (true? stuck?)))
+  "Return true when --iterate keeps a cached outcome: caught, or unviable, which no test changes."
+  [{:keys [outcome]}]
+  (contains? #{:failed :unviable :timeout} outcome))
 
 (defn- iterate-results
   "Return the outcomes of `old-results` that --iterate keeps, under the id each mutant has now, by `current-places`.
 
   `current-places` maps the :place of each mutant the target has now to its id. An outcome whose
-  place no mutant has now is dropped, and a kept one that is no loop is marked :trusted? and loses the name of the
+  place no mutant has now is dropped. A kept one is marked :trusted? and loses the name of the
   test that caught it, which may be gone, and whether the target's own tests passed, which may have changed."
   [old-results current-places]
   (into {}
-        (keep (fn [[_ {:keys [place stuck?]
+        (keep (fn [[_ {:keys [place]
                        :as result}]]
                 (when-let [id (get current-places place)]
                   (when (kept-by-iterate? result)
-                    [id (cond-> result (not stuck?) (-> (dissoc :killed-by :own-tests-passed?) (assoc :trusted? true)))]))))
+                    [id (-> result (dissoc :killed-by :own-tests-passed?) (assoc :trusted? true))]))))
         old-results))
 
 (def ^:private key-parts
@@ -279,13 +279,13 @@
 
   - the same key: every outcome;
   - `iterate`, with the same test namespaces, runner and options: the caught and unviable ones
-    and the loops, for each mutant whose definition's text and place in it are the same, by
+    for each mutant whose definition's text and place in it are the same, by
     `current-places`, also when the sources changed. `current-places` is called only then;
   - `fresh`, or another key: none.
 
   An outcome --iterate kept is marked :trusted?, and only another run with `iterate` reuses it.
-  A loop is kept only to run it last, never reused. Only a resumed run keeps the test plans and
-  the notes. The outcomes the last run reported, by place, are kept as :previous for the
+  Only a resumed run keeps the test plans and notes. The outcomes the last run reported, by
+  place, are kept as :previous for the
   progress. Their sorted test namespace symbols and -a setting are kept as :previous-tests;
   an old cache without them cannot be compared.
 
@@ -329,7 +329,7 @@
   "Say what this run reuses of the last one, or why it reuses nothing, or nil when there was no last run."
   [{:keys [mode key old-key]} reused to-run]
   (let [reused-count (count reused)
-        caught (->> reused vals (filter #(= :failed (:outcome %))) count)
+        caught (->> reused vals (filter #(contains? #{:failed :timeout} (:outcome %))) count)
         changed (keep (fn [[part words]] (when (not= (get old-key part) (get key part)) words)) key-parts)
         trust-note (when (some :trusted? (vals reused))
                      (str " --iterate trusts the caught outcomes, though the code changed; a run without it checks"
@@ -353,24 +353,21 @@
                  "; running the rest." trust-note))))
 
 (defn plan-run
-  "Split `selected` into the outcomes this run reuses, by mutant id, and the mutants it runs, a past loop last.
+  "Split `selected` into the outcomes this run reuses, by mutant id, and the mutants it runs.
 
   Return {:reused {id outcome} :to-run [mutant …] :message …}, where the message says what was
   reused, or is nil. An outcome only --iterate trusts runs again without `iterate`, so a plain
-  run checks it. A mutant whose tests kept running in a past run runs again after every
-  other one, so a loop that comes back stops the run with nothing else lost."
+  run checks it. A stuck timeout is caught and reused too."
   [{:keys [entry iterate]
     :as store}
    selected]
   (let [results (:results @entry)
         reused (into {}
-                     (keep #(when-let [{:keys [stuck? trusted?]
+                     (keep #(when-let [{:keys [trusted?]
                                         :as result} (get results (:id %))]
-                              (when (and (not stuck?) (or iterate (not trusted?))) [(:id %) result])))
+                              (when (or iterate (not trusted?)) [(:id %) result])))
                      selected)
-        [later now] ((juxt filter remove) #(:stuck? (get results (:id %)))
-                                          (remove #(contains? reused (:id %)) selected))
-        to-run (into (vec now) later)]
+        to-run (filterv #(not (contains? reused (:id %))) selected)]
     {:reused reused
      :to-run to-run
      :message (start-message store reused to-run)}))
@@ -381,7 +378,7 @@
   `recorded?` is true when the run recorded an outcome before it stopped."
   [reason recorded?]
   (case reason
-    :stuck " The cache keeps the mutants that finished, so the next run runs the rest, and this one last."
+    :stuck " The cache keeps this caught mutant and the others that finished, so the next run runs the rest."
     :plan-stuck (str (if recorded?
                        " The cache keeps the mutants that finished, but the next run stops here again"
                        " The next run stops here again")
