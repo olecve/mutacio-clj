@@ -242,6 +242,14 @@
     (when (= wrapped (:wrapped (spec-entry v)))
       opts)))
 
+(defn- restore-spec-entry!
+  "Put back `entry`, what spec kept of the var `v` before, so spec unstruments it to the same raw function."
+  [v entry]
+  (some-> (find-ns 'clojure.spec.test.alpha)
+          (ns-resolve 'instrumented-vars)
+          deref
+          (swap! assoc v entry)))
+
 (defn- instrumented?
   "True when `clojure.spec.test.alpha/instrument` wraps the var `v` now."
   [v]
@@ -306,7 +314,11 @@
                          :let [v (ns-resolve target (symbol def-name))]
                          :when (and v (wrappable? v))
                          :let [entry (when (instrumented? v) (spec-entry v))]]
-                     [[target (symbol def-name)] v (if entry (:raw entry) @v) (some? entry)]))
+                     {:def-key [target (symbol def-name)]
+                      :v v
+                      :raw (if entry (:raw entry) @v)
+                      :root @v
+                      :entry entry}))
          tests (mapv (fn [v] [v (:test (meta v))]) (test-vars-of test-nss))
          record (fn [def-key]
                   (let [running @running-tests]
@@ -320,24 +332,27 @@
          (alter-meta! test-var assoc :test (fn []
                                              (swap! running-tests conj (symbol test-var))
                                              (try (test-fn) (finally (swap! running-tests pop))))))
-       (doseq [[def-key v original instrumented?] vars
+       (doseq [{:keys [def-key v raw entry]} vars
                :let [recorder (fn [& args]
                                 (record def-key)
-                                (apply original args))]]
+                                (apply raw args))]]
          (swap! recorders assoc v recorder)
          (alter-var-root v (constantly recorder))
-         (when instrumented? (instrument! v)))
+         (when entry (instrument! v)))
        (assoc (run-tests test-nss timeout-ms nil nil (into (vec test-nss) (keys targets)))
               :tests @calls
-              :recorded (set (map first vars))
+              :recorded (set (map :def-key vars))
               :reached-outside @reached-outside
               :hooked? (boolean (some #(contains? (ns-interns %) 'test-ns-hook) test-nss))
               :test-count (count tests))
        (finally
-         (doseq [[_ v original] vars]
-           (alter-var-root v (constantly original))
-           (when (= (get @recorders v) (:raw (spec-entry v)))
-             (instrument! v)))
+         (doseq [{:keys [v root entry]} vars]
+           (alter-var-root v (constantly root))
+           (cond
+             ; the root was spec's wrapper: put back that same wrapper and spec's record of it, since a test or a
+             ; stored value may hold the wrapper, and unstrument must find the raw function
+             entry (restore-spec-entry! v entry)
+             (= (get @recorders v) (:raw (spec-entry v))) (instrument! v)))
          (doseq [[test-var test-fn] tests]
            (alter-meta! test-var assoc :test test-fn)))))))
 

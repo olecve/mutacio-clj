@@ -1104,6 +1104,20 @@
         (is (str/includes? retry-note "assertion before cleanup waits"))
         (is (str/includes? retry-note "The second recording run passed; using its record."))))))
 
+(deftest recording-keeps-the-spec-wrapper-that-a-value-stored
+  (fixtures/with-project "stored-instrumented"
+    (fn []
+      (let [stored (:label @(ns-resolve 'mutacio.fixtures.target 'handlers))
+            {:keys [note]} (run/baseline 'mutacio.fixtures.target ["label"] '[mutacio.fixtures.target-test] nil)]
+        (is (str/includes? note "test mutacio.fixtures.target-test/same-function failed")
+            "the record breaks the identity, so the run falls back as for any stored function")
+        (is (identical? stored @(ns-resolve 'mutacio.fixtures.target 'label))
+            "the same spec wrapper is back, so the plain run passes")
+        ((requiring-resolve 'clojure.spec.test.alpha/unstrument) 'mutacio.fixtures.target/label)
+        (is (= :up ((deref (ns-resolve 'mutacio.fixtures.target 'label)) 1)))
+        (is (not (identical? stored @(ns-resolve 'mutacio.fixtures.target 'label)))
+            "unstrument still finds the raw function")))))
+
 (deftest recording-that-always-breaks-function-identity-names-the-test-and-cost
   (fixtures/with-project "stored-function"
     (fn []
