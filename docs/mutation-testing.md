@@ -83,6 +83,17 @@ The console lists each survivor by line and column, the swap, and its function. 
 it shows the line before the swaps (`-`) once, and the line after each swap (`+`) under that swap, cut around the swap
 when the line is long. For more, read the page that `--html FILE` writes.
 
+The default timeout is 1.5 times the unmutated test time, plus 2 s. For selected tests, it uses the larger of their plan
+check and the sum of their times in the baseline. This gives tests whose time varies, such as tests that start JVMs,
+more room. A mutant that passes that limit gets one more run with three times as long, if its threads end within the
+half-second grace. The second run decides whether it was caught, passed, or still timed out. A stuck run stops as
+before. `--timeout MS` sets an exact limit and gets no second run.
+
+The console and the page's source view say which planted bugs ran again. Each timed-out bug shows its limit and a larger
+value to try, such as "Its tests ran past 2400 ms. --timeout 7200 gives them more time." Run again with that value and
+`--fresh` to tell a slow test from a loop. The cache keeps the second run's outcome, limit and retry flag. Updating the
+runner invalidates old cached timeouts, also with `--iterate`.
+
 With no `-t`, the run loads every test namespace under `test/`; `-t` names them instead. The run exits 1 when there is a
 test gap; the [reference](reference.md#exit-codes) lists every exit code. Every option, what is not mutated, and when
 every test runs instead of the selected ones are in the [reference](reference.md) too.

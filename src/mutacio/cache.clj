@@ -390,12 +390,14 @@
     :files-changed " The cache has no outcome of this mutant, so the next run runs it again."
     nil))
 
-(defn- result-entry [{:keys [outcome killed-by at-load? stuck? own-tests-passed? place]}]
+(defn- result-entry [{:keys [outcome killed-by at-load? stuck? own-tests-passed? place retried? timeout-ms]}]
   (cond-> {:outcome outcome
            :place place}
     killed-by (assoc :killed-by (str (symbol killed-by)))
     at-load? (assoc :at-load? true)
     stuck? (assoc :stuck? true)
+    retried? (assoc :retried? true)
+    timeout-ms (assoc :timeout-ms timeout-ms)
     own-tests-passed? (assoc :own-tests-passed? true)))
 
 (defn- plan-entries [plans]

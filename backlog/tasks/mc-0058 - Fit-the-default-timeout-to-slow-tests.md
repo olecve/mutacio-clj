@@ -1,7 +1,7 @@
 ---
 id: MC-0058
 title: "Fit the default timeout to slow tests"
-status: Next
+status: Review
 labels: ["run", "bug"]
 priority: high
 milestone: m-0
@@ -57,3 +57,37 @@ For the default timeout, choose one:
 Feedback from a week of runs of v0.1.3 on a consumer project, 2026-12-03, and our own measurement on the same day.
 
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation
+
+The first part is ready for review:
+
+- Selected plans use the larger of their unmutated check and the sum of their recorded baseline test times. The formula
+  stays 1.5 times that time plus 2 s. An explicit `--timeout` stays exact.
+- A default timeout gets one more run with three times the limit, after its threads end within the stuck grace. The
+  second run decides the outcome and keeps the killing test. The far-kill check uses the longer limit. Stuck runs stop
+  without a retry.
+- The console and page show the limit each timed-out mutant passed and a `--timeout` value three times as large. They
+  also show second runs. The cache saves their outcomes, retry flags and limits.
+- The existing hash of the runner's sources invalidates old cached timeouts, also with `--iterate`. No new cache key
+  field is needed.
+- Runner tests cover a slow first run followed by a kill, a pass or no coverage, two timeouts, an explicit limit, a
+  larger baseline time and a far kill after a retry. A full run checks that the cache reuses the second run's kill.
+
+The second run alone at the end of parallel runs, from ADR 0011 and ADR 0014, is still out of scope.
+
+## Verification
+
+- `clojure -M:test`: 394 tests, 1,264 assertions, no failures or errors.
+- `clojure -M:cljfmt check src test test-projects`: passed.
+- `clojure -M:clj-kondo --lint src test test-projects`: no errors or warnings.
+- `npm exec --yes prettier@3.9.9 -- --check "**/*.md"`: passed.
+- The seven runner regressions, run against the original runner in a separate JVM, failed 20 assertions. Slow kills,
+  passes and no-coverage passes stayed timed out. The selected plan ignored the larger baseline times.
+- Mutation checks, with all tests and again with each namespace's own test file: `report/summarize` 14/14 killed,
+  `report/test-run-note` 5/5, `report/print-report` 31/31, and `html/source-view` 28/28. No survivors or timeouts in the
+  completed checks. The existing `first -> last` skip in `print-report` stays: either survivor is a valid apply example.
+- The first all-tests report mutation check stopped on a stuck run after its default limit of 25,289 ms. It got no
+  retry, as designed. A complete run with `--timeout 300000` killed all 50 mutants. The report's own tests and both HTML
+  checks used default limits.
+- `.mutate-cache/` was deleted after the mutation checks. No commit or push was made.

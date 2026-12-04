@@ -592,6 +592,37 @@
           :outcome :failed}
          more))
 
+(deftest cache-reuses-second-run-outcomes-with-their-limits
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [file (io/file dir "retry.edn")
+            store (open file {:make-key (key-of "s1")})]
+        (doseq [result [:failed :passed :no-coverage :timeout]]
+          (cache/record! store (outcome (name result) (name result)
+                                        :outcome result :retried? true :timeout-ms 7200) {} nil))
+        (let [reopened (open file {:make-key (key-of "s1")})
+              {:keys [reused to-run]} (cache/plan-run reopened (map #(mutant (name %)) [:failed :passed :no-coverage :timeout]))]
+          (is (empty? to-run))
+          (is (= #{:failed :passed :no-coverage :timeout} (set (map :outcome (vals reused)))))
+          (is (every? :retried? (vals reused)))
+          (is (= [7200 7200 7200 7200] (map :timeout-ms (vals reused)))))))))
+
+(deftest runner-change-invalidates-old-timeouts-also-with-iterate
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [runner-file (io/file dir "run.clj")
+            file (io/file dir "cache.edn")
+            make-key #(assoc (run-key "s1") :runner (cache/runner-version (constantly [runner-file])))]
+        (spit runner-file "old timeout policy")
+        (cache/record! (open file {:make-key make-key}) (outcome "f" "p" :outcome :timeout) {} nil)
+        (spit runner-file "retry default timeouts")
+        (doseq [iterate [false true]]
+          (let [store (open file {:make-key make-key
+                                  :iterate iterate
+                                  :current-places #(hash-map "p" "f")})]
+            (is (= :start-over (:mode store)))
+            (is (empty? (:reused (cache/plan-run store [(mutant "f")]))))))))))
+
 (deftest record-writes-cache-after-each-outcome
   (with-old-cache
     (fn [file]

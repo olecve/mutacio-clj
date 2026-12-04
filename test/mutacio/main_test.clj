@@ -935,6 +935,29 @@
       (dissoc :progress)
       (update :mutants (partial mapv #(dissoc % :since-last-run)))))
 
+(deftest run-caches-the-kill-and-limit-found-by-the-second-run
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (fixtures/with-project "retry-timeout"
+        (fn []
+          (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:slow-runs #{2}
+                                                                         :check? true})
+          (let [file (io/file dir "target.edn")
+                source (fixtures/target-of "retry-timeout")
+                tests (fixtures/tests-of "retry-timeout")
+                [summary output] (run-cached source file tests {})
+                [mutant] (:mutants summary)
+                runs @@(ns-resolve 'mutacio.fixtures.target-test 'runs)
+                [cached cached-output] (run-cached source file tests {})]
+            (is (every? #(= :killed (:outcome %)) (:mutants summary)))
+            (is (true? (:retried? mutant)))
+            (is (<= 6000 (:timeout-ms mutant)))
+            (is (= "mutacio.fixtures.target-test/checks-width" (:killed-by mutant)))
+            (is (str/includes? output "Ran again after the default timeout:"))
+            (is (str/includes? cached-output "All 2 mutants come from the last run, so no test runs."))
+            (is (= runs @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))
+            (is (= summary (without-progress cached)))))))))
+
 (def ^:private counted-tests (fixtures/tests-of "counted-test"))
 
 (deftest run-caches-outcomes-and-next-run-reuses-them-without-tests

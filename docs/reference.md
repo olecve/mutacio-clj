@@ -123,9 +123,20 @@ says so.
 
 ### Timeouts
 
-A mutant's tests may run 1.5 times as long as the same tests ran without a mutation, plus 2 s. That is the baseline for
-every test, and the plan check for a function's selected tests. The baseline itself may take up to 10 minutes.
-`--timeout MS` replaces both limits.
+A mutant's tests may run 1.5 times as long as the same tests ran without a mutation, plus 2 s. For every test, that time
+comes from the baseline. For a function's selected tests, it is the larger of their unmutated plan check and the sum of
+their times in the baseline. A test with no recorded time adds nothing to that sum, so the plan check still sets a lower
+bound. The baseline itself may take up to 10 minutes. `--timeout MS` replaces both limits with exactly MS.
+
+When a mutant passes the default limit and its threads end within the half-second grace, its tests run once more with
+three times that limit. The second run decides the outcome: a test failure kills it, a pass survives (or has no
+coverage), and another timeout stays a timeout. The report and cache keep that it ran again and the second limit. An
+explicit `--timeout` gets no second run. The check for a kill by only another namespace's tests uses the second limit
+too.
+
+The console's "Timed out" section and the page's source view show the limit the tests passed and a `--timeout` value
+three times as large. For example: "Its tests ran past 2400 ms. --timeout 7200 gives them more time." This gives a slow
+test more time; it does not promise a loop will end. Run again with that value and `--fresh` to tell them apart.
 
 If a mutant's tests still run half a second after the timeout, the run stops, since a looping thread would disturb every
 later run. That counts a thread the tests or the target started during the run, such as a `future`, while it still runs
@@ -253,6 +264,10 @@ A run with the same key reuses each cached outcome, a plain timeout included, an
 again after every other mutant. When every mutant in scope of every target is cached under the same key, no test runs,
 the baseline included. If any target needs a baseline, one baseline records the calls for all targets. Another key makes
 the run start over. `--fresh` runs every mutant again.
+
+An outcome found by the second run is cached as that outcome, with its second limit and retry flag. A second timeout is
+cached as a timeout. The hash of the runner's sources changes with the timeout rule, so timeouts cached by an older
+runner cannot skip the second run, also with `--iterate`.
 
 ### Iterate
 
