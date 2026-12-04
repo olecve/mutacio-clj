@@ -676,6 +676,22 @@
                                                'mutacio.fixtures.target-test/removed])))
           "a name that a mutant may have removed fails the run in its thread, and throws nothing"))))
 
+(deftest run-tests-times-a-test-that-calls-itself-from-its-outermost-call
+  (fixtures/sample-ns 'mutacio.fixtures.again)
+  (try
+    (run/load-text 'mutacio.fixtures.again
+                   (str "(require '[clojure.test :refer [deftest is]])\n"
+                        "(def calls (atom 0))\n"
+                        "(deftest again\n"
+                        "  (when (= 1 (swap! calls inc))\n"
+                        "    (again))\n"
+                        "  (Thread/sleep 200)\n"
+                        "  (is true))\n"))
+    (let [ms (get-in (run/run-tests ['mutacio.fixtures.again] 10000) [:test-ms 'mutacio.fixtures.again/again])]
+      (is (<= 400 ms) "the outer call, with the inner call and its own sleep, 200 ms each")
+      (is (< ms 550) "counted once: the inner call again would make it about 600 ms"))
+    (finally (remove-ns 'mutacio.fixtures.again))))
+
 (deftest plans-and-results-are-plain-data
   (fixtures/with-project "labels"
     (fn []
@@ -828,3 +844,109 @@
                 (is (str/includes? stopped "  added note.txt\n"))
                 (is (str/includes? stopped "\nIts tests also still run after the timeout, and would disturb every later run.")))
               (finally (reset! release true)))))))))
+
+(def ^:private shared-targets
+  {'mutacio.fixtures.target ["label" "fixture-only" "unused" "primitive" "missing"]
+   'mutacio.fixtures.other ["label"]})
+
+(def ^:private shared-namespaces
+  '[mutacio.fixtures.target mutacio.fixtures.other mutacio.fixtures.target-test mutacio.fixtures.other-test])
+
+(deftest shared-baseline-keeps-coverage-and-times-as-data
+  (fixtures/with-namespaces "shared-coverage" shared-namespaces
+    (fn []
+      (let [{:keys [ms covered note]} (run/baseline shared-targets
+                                                    '[mutacio.fixtures.target-test mutacio.fixtures.other-test] nil)
+            target (run/target-coverage covered 'mutacio.fixtures.target)
+            other (run/target-coverage covered 'mutacio.fixtures.other)]
+        (is (pos? ms))
+        (is (nil? note))
+        (is (= covered (edn/read-string (pr-str covered))))
+        (is (= '#{[mutacio.fixtures.target label] [mutacio.fixtures.target fixture-only]
+                  [mutacio.fixtures.target unused] [mutacio.fixtures.other label]}
+               (:recorded covered)))
+        (is (= '#{[mutacio.fixtures.target fixture-only]} (:reached-outside covered)))
+        (is (= 3 (:test-count covered)))
+        (is (false? (:hooked? covered)))
+        (is (= '#{mutacio.fixtures.target-test/labels mutacio.fixtures.target-test/all-labels}
+               (get-in target [:tests "label"])))
+        (is (= '#{mutacio.fixtures.other-test/labels} (get-in other [:tests "label"])))
+        (is (= #{"label" "fixture-only" "unused"} (:recorded target)))
+        (is (= #{"fixture-only"} (:reached-outside target)))
+        (is (= #{"label"} (:recorded other)))
+        (is (empty? (:reached-outside other)))
+        (is (= '#{mutacio.fixtures.target-test/labels mutacio.fixtures.target-test/all-labels
+                  mutacio.fixtures.other-test/labels}
+               (set (keys (:test-ms covered)))))
+        (is (every? #(and (number? %) (pos? %)) (vals (:test-ms covered))))
+        (doseq [[target-sym record expected] [['mutacio.fixtures.target target :subset]
+                                              ['mutacio.fixtures.other other :subset]]]
+          (is (= expected (:kind (run/test-plan {:target target-sym
+                                                 :test-nss '[mutacio.fixtures.target-test mutacio.fixtures.other-test]
+                                                 :timeout-ms 10000
+                                                 :select? true
+                                                 :covered record
+                                                 :plans (atom {})}
+                                                "label")))))
+        (is (= :up ((ns-resolve 'mutacio.fixtures.target 'label) 1)))
+        (is (= 80 ((ns-resolve 'mutacio.fixtures.other 'label))))))))
+
+(deftest shared-baseline-keeps-hooks-and-disables-selection-for-every-target-on-recording-failure
+  (fixtures/with-namespaces "shared-coverage"
+    (conj shared-namespaces 'mutacio.fixtures.hooked-test 'mutacio.fixtures.identity-test)
+    (fn []
+      (let [{:keys [covered]} (run/baseline shared-targets '[mutacio.fixtures.hooked-test] 10000)]
+        (is (true? (:hooked? covered)))
+        (is (true? (:hooked? (run/target-coverage covered 'mutacio.fixtures.other)))))
+      (let [{:keys [covered note ms]} (run/baseline shared-targets
+                                                    '[mutacio.fixtures.identity-test mutacio.fixtures.other-test] nil)]
+        (is (pos? ms))
+        (is (str/includes? note "every mutant runs every test"))
+        (is (= covered (edn/read-string (pr-str covered))))
+        (is (= '#{mutacio.fixtures.identity-test/stored-function mutacio.fixtures.other-test/labels}
+               (set (keys (:test-ms covered)))))
+        (doseq [target-sym (keys shared-targets)
+                :let [record (run/target-coverage covered target-sym)]]
+          (is (empty? (:recorded record)))
+          (is (= {"label" {:kind :every}} (run/recorded-plans record ["label"] true)))
+          (is (= {:kind :every}
+                 (run/test-plan {:target target-sym
+                                 :select? true
+                                 :covered record
+                                 :plans (atom {})} "label"))))))))
+
+(deftest baseline-of-one-target-keeps-the-plan-interface
+  (fixtures/with-project "labels"
+    (fn []
+      (let [{:keys [covered]} (run/baseline 'mutacio.fixtures.target ["label"] '[mutacio.fixtures.target-test] 10000)]
+        (is (= #{"label"} (:recorded covered)))
+        (is (= '#{mutacio.fixtures.target-test/labels} (get-in covered [:tests "label"])))
+        (is (= 1 (:test-count covered)))))))
+
+(deftest shared-baseline-watches-every-target-in-the-recorded-and-plain-runs
+  (fixtures/with-namespaces "shared-coverage" shared-namespaces
+    (fn []
+      (let [watched (atom [])]
+        (with-redefs [run/run-tests (fn [_ _ _ target nss]
+                                      (swap! watched conj [target (set nss)])
+                                      {:outcome (if (= 1 (count @watched)) :failed :passed)
+                                       :test-ms {'mutacio.fixtures.other-test/labels 12}})]
+          (let [{:keys [covered note]} (run/baseline shared-targets '[mutacio.fixtures.other-test] 10000)]
+            (is (= 2 (count @watched)))
+            (is (every? #{[nil '#{mutacio.fixtures.target mutacio.fixtures.other mutacio.fixtures.other-test}]}
+                        @watched))
+            (is (= {'mutacio.fixtures.other-test/labels 12} (:test-ms covered)))
+            (is (str/includes? note "every mutant runs every test"))))))))
+
+(deftest shared-baseline-stops-on-failures-and-timeouts-and-allows-a-plain-run-after-a-given-timeout
+  (doseq [[recorded-outcome plain-outcome timeout expected]
+          [[:failed :failed nil #"The tests fail before any mutation; fix them first.\nplain failure"]
+           [:failed :timeout 10 #"The tests ran past 10 ms before any mutation"]
+           [:timeout :passed nil #"The tests ran past 600000 ms before any mutation"]
+           [:timeout :passed 10 nil]]]
+    (with-redefs [run/coverage (fn [_ _ _] {:outcome recorded-outcome})
+                  run/run-tests (fn [_ _ _ _ _] {:outcome plain-outcome
+                                                 :output "plain failure"})]
+      (if expected
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo expected (run/baseline shared-targets [] timeout)))
+        (is (str/includes? (:note (run/baseline shared-targets [] timeout)) "every mutant runs every test"))))))

@@ -190,9 +190,8 @@ clojure -M:test:mutate --src-dir lib --html pages     # every namespace under li
 clojure -M:test:mutate my.app.core my.app.util -s main
 ```
 
-The targets run one after the other in one JVM. Each one runs as a run of that target alone would: its own first run of
-the tests, its own cache file, and its own report. A run of more than one target ends with the totals of each and of all
-of them:
+The targets run one after the other in one JVM. One first run of the tests serves them all, and each target keeps its
+own cache file and its own report. A run of more than one target ends with the totals of each and of all of them:
 
 ```text
 Totals of 2 targets:
@@ -206,6 +205,12 @@ at a planted bug whose tests keep running, stops the whole run with exit 2, sinc
 targets after it. The cache keeps what finished, so the next run goes on from there. With more than one target, `-r` and
 `--html` name a folder, and each target gets a file in it, such as `pages/my.app.core.html`. `-d` and `--apply` still
 take one target.
+
+The targets share one baseline. It records which tests call each function of every target and how long each test takes.
+The console names the targets it covers. If every target reuses all its outcomes under the same cache key, no baseline
+runs. After a source change, `--iterate` still runs the baseline, even when it reuses all outcomes. Each target starts
+its file guard from a new snapshot, so the reports of earlier targets do not stop the run. Files that the baseline
+rewrote with the same bytes may still be rewritten by each target.
 
 To keep the targets apart, give `--jvm-per-target`. Each target then runs in a JVM of its own, with the classpath and
 JVM options of the command. A target that stops early ends only its own JVM, and the run goes on with the next one, with

@@ -112,11 +112,23 @@
          busy-before (busy-threads watched)
          failed (atom false)
          killed-by (atom nil)
+         test-starts (atom {})
+         test-ms (atom {})
          output (java.io.StringWriter.)
          default-report (.getRawRoot #'t/report)
          report (fn [{:keys [type]
                       :as event}]
                   (default-report event)
+                  ; a test that calls itself nests its events, so only its outermost call counts, once
+                  (case type
+                    :begin-test-var (swap! test-starts update (symbol (:var event)) conj (System/nanoTime))
+                    :end-test-var (let [test-sym (symbol (:var event))
+                                        starts (get @test-starts test-sym)]
+                                    (swap! test-starts update test-sym pop)
+                                    (when (= 1 (count starts))
+                                      (swap! test-ms update test-sym (fnil + 0)
+                                             (/ (- (System/nanoTime) (peek starts)) 1e6))))
+                    nil)
                   (when (contains? #{:fail :error} type)
                     (compare-and-set! killed-by nil (some-> (first t/*testing-vars*) symbol))
                     (reset! failed true)
@@ -139,6 +151,7 @@
      (if (realized? result)
        {:outcome @result
         :killed-by @killed-by
+        :test-ms @test-ms
         :output (str output)}
        (do (.interrupt thread)
            {:outcome (if @failed :failed :timeout)
@@ -248,62 +261,74 @@
         :when (:test (meta v))]
     v))
 
-(defn coverage
-  "Run the tests once with each function of `def-names` wrapped, and record which tests call which function.
+(defn target-coverage
+  "Return the part of the shared `covered` record that the plans of `target` need.
 
-  Return the run with :tests {name #{test-symbol}}, :recorded, the names whose calls could be
-  recorded, :reached-outside, the names called while no test ran, such as from a fixture, and
-  :hooked?, true when a test namespace runs its tests through `test-ns-hook`. The running test
-  is kept where every thread sees it, since the code under test may run on worker threads, and
-  the tests run one at a time. A call is recorded under every test that is running, so a test
-  that calls another one, inside its own `binding` or `with-redefs`, is selected too. A call
-  made without the var, such as through a value the namespace stored when it loaded, is not
-  seen, and a call that a background thread makes after its test ended goes to the test that
-  runs then. When a test or fixture instruments a wrapped function with spec, the original is
-  instrumented again when it is put back."
-  [target def-names test-nss timeout-ms]
-  (let [calls (atom {})
-        recorders (atom {})
-        reached-outside (atom #{})
-        running-tests (atom [])
-        vars (->> def-names
-                  distinct
-                  (keep (fn [def-name]
-                          (when-let [v (ns-resolve target (symbol def-name))]
-                            (when (wrappable? v) [def-name v @v]))))
-                  vec)
-        tests (mapv (fn [v] [v (:test (meta v))]) (test-vars-of test-nss))
-        record (fn [def-name]
-                 (let [running @running-tests]
-                   (if (seq running)
-                     (when-not (every? (get @calls def-name #{}) running)
-                       (swap! calls update def-name (fnil into #{}) running))
-                     (when-not (contains? @reached-outside def-name)
-                       (swap! reached-outside conj def-name)))))]
-    (try
-      (doseq [[test-var test-fn] tests]
-        (alter-meta! test-var assoc :test (fn []
-                                            (swap! running-tests conj (symbol test-var))
-                                            (try (test-fn) (finally (swap! running-tests pop))))))
-      (doseq [[def-name v original] vars
-              :let [recorder (fn [& args]
-                               (record def-name)
-                               (apply original args))]]
-        (swap! recorders assoc v recorder)
-        (alter-var-root v (constantly recorder)))
-      (assoc (run-tests test-nss timeout-ms nil target)
-             :tests @calls
-             :recorded (set (map first vars))
-             :reached-outside @reached-outside
-             :hooked? (boolean (some #(contains? (ns-interns %) 'test-ns-hook) test-nss))
-             :test-count (count tests))
-      (finally
-        (doseq [[_ v original] vars]
-          (alter-var-root v (constantly original))
-          (when (= (get @recorders v) (:raw (spec-entry v)))
-            (instrument! v)))
-        (doseq [[test-var test-fn] tests]
-          (alter-meta! test-var assoc :test test-fn))))))
+  Definition names become strings, as [[test-plan]] and [[recorded-plans]] expect."
+  [covered target]
+  (let [names-for (fn [names] (into #{} (keep (fn [[ns-sym def-sym]]
+                                                (when (= target ns-sym) (str def-sym)))) names))]
+    (-> covered
+        (assoc :tests (into {} (keep (fn [[[ns-sym def-sym] tests]]
+                                       (when (= target ns-sym) [(str def-sym) tests]))) (:tests covered)))
+        (update :recorded names-for)
+        (update :reached-outside names-for))))
+
+(defn coverage
+  "Run the tests once with the functions of `targets` wrapped, and record their calls and test times.
+
+  `targets` maps each target symbol to its definition names. The record uses [target definition]
+  symbol pairs for :tests, :recorded and :reached-outside. :test-ms maps test symbols to their
+  time in milliseconds. :hooked? and :test-count keep what the plans need for selection.
+
+  The running tests are visible to every thread. Nested calls belong to every running test.
+  Calls from fixtures go to :reached-outside. Calls through stored function values are not
+  seen. A background call after a test ends belongs to the test then running. Spec checks
+  that a test or fixture adds are put back on the original functions after recording."
+  ([target def-names test-nss timeout-ms]
+   (target-coverage (coverage {target def-names} test-nss timeout-ms) target))
+  ([targets test-nss timeout-ms]
+   (let [calls (atom {})
+         recorders (atom {})
+         reached-outside (atom #{})
+         running-tests (atom [])
+         vars (vec (for [[target def-names] targets
+                         def-name (distinct def-names)
+                         :let [v (ns-resolve target (symbol def-name))]
+                         :when (and v (wrappable? v))]
+                     [[target (symbol def-name)] v @v]))
+         tests (mapv (fn [v] [v (:test (meta v))]) (test-vars-of test-nss))
+         record (fn [def-key]
+                  (let [running @running-tests]
+                    (if (seq running)
+                      (when-not (every? (get @calls def-key #{}) running)
+                        (swap! calls update def-key (fnil into #{}) running))
+                      (when-not (contains? @reached-outside def-key)
+                        (swap! reached-outside conj def-key)))))]
+     (try
+       (doseq [[test-var test-fn] tests]
+         (alter-meta! test-var assoc :test (fn []
+                                             (swap! running-tests conj (symbol test-var))
+                                             (try (test-fn) (finally (swap! running-tests pop))))))
+       (doseq [[def-key v original] vars
+               :let [recorder (fn [& args]
+                                (record def-key)
+                                (apply original args))]]
+         (swap! recorders assoc v recorder)
+         (alter-var-root v (constantly recorder)))
+       (assoc (run-tests test-nss timeout-ms nil nil (into (vec test-nss) (keys targets)))
+              :tests @calls
+              :recorded (set (map first vars))
+              :reached-outside @reached-outside
+              :hooked? (boolean (some #(contains? (ns-interns %) 'test-ns-hook) test-nss))
+              :test-count (count tests))
+       (finally
+         (doseq [[_ v original] vars]
+           (alter-var-root v (constantly original))
+           (when (= (get @recorders v) (:raw (spec-entry v)))
+             (instrument! v)))
+         (doseq [[test-var test-fn] tests]
+           (alter-meta! test-var assoc :test test-fn)))))))
 
 (defn default-timeout-ms
   "Return the timeout for a run that took `ms` without a mutation: 1.5 times as long, plus 2 s."
@@ -494,7 +519,7 @@
 (def ^:private baseline-limit-ms 600000)
 
 (defn baseline
-  "Run the tests once on the unmutated namespace, recording which tests call each definition.
+  "Run the tests once on the unmutated targets, recording which tests call each definition.
 
   Return {:ms … :covered … :note …}, or throw when the tests fail or run past the limit. When
   only the recording makes the tests fail, such as a test that compares a function with the one
@@ -502,24 +527,28 @@
   it. The run then goes on without test selection, times its mutants by that plain run, and
   the note says so. A recorded run whose thread still runs after its timeout stops everything,
   since the plain run would share its state."
-  [target def-names test-nss timeout-ms]
-  (let [limit (or timeout-ms baseline-limit-ms)
-        too-slow #(error/setup-error (str "The tests ran past " limit " ms before any mutation. Raise --timeout."))
-        {:keys [outcome]
-         :as recorded-run} (timed #(coverage target def-names test-nss limit))]
-    (cond
-      (= :passed outcome) {:ms (:ms recorded-run)
-                           :covered (select-keys recorded-run [:tests :recorded :reached-outside :hooked? :test-count])}
-      (or (stuck? recorded-run) (and (= :timeout outcome) (not timeout-ms))) (throw (too-slow))
-      :else (let [plain-run (timed #(run-tests test-nss limit nil target))]
-              (case (:outcome plain-run)
-                :passed {:ms (:ms plain-run)
-                         :covered {:recorded #{}}
-                         :note (str "Recording which tests call each function made the tests fail or run too long, so"
-                                    " every mutant runs every test and none is reported as having no coverage.")}
-                :timeout (throw (too-slow))
-                (throw (error/setup-error (str "The tests fail before any mutation; fix them first.\n"
-                                               (:output plain-run)))))))))
+  ([target def-names test-nss timeout-ms]
+   (update (baseline {target def-names} test-nss timeout-ms) :covered target-coverage target))
+  ([targets test-nss timeout-ms]
+   (let [limit (or timeout-ms baseline-limit-ms)
+         too-slow #(error/setup-error (str "The tests ran past " limit " ms before any mutation. Raise --timeout."))
+         {:keys [outcome]
+          :as recorded-run} (timed #(coverage targets test-nss limit))]
+     (cond
+       (= :passed outcome) {:ms (:ms recorded-run)
+                            :covered (select-keys recorded-run
+                                                  [:tests :recorded :reached-outside :hooked? :test-count :test-ms])}
+       (or (stuck? recorded-run) (and (= :timeout outcome) (not timeout-ms))) (throw (too-slow))
+       :else (let [plain-run (timed #(run-tests test-nss limit nil nil (into (vec test-nss) (keys targets))))]
+               (case (:outcome plain-run)
+                 :passed {:ms (:ms plain-run)
+                          :covered {:recorded #{}
+                                    :test-ms (:test-ms plain-run)}
+                          :note (str "Recording which tests call each function made the tests fail or run too long, so"
+                                     " every mutant runs every test and none is reported as having no coverage.")}
+                 :timeout (throw (too-slow))
+                 (throw (error/setup-error (str "The tests fail before any mutation; fix them first.\n"
+                                                (:output plain-run))))))))))
 
 (defn- files-changed-stop
   "Return how the run stops after the mutant `result`, whose tests changed the `changed` files in the guard's root.

@@ -60,7 +60,9 @@
                        (mutate/mutate-source 'mutacio.fixtures.target "target.clj" fixtures/target-source
                                              ['mutacio.fixtures.target-test] {})))
             seconds (some->> output (re-find #"Baseline passed in ([\d.]+) s\.") second parse-double)]
-        (is (<= 0.3 seconds) "a first try that fails, such as the recording, counts too")))))
+        (is (<= 0.3 seconds) "a first try that fails, such as the recording, counts too")
+        (is (str/starts-with? output
+                              "Baseline: 1 test in 1 namespace, to record which tests call each function …\n"))))))
 
 (deftest run-kills-and-keeps-mutants-and-restores-the-namespace
   (fixtures/with-target fixtures/target-tests
@@ -1396,3 +1398,115 @@
                   "out/ is new, and git ignores it")
               (is (seq mutants))
               (is (.exists (io/file out "note.txt"))))))))))
+
+(defn- with-shared-project
+  "Load `project` in `root`, and call `f` with a function that mutates its targets and returns [exit-code output]."
+  [project root f]
+  (doseq [n two-targets]
+    (fixtures/write! root (fixtures/project-path n)
+                     (fixtures/project-file project (fixtures/project-path n) {:logs (io/file root "logs")})))
+  (fixtures/with-namespaces project two-targets
+    (fn []
+      (doseq [n two-targets]
+        (run/load-text n (slurp (io/file root (fixtures/project-path n)))))
+      (let [project-cache cache/project-cache]
+        (with-redefs [mutate/source-file #(io/file root (fixtures/project-path %))
+                      cache/project-cache (fn [dir _ target tests options]
+                                            (project-cache dir root target tests options))]
+          (f (fn [targets options]
+               (let [code (atom nil)
+                     output (with-out-str
+                              (reset! code (mutate/mutate targets '[mutacio.fixtures.target-test mutacio.fixtures.other-test]
+                                                          (merge {:guard-root root
+                                                                  :cache-dir (str (io/file root "cache"))
+                                                                  :report (str (io/file root "reports"))}
+                                                                 options))))]
+                 [@code output]))))))))
+
+(deftest several-targets-share-one-baseline-and-skip-it-when-all-outcomes-are-cached
+  (fixtures/with-temp-dir
+    (fn [root]
+      (with-shared-project "two-targets" root
+        (fn [run]
+          (let [targets '[mutacio.fixtures.target mutacio.fixtures.other]
+                [code output] (run targets {})]
+            (is (= 1 code) output)
+            (is (= 1 (count (re-seq #"Baseline:" output))))
+            (is (= 1 (count (re-seq #"Baseline passed" output))))
+            (is (str/starts-with? output
+                                  "Baseline: 2 tests in 2 namespaces, for mutacio.fixtures.target, mutacio.fixtures.other, to record which tests call each function …\n"))
+            (doseq [[target test-sym] [['mutacio.fixtures.target 'mutacio.fixtures.target-test/labels]
+                                       ['mutacio.fixtures.other 'mutacio.fixtures.other-test/has-a-width]]
+                    :let [summary (edn/read-string (slurp (io/file root "reports" (str target ".edn"))))]]
+              (is (= [[(str test-sym)]] (map :tests (:definitions summary))))
+              (is (= [:subset] (vals (:tests-run summary)))))
+            (let [[code cached] (run targets {})]
+              (is (= 1 code))
+              (is (not (str/includes? cached "Baseline")))
+              (is (not (str/includes? cached ", timeout "))))
+            (.delete (cache/cache-file (io/file root "cache") 'mutacio.fixtures.other))
+            (let [[code mixed] (run targets {})]
+              (is (= 1 code) mixed)
+              (is (= 1 (count (re-seq #"Baseline:" mixed))))
+              (is (str/includes? mixed ", for mutacio.fixtures.target, mutacio.fixtures.other, to record"))
+              (is (str/includes? mixed "All 2 mutants come from the last run, so no test runs."))
+              (is (str/includes? mixed "of mutacio.fixtures.other in 1 definition against 2 test namespaces, timeout")))
+            (let [[code fresh] (run targets {:fresh true})]
+              (is (= 1 code) fresh)
+              (is (= 1 (count (re-seq #"Baseline:" fresh)))))))))))
+
+(deftest several-targets-keep-the-baseline-after-source-edits-with-iterate
+  (fixtures/with-temp-dir
+    (fn [root]
+      (with-shared-project "two-targets" root
+        (fn [run]
+          (let [targets '[mutacio.fixtures.target mutacio.fixtures.other]]
+            (let [strict-tests (fixtures/project-file "logs-result" (fixtures/project-path 'mutacio.fixtures.other-test))]
+              (spit (io/file root (fixtures/project-path 'mutacio.fixtures.other-test)) strict-tests)
+              (run/load-text 'mutacio.fixtures.other-test strict-tests))
+            (run targets {})
+            (let [source (io/file root (fixtures/project-path 'mutacio.fixtures.target))]
+              (spit source (str (slurp source) "\n; a source edit\n")))
+            (doseq [[asked expected] [[targets 1] [targets 0]]]
+              (let [[code output] (run asked {:iterate true})
+                    summary (edn/read-string (slurp (io/file root "reports/mutacio.fixtures.target.edn")))]
+                (is (= 0 code) output)
+                (is (= expected (count (re-seq #"Baseline:" output))))
+                (is (str/includes? output "--iterate trusts the caught outcomes"))
+                (is (not (str/includes? output "; running the rest.")))
+                (is (= [["mutacio.fixtures.target-test/labels"]] (map :tests (:definitions summary))))
+                (is (= [:subset] (vals (:tests-run summary))))))))))))
+
+(deftest shared-baseline-keeps-the-file-guard-for-the-second-target
+  (fixtures/with-temp-dir
+    (fn [root]
+      (.mkdirs (io/file root "logs"))
+      (with-shared-project "logs-result" root
+        (fn [run]
+          (let [[code output] (run '[mutacio.fixtures.other mutacio.fixtures.target] {:all-tests true})
+                first-report (edn/read-string (slurp (io/file root "reports/mutacio.fixtures.other.edn")))
+                second-report (edn/read-string (slurp (io/file root "reports/mutacio.fixtures.target.edn")))]
+            (is (= 2 code) output)
+            (is (= 2 (get-in first-report [:totals :killed]))
+                "the first target writes the same log bytes and finishes")
+            (is (nil? (:stopped first-report)))
+            (is (= [["up?/2:16/>->>=" :survived]] (map (juxt :id :outcome) (:mutants second-report)))
+                "the second target may rewrite the same bytes after the first report")
+            (is (= :files-changed (:stop-reason second-report)))
+            (is (str/includes? (:stopped second-report)
+                               "log.txt (the baseline wrote it too, and its bytes are not the same now)"))
+            (is (= 1 (count (re-seq #"Baseline:" output))))))))))
+
+(deftest shared-recording-failure-makes-every-target-run-every-test
+  (fixtures/with-temp-dir
+    (fn [root]
+      (with-shared-project "stored-function" root
+        (fn [run]
+          (let [[code output] (run '[mutacio.fixtures.target mutacio.fixtures.other] {})]
+            (is (= 1 code) output)
+            (is (= 1 (count (re-seq #"Baseline:" output))))
+            (doseq [target '[mutacio.fixtures.target mutacio.fixtures.other]
+                    :let [summary (edn/read-string (slurp (io/file root "reports" (str target ".edn"))))]]
+              (is (str/includes? (:note summary) "every mutant runs every test"))
+              (is (every? #{:every} (vals (:tests-run summary))))
+              (is (zero? (get-in summary [:totals :no-coverage]))))))))))
