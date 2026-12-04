@@ -48,24 +48,13 @@
                (throw (error/setup-error (str "No mutant " % " in the source."))))
           ids)))
 
-(defn mutate-source
-  "Mutate `target` from the text `source` against `test-nss`, print the report, and return it.
-
-  `file` is where `source` lives: `-s` reads its changed lines from git, and the report names
-  it. The tests must pass before any mutation, whether or not `timeout` is given. The report is
-  also written to `report` when given. With `cache`, {:file … :make-key …}, the outcomes go
-  to that file as the run goes, and the outcomes it already holds are reused as
-  [[cache/open!]] decides, with `fresh` and `iterate`. A definition with no test plan from this
-  run or the cache shows the tests the baseline saw call it. When a run with the same key
-  reuses every mutant, no test runs, the baseline included. After the report, the cache
-  records what the run reported as the last run. With `guard-root`, the run stops when a
-  mutant that loaded, while it loads or in its tests, adds, changes or deletes a file or folder
-  under that folder. Its `.git`, the cache folder, what git ignores, the folders of editors and
-  IDEs, and the swap, lock and backup files of editors do not count."
-  [target file source test-nss {:keys [defs since timeout report html all-tests cache fresh iterate guard-root]}]
+(defn- prepare-source
+  "Read the scope and cache of `source`, and decide whether its target needs a baseline."
+  [file source {:keys [defs since cache fresh iterate]}]
   (let [lines (when since (git/lines-since file since))
-        {:keys [defs-in-scope loaded-once const-defs other-forms selected ignored unused-markers]
-         top-forms :forms}
+        {:keys [selected ignored unused-markers]
+         top-forms :forms
+         :as scope}
         (forms/scope source {:defs defs
                              :lines lines})
         selected (cache/with-ids selected)
@@ -79,20 +68,32 @@
                                                         (into {} (map (juxt :place :id))))
                                   :fresh fresh
                                   :iterate iterate))
-        {:keys [reused to-run message]} (cache/plan-run store selected)
-        _ (some-> message println)
+        plan (cache/plan-run store selected)
+        to-run (:to-run plan)
         def-names (distinct (map :def selected))
-        baseline? (and (seq selected) (or (seq to-run) (= :iterate (:mode store))))
-        never-entered (when guard-root (guard/skipped-dirs guard-root (some-> cache :file io/file .getParentFile)))
-        before-baseline (when (and baseline? guard-root)
+        baseline? (and (seq selected) (or (seq to-run) (= :iterate (:mode store))))]
+    (merge scope plan {:selected selected
+                       :ignored ignored
+                       :store store
+                       :def-names def-names
+                       :baseline? baseline?})))
+
+(defn- shared-baseline
+  "Run one baseline for `targets`, and keep its coverage and file guard for each target."
+  [targets test-nss {:keys [timeout guard-root cache cache-dir]}]
+  (let [cache-root (or cache-dir (some-> cache :file io/file .getParentFile))
+        never-entered (when guard-root (guard/skipped-dirs guard-root cache-root))
+        before-baseline (when guard-root
                           (guard/snapshot guard-root (into never-entered (:folders guard/editor-files))))
-        _ (when baseline?
-            (println (str "Baseline: " (counted (count (run/test-vars-of test-nss)) "test") " in "
-                          (counted (count test-nss) "namespace") ", to record which tests call each function …"))
-            (flush))
+        _ (println (str "Baseline: " (counted (count (run/test-vars-of test-nss)) "test") " in "
+                        (counted (count test-nss) "namespace")
+                        (when (< 1 (count targets))
+                          (str ", for " (str/join ", " (keys targets))))
+                        ", to record which tests call each function …"))
+        _ (flush)
         baseline-start (System/nanoTime)
-        {:keys [ms covered note]} (when baseline?
-                                    (run/baseline target def-names test-nss timeout))
+        {:keys [ms]
+         :as baseline} (run/baseline targets test-nss timeout)
         _ (when ms
             (println (String/format Locale/ROOT "Baseline passed in %.1f s."
                                     (to-array [(/ (- (System/nanoTime) baseline-start) 1e9)]))))
@@ -101,7 +102,45 @@
         file-guard (when before-baseline
                      (let [skipped (guard/with-ignored never-entered git-ignored)]
                        (guard/start guard-root skipped before-baseline (guard/snapshot guard-root skipped)
-                                    (some? git-ignored))))
+                                    (some? git-ignored))))]
+    (assoc baseline :guard file-guard)))
+
+(defn mutate-source
+  "Mutate `target` from the text `source` against `test-nss`, print the report, and return it.
+
+  `file` is where `source` lives: `-s` reads its changed lines from git, and the report names
+  it. The tests must pass before any mutation, whether or not `timeout` is given. The report is
+  also written to `report` when given. With `cache`, {:file … :make-key …}, the outcomes go
+  to that file as the run goes, and the outcomes it already holds are reused as
+  [[cache/open!]] decides, with `fresh` and `iterate`. A definition with no test plan from this
+  run or the cache shows the tests the baseline saw call it. When a run with the same key
+  reuses every mutant, no test runs, the baseline included. After the report, the cache
+  records what the run reported as the last run. With `guard-root`, the run stops when a
+  mutant that loaded, while it loads or in its tests, adds, changes or deletes a file or folder
+  under that folder. Its `.git`, the cache folder, what git ignores, the folders of editors and
+  IDEs, and the swap, lock and backup files of editors do not count.
+
+  [[mutate]] supplies `prepared` scope and cache data and a `baseline-result` shared by the
+  targets. A direct call prepares its own scope and runs a baseline when needed."
+  [target file source test-nss {:keys [defs since timeout report html all-tests cache fresh iterate guard-root prepared
+                                       baseline-result]}]
+  (let [{:keys [defs-in-scope loaded-once const-defs other-forms selected ignored store def-names baseline?
+                reused to-run message]}
+        (or prepared (prepare-source file source {:defs defs
+                                                  :since since
+                                                  :cache cache
+                                                  :fresh fresh
+                                                  :iterate iterate}))
+        _ (when-not prepared (some-> message println))
+        {:keys [ms covered note]
+         :as baseline}
+        (when baseline?
+          (or baseline-result
+              (shared-baseline {target def-names} test-nss {:timeout timeout
+                                                            :guard-root guard-root
+                                                            :cache cache})))
+        covered (when covered (run/target-coverage covered target))
+        file-guard (some-> (:guard baseline) guard/reference)
         timeout-ms (when ms (or timeout (run/default-timeout-ms ms)))
         _ (println (format "%s of %s in %s against %s%s%s%s"
                            (counted (count selected) "mutant") target (counted (count def-names) "definition")
@@ -206,9 +245,10 @@
   "Mutate each of `targets`, found on the classpath, against `test-nss`, as [[mutate-source]] does, and return the exit code.
 
   The targets and the tests load once, and the targets run one after the other in this JVM, each
-  cached in `cache-dir` under its own name. A target that stops early stops the run, since what it
-  left running or mutated would change the later ones. With more than one target, `report` and
-  `html` name a folder that gets a file for each target, and the run ends with the totals.
+  cached in `cache-dir` under its own name. One baseline records the calls of all targets. A
+  target that stops early stops the run, since what it left running or mutated would change the
+  later ones. With more than one target, `report` and `html` name a folder that gets a file for
+  each target, and the run ends with the totals.
 
   The cache key hashes the files of `cache/source-roots` and the classpath directories under the
   directory the command runs from, and the runner's own sources. The run stops
@@ -218,24 +258,40 @@
   [targets test-nss {:keys [cache-dir report html]
                      :as options}]
   (let [files (mapv source-file targets)
-        one-target? (= 1 (count targets))]
+        one-target? (= 1 (count targets))
+        guard-root (get options :guard-root ".")]
     (run/with-instrument-recording
       (fn []
         (load-namespaces targets test-nss)
-        (let [summaries (reduce (fn [done [target file]]
-                                  (let [summary (mutate-source target file (slurp file) test-nss
+        (let [jobs (mapv (fn [target file]
+                           (let [source (slurp file)
+                                 options (assoc options
+                                                :report (output-file report target ".edn" one-target?)
+                                                :html (output-file html target ".html" one-target?)
+                                                :cache (cache/project-cache cache-dir "." target test-nss options)
+                                                :guard-root guard-root)]
+                             {:target target
+                              :file file
+                              :source source
+                              :options options
+                              :prepared (prepare-source file source options)}))
+                         targets files)
+              _ (doseq [job jobs] (some-> job :prepared :message println))
+              baseline-result (when (some (comp :baseline? :prepared) jobs)
+                                (shared-baseline (into (array-map) (map (fn [{:keys [target prepared]}]
+                                                                          [target (:def-names prepared)])) jobs)
+                                                 test-nss (assoc options :guard-root guard-root)))
+              summaries (reduce (fn [done {:keys [target file source options prepared]}]
+                                  (let [summary (mutate-source target file source test-nss
                                                                (assoc options
-                                                                      :report (output-file report target ".edn" one-target?)
-                                                                      :html (output-file html target ".html" one-target?)
-                                                                      :cache (cache/project-cache cache-dir "." target test-nss
-                                                                                                  options)
-                                                                      :guard-root "."))
+                                                                      :prepared prepared
+                                                                      :baseline-result baseline-result))
                                         done (conj done [target summary])]
                                     (if (= 2 (report/exit-code summary))
                                       (reduced done)
                                       done)))
                                 []
-                                (map vector targets files))]
+                                jobs)]
           (when-not one-target?
             (print-totals summaries))
           (apply max (map (comp report/exit-code second) summaries)))))))

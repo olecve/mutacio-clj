@@ -200,6 +200,17 @@
                            (some->> (content-hash root path) (vector path)))))
                  (changes root before after {}))})
 
+(defn reference
+  "Return a guard with a new reference snapshot and the byte hashes that the baseline recorded.
+
+  Each target starts after the reports of earlier targets were written. Its changes to the
+  reference and skip rules must not change the baseline guard used by later targets."
+  [{:keys [root rules]
+    :as file-guard}]
+  (assoc file-guard
+         :rules (atom @rules)
+         :files (atom (snapshot-with root @rules))))
+
 (defn- newly-ignored
   "Return the added paths of `changed` that git ignores, without the paths in a folder among them."
   [root changed]

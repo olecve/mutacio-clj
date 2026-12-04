@@ -15,10 +15,10 @@ clojure -M:test:mutate --restore
 
 With no target, the run finds every namespace under `--src-dir`, by default `src/`, as it finds test namespaces, and
 leaves out each one whose `ns` form has `:mutate/skip` (see [Skip markers](#skip-markers)). The targets run one after
-the other in one JVM, each with its own baseline, cache file and report, and a run of more than one target ends with the
-totals of each and of all. A target that stops early stops the run. The exit code is the worst of the targets. With more
-than one target, `-r` and `--html` name a folder, and each target gets `<target>.edn` or `<target>.html` in it.
-[ADR 0010](adr/0010-run-several-targets-in-one-command.md) explains why.
+the other in one JVM, with one baseline for all targets. Each target keeps its own cache file and report. A run of more
+than one target ends with the totals of each and of all. A target that stops early stops the run. The exit code is the
+worst of the targets. With more than one target, `-r` and `--html` name a folder, and each target gets `<target>.edn` or
+`<target>.html` in it. [ADR 0010](adr/0010-run-several-targets-in-one-command.md) explains why.
 
 `--jvm-per-target` runs each target in a JVM of its own, one after the other, so a target cannot change the outcomes of
 the next one. Each child JVM gets the classpath and the JVM options of the command, such as `-J-Dapp.env=test` or the
@@ -93,9 +93,9 @@ git ref. A body mutant counts when any of its lines changed.
 
 ## How it runs the tests
 
-A first run of the tests, the baseline, records which tests call each function of the target. Then, for each mutant, the
-runner evaluates the mutated form over the namespace, runs the tests that call that function until the first failure,
-and evaluates the original back.
+A first run of the tests, the baseline, records which tests call each function of every target and the time of each
+test. It runs once for all targets in one JVM. Then, for each mutant, the runner evaluates the mutated form over the
+namespace, runs the tests that call that function until the first failure, and evaluates the original back.
 
 Evaluating a form replaces the function that `clojure.spec.test.alpha/instrument` wrapped. So when the function was
 instrumented before the mutant, the runner instruments it again after the mutant loads, and again after the original is
@@ -155,13 +155,14 @@ no-coverage mutants out.
 
 ## Reports
 
-While a run goes, the console prints the number of tests and namespaces of the baseline and how long it took, then one
-line for each definition: its name, a mark for each mutant that runs (`.` killed, `S` survived, `N` no coverage, `T`
-timed out, `U` did not compile), its counts when it ends, and `[done/total]` for the run. A legend follows the last
-line. A definition whose mutants do not run one after the other, such as a stuck mutant that runs last, gets a new line
-each time, and the counts of its later line cover all of its mutants so far. The counts follow the report: in a
-definition that the tests reach, a mutant with no coverage counts as survived, though its mark stays `N`. The output is
-plain text, so CI logs read the same as a terminal.
+While a run goes, the console prints the number of tests and namespaces of the baseline and how long it took. With
+several targets, it also names the targets that share the baseline. Then it prints one line for each definition: its
+name, a mark for each mutant that runs (`.` killed, `S` survived, `N` no coverage, `T` timed out, `U` did not compile),
+its counts when it ends, and `[done/total]` for the run. A legend follows the last line. A definition whose mutants do
+not run one after the other, such as a stuck mutant that runs last, gets a new line each time, and the counts of its
+later line cover all of its mutants so far. The counts follow the report: in a definition that the tests reach, a mutant
+with no coverage counts as survived, though its mark stays `N`. The output is plain text, so CI logs read the same as a
+terminal.
 
 The console report has a row per definition with its counts and the two scores. It names what was not mutated or has no
 coverage and why, and lists every survivor, unviable and timed-out mutant with its source line.
@@ -248,8 +249,9 @@ The key is a hash of:
 
 A run with the same key reuses each cached outcome, a plain timeout included, and runs only the other mutants. `-d` and
 `-s` runs share one cache. A mutant whose tests kept running after the timeout is never reused: the next run runs it
-again after every other mutant. When every mutant in scope is cached, no test runs, the baseline included. Another key
-makes the run start over. `--fresh` runs every mutant again.
+again after every other mutant. When every mutant in scope of every target is cached under the same key, no test runs,
+the baseline included. If any target needs a baseline, one baseline records the calls for all targets. Another key makes
+the run start over. `--fresh` runs every mutant again.
 
 ### Iterate
 
@@ -278,7 +280,9 @@ working directory. The runner puts back only the code it changed, so it stops th
 
 **What it checks.** Before and after the baseline, and after each mutant that loaded, also one that failed while it
 loaded, the run takes a snapshot of every file and folder under the directory it runs from: the path of each, and the
-size and time of change of each file. It compares each snapshot with the last one that had no change.
+size and time of change of each file. It compares each snapshot with the last one that had no change. Before each
+target, it takes a new reference snapshot, so the reports of earlier targets do not count as a test changing a file.
+Each target keeps the byte hashes of the files that the shared baseline wrote.
 
 **What it skips.**
 
