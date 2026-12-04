@@ -3,14 +3,18 @@
    [clojure.spec.alpha :as s]
    [clojure.spec.test.alpha :as stest]
    [clojure.test :refer [deftest is use-fixtures]]
-   [mutacio.fixtures.target :as target]))
+   [mutacio.fixtures.target :as target]
+   [mutacio.run :as run]))
 
 (s/fdef target/label :args (s/cat :x pos-int?))
 
 (def runs (atom 0))
+(def starts (atom []))
 
 (use-fixtures :each
   (fn [test]
+    (swap! starts conj {:entry (@#'run/spec-entry #'target/label)
+                        :options (get @@#'run/instrument-options #'target/label)})
     (stest/instrument `target/label {:spec {`target/label (s/fspec :args (s/cat :x int?))}})
     (test)))
 

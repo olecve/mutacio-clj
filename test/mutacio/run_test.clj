@@ -1077,7 +1077,7 @@
         (is (< (count (str/split-lines retry-note)) 30))
         (is (str/includes? retry-note "The second recording run passed; using its record."))))))
 
-(deftest recording-retry-keeps-the-raw-function-and-spec-options
+(deftest recording-retry-keeps-fixture-instrumentation-removable
   (fixtures/with-project "recording-instrumentation"
     (fn []
       (try
@@ -1085,12 +1085,73 @@
               (run/with-instrument-recording
                 #(run/baseline 'mutacio.fixtures.target ["label"] '[mutacio.fixtures.target-test] nil))]
           (is (= 2 @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))
+          (is (= (repeat 2 {:entry nil
+                            :options nil}) @@(ns-resolve 'mutacio.fixtures.target-test 'starts)))
           (is (nil? note))
           (is (= #{"label"} (:recorded covered)))
+          (is (= '#{mutacio.fixtures.target-test/unstrument-removes-the-check} (get-in covered [:tests "label"])))
           (is (str/includes? retry-note "The second recording run passed; using its record."))
           (stest/unstrument 'mutacio.fixtures.target/label)
           (is (= :up ((ns-resolve 'mutacio.fixtures.target 'label) :invalid))))
         (finally (stest/unstrument 'mutacio.fixtures.target/label))))))
+
+(deftest recording-keeps-options-from-test-load
+  (doseq [fail-first? [false true]]
+    (run/with-instrument-recording
+      #(fixtures/with-project "recording-load-options"
+         (fn []
+           (let [v (ns-resolve 'mutacio.fixtures.target 'label)
+                 options @(ns-resolve 'mutacio.fixtures.target-test 'options)
+                 wrapper @v]
+             (try
+               (reset! @(ns-resolve 'mutacio.fixtures.target-test 'fail-first?) fail-first?)
+               (let [{:keys [covered note retry-note]}
+                     (run/baseline 'mutacio.fixtures.target ["label"] '[mutacio.fixtures.target-test] nil)]
+                 (is (nil? note))
+                 (is (= (if fail-first? 2 1) @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))
+                 (is (= '#{mutacio.fixtures.target-test/labels} (get-in covered [:tests "label"])))
+                 (is (= fail-first? (some? retry-note)))
+                 (is (identical? wrapper @v))
+                 (is (= options (run/recorded-instrument-options v)))
+                 (is (= :up (@v -1))))
+               (finally (stest/unstrument 'mutacio.fixtures.target/label)))))))))
+
+(deftest recording-sees-calls-to-a-spec-replacement
+  (run/with-instrument-recording
+    #(fixtures/with-project "recording-replacement"
+       (fn []
+         (try
+           (let [{:keys [covered note retry-note]}
+                 (run/baseline 'mutacio.fixtures.target ["label"] '[mutacio.fixtures.target-test] nil)]
+             (is (nil? note))
+             (is (nil? retry-note))
+             (is (= '#{mutacio.fixtures.target-test/labels} (get-in covered [:tests "label"])))
+             (is (= :replacement ((ns-resolve 'mutacio.fixtures.target 'label) 1))))
+           (finally (stest/unstrument 'mutacio.fixtures.target/label)))))))
+
+(deftest recording-retry-restores-spec-state-changed-by-the-first-run
+  (run/with-instrument-recording
+    #(fixtures/with-project "recording-spec-state"
+       (fn []
+         (let [v (ns-resolve 'mutacio.fixtures.target 'label)
+               entry (@#'run/spec-entry v)
+               options (run/recorded-instrument-options v)
+               wrapper @v]
+           (try
+             (let [{:keys [covered note retry-note]}
+                   (run/baseline 'mutacio.fixtures.target ["label"] '[mutacio.fixtures.target-test] nil)
+                   starts @@(ns-resolve 'mutacio.fixtures.target-test 'starts)]
+               (is (nil? note))
+               (is (some? retry-note))
+               (is (= (repeat 2 {:entry entry
+                                 :options options}) starts))
+               (is (= '#{mutacio.fixtures.target-test/labels} (get-in covered [:tests "label"])))
+               (is (identical? wrapper @v))
+               (is (= options (run/recorded-instrument-options v)))
+               (is (= :up (@v -1)))
+               (stest/unstrument 'mutacio.fixtures.target/label)
+               (is (= :up (@v :invalid))))
+             (finally (stest/unstrument 'mutacio.fixtures.target/label))))))))
 
 (deftest recording-failure-keeps-output-when-fixture-cleanup-needs-an-interrupt
   (fixtures/with-project "recording-interrupt"

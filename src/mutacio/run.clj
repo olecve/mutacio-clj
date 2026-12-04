@@ -242,14 +242,6 @@
     (when (= wrapped (:wrapped (spec-entry v)))
       opts)))
 
-(defn- restore-spec-entry!
-  "Put back `entry`, what spec kept of the var `v` before, so spec unstruments it to the same raw function."
-  [v entry]
-  (some-> (find-ns 'clojure.spec.test.alpha)
-          (ns-resolve 'instrumented-vars)
-          deref
-          (swap! assoc v entry)))
-
 (defn- instrumented?
   "True when `clojure.spec.test.alpha/instrument` wraps the var `v` now."
   [v]
@@ -299,9 +291,8 @@
 
   The running tests are visible to every thread. Nested calls belong to every running test.
   Calls from fixtures go to :reached-outside. Calls through stored function values are not
-  seen. A background call after a test ends belongs to the test then running. A spec check
-  wraps the recorder over the raw function, so a later recording does not wrap the check again.
-  Spec checks that a test or fixture adds are put back on the raw functions after recording."
+  seen. A background call after a test ends belongs to the test then running. Spec checks
+  that a test or fixture adds are put back on the original functions after recording."
   ([target def-names test-nss timeout-ms]
    (target-coverage (coverage {target def-names} test-nss timeout-ms) target))
   ([targets test-nss timeout-ms]
@@ -312,13 +303,8 @@
          vars (vec (for [[target def-names] targets
                          def-name (distinct def-names)
                          :let [v (ns-resolve target (symbol def-name))]
-                         :when (and v (wrappable? v))
-                         :let [entry (when (instrumented? v) (spec-entry v))]]
-                     {:def-key [target (symbol def-name)]
-                      :v v
-                      :raw (if entry (:raw entry) @v)
-                      :root @v
-                      :entry entry}))
+                         :when (and v (wrappable? v))]
+                     [[target (symbol def-name)] v @v]))
          tests (mapv (fn [v] [v (:test (meta v))]) (test-vars-of test-nss))
          record (fn [def-key]
                   (let [running @running-tests]
@@ -332,27 +318,23 @@
          (alter-meta! test-var assoc :test (fn []
                                              (swap! running-tests conj (symbol test-var))
                                              (try (test-fn) (finally (swap! running-tests pop))))))
-       (doseq [{:keys [def-key v raw entry]} vars
+       (doseq [[def-key v original] vars
                :let [recorder (fn [& args]
                                 (record def-key)
-                                (apply raw args))]]
+                                (apply original args))]]
          (swap! recorders assoc v recorder)
-         (alter-var-root v (constantly recorder))
-         (when entry (instrument! v)))
+         (alter-var-root v (constantly recorder)))
        (assoc (run-tests test-nss timeout-ms nil nil (into (vec test-nss) (keys targets)))
               :tests @calls
-              :recorded (set (map :def-key vars))
+              :recorded (set (map first vars))
               :reached-outside @reached-outside
               :hooked? (boolean (some #(contains? (ns-interns %) 'test-ns-hook) test-nss))
               :test-count (count tests))
        (finally
-         (doseq [{:keys [v root entry]} vars]
-           (alter-var-root v (constantly root))
-           (cond
-             ; the root was spec's wrapper: put back that same wrapper and spec's record of it, since a test or a
-             ; stored value may hold the wrapper, and unstrument must find the raw function
-             entry (restore-spec-entry! v entry)
-             (= (get @recorders v) (:raw (spec-entry v))) (instrument! v)))
+         (doseq [[_ v original] vars]
+           (alter-var-root v (constantly original))
+           (when (= (get @recorders v) (:raw (spec-entry v)))
+             (instrument! v)))
          (doseq [[test-var test-fn] tests]
            (alter-meta! test-var assoc :test test-fn)))))))
 
@@ -575,12 +557,35 @@
            (when (< (count shown) (count lines))
              (str "\n(" (- (count lines) (count shown)) " more lines of its output left out)"))))))
 
+(defn- var-snapshot
+  "Return the state of each var of `targets` that coverage wraps: its root, spec's entry and its recorded options."
+  [targets]
+  (vec (for [[target def-names] targets
+             def-name (distinct def-names)
+             :let [v (ns-resolve target (symbol def-name))]
+             :when (and v (wrappable? v))]
+         [v @v (spec-entry v) (get @instrument-options v)])))
+
+(defn- restore-vars!
+  "Put back each var of `snapshot` as [[var-snapshot]] saw it, also an entry that did not exist then, by removing it.
+
+  So a second recording starts from the same state as the first, whatever the first one's tests instrumented."
+  [snapshot]
+  (doseq [[v root entry options] snapshot]
+    (alter-var-root v (constantly root))
+    (when-let [instrumented-vars (some-> (find-ns 'clojure.spec.test.alpha)
+                                         (ns-resolve 'instrumented-vars)
+                                         deref)]
+      (swap! instrumented-vars #(if entry (assoc % v entry) (dissoc % v))))
+    (swap! instrument-options #(if options (assoc % v options) (dissoc % v)))))
+
 (defn baseline
   "Run the tests on the unmutated targets, recording which tests call each definition.
 
   Return {:ms … :covered … :note … :retry-note …}, or throw when the baseline cannot pass.
   A failed recording, or one past a given timeout, gets one more recording run. A pass keeps
-  that run's record and time, with a :retry-note for the console. Two failures get a plain run.
+  that run's record and time, with a :retry-note for the console. The retry starts from the state
+  of the vars before the first run, as [[restore-vars!]] puts it back. Two failures get a plain run.
   A plain pass turns off test selection and times mutants by that run. Its :note names both
   failures and the cost, for the reports and cache. A stuck recording or one past the default
   baseline limit stops everything, since another run could share its state."
@@ -595,9 +600,13 @@
                                 (or (stuck? run) (and (= :timeout (:outcome run)) (not timeout-ms))))
                        (throw (too-slow)))
                      run))
+         snapshot (var-snapshot targets)
          first-run (record!)
          retried? (not= :passed (:outcome first-run))
-         recorded-run (if retried? (record!) first-run)]
+         recorded-run (if retried?
+                        (do (restore-vars! snapshot)
+                            (record!))
+                        first-run)]
      (if (= :passed (:outcome recorded-run))
        (cond-> {:ms (:ms recorded-run)
                 :covered (select-keys recorded-run

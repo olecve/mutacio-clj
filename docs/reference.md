@@ -108,8 +108,11 @@ under the symbol the call gave. A function that has an `fdef` but is not instrum
 done outside a run, such as in a REPL that loaded the tests first or instrumented a function again, has no recorded
 options, so the runner instruments it again without them.
 
-Each recording wraps the raw function and reapplies its spec options. A retry keeps those options, and `unstrument`
-still removes the checks.
+Each recording wraps the function the var holds, including an existing spec wrapper or replacement. Before the first
+recording, the baseline saves each wrapped var's root, spec entry and recorded options. Before a retry, it restores all
+three, including removing entries that were absent. The retry starts with the same target state as the first recording.
+It keeps options set while the tests loaded, and `unstrument` still removes the checks. A plain fallback starts after
+the second recording's usual cleanup.
 
 Every test runs instead in these cases:
 
