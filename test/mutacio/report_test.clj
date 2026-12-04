@@ -466,3 +466,9 @@
                      "Since the last run: 1 gap closed, 0 new, 0 still open.\n"))
   (is (not (str/includes? (report-of {}) "Since the last run"))
       "first run"))
+
+(deftest report-explains-why-tests-are-not-comparable
+  (let [output (report-of {:progress {:not-compared :other-tests}})]
+    (is (= 1 (count (re-seq #"Not compared with the last run: it ran other tests\." output))))
+    (is (not (str/includes? output "Since the last run:")))
+    (is (not (str/includes? output "Closed:")))))

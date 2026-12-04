@@ -1416,7 +1416,7 @@
           (f (fn [targets options]
                (let [code (atom nil)
                      output (with-out-str
-                              (reset! code (mutate/mutate targets '[mutacio.fixtures.target-test mutacio.fixtures.other-test]
+                              (reset! code (mutate/mutate targets (or (:test-nss options) '[mutacio.fixtures.target-test mutacio.fixtures.other-test])
                                                           (merge {:guard-root root
                                                                   :cache-dir (str (io/file root "cache"))
                                                                   :report (str (io/file root "reports"))}
@@ -1510,3 +1510,110 @@
               (is (str/includes? (:note summary) "every mutant runs every test"))
               (is (every? #{:every} (vals (:tests-run summary))))
               (is (zero? (get-in summary [:totals :no-coverage]))))))))))
+
+(deftest narrow-run-does-not-mark-gaps-as-new-after-full-run
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [test-dir (io/file dir "test")
+            report (str (io/file dir "report.edn"))
+            html (str (io/file dir "report.html"))]
+        (doseq [n '[mutacio.fixtures.target-test mutacio.fixtures.other-test]]
+          (fixtures/write! dir (fixtures/project-path n) (fixtures/project-file "labels" (fixtures/project-path n))))
+        (run-cli-on-labels dir
+                           (fn [run]
+                             (fixtures/with-namespaces "labels" '[mutacio.fixtures.other-test]
+                               (fn []
+                                 (let [[full-code full-output] (run "mutacio.fixtures.target" "--test-dir" (str test-dir) "-r" report)
+                                       full (edn/read-string (slurp report))
+                                       [code output] (run "mutacio.fixtures.target" "-t" "mutacio.fixtures.target-test"
+                                                          "-r" report "--html" html)
+                                       narrow (edn/read-string (slurp report))
+                                       boundary #(some (fn [m] (when (= "positive?/2:32/>->>=" (:id m)) m)) (:mutants %))]
+                                   (is (= 1 full-code) full-output)
+                                   (is (= :killed (:outcome (boundary full))))
+                                   (is (= 1 code) output)
+                                   (is (= :survived (:outcome (boundary narrow))))
+                                   (is (= {:not-compared :other-tests} (:progress narrow)))
+                                   (is (every? #(nil? (:since-last-run %)) (:mutants narrow)))
+                                   (is (= 1 (count (re-seq #"Not compared with the last run: it ran other tests\." output))))
+                                   (is (str/includes? (slurp html) "Not compared with the last run: it ran other tests"))
+                                   (is (not (str/includes? output "Since the last run:")))
+                                   (is (not (str/includes? output "Closed:"))))))))))))
+
+(deftest explicit-tests-warn-how-many-default-tests-they-leave-out
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [found (mutate/test-namespaces ["test"] "-test$")
+            output (with-out-str
+                     (is (= 2 (mutate/run-cli ["mutacio.no-such-target" "-t" (str (first found))]
+                                              (str (io/file dir "applied.edn")) nil))))]
+        (is (= 1 (count (re-seq #"Warning: -t leaves out" output))))
+        (is (str/includes? output
+                           (str "Warning: -t leaves out " (dec (count found))
+                                " test namespaces; a gap may be one that a left-out test closes.")))))))
+
+(deftest explicit-tests-do-not-warn-when-they-include-the-default-tests
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [found (mutate/test-namespaces ["test"] "-test$")
+            args (concat ["mutacio.no-such-target"] (mapcat #(vector "-t" (str %)) found))
+            output (with-out-str
+                     (is (= 2 (mutate/run-cli args (str (io/file dir "applied.edn")) nil))))]
+        (is (not (str/includes? output "Warning: -t leaves out")))))))
+
+(deftest default-test-search-does-not-warn-about-left-out-tests
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [output (with-out-str
+                     (is (= 2 (mutate/run-cli ["mutacio.no-such-target" "--test-dir" "test" "--test-regex" "main-test$"]
+                                              (str (io/file dir "applied.edn")) nil))))]
+        (is (not (str/includes? output "Warning: -t leaves out")))))))
+
+(deftest several-targets-compare-with-their-own-last-tests
+  (fixtures/with-temp-dir
+    (fn [root]
+      (with-shared-project "two-targets" root
+        (fn [run]
+          (run '[mutacio.fixtures.target] {:report (str (io/file root "first.edn"))})
+          (run '[mutacio.fixtures.other] {:test-nss '[mutacio.fixtures.target-test]
+                                          :report (str (io/file root "second.edn"))})
+          (let [[code output] (run '[mutacio.fixtures.target mutacio.fixtures.other]
+                                   {:test-nss '[mutacio.fixtures.target-test]})
+                read-report #(edn/read-string (slurp (io/file root "reports" (str % ".edn"))))
+                target (read-report 'mutacio.fixtures.target)
+                other (read-report 'mutacio.fixtures.other)]
+            (is (= 1 code) output)
+            (is (= {:not-compared :other-tests} (:progress target)))
+            (is (every? #(nil? (:since-last-run %)) (:mutants target)))
+            (is (= 2 (get-in other [:progress :still-open])))
+            (is (every? #(= :still-open (:since-last-run %)) (:mutants other)))
+            (is (= 1 (count (re-seq #"Not compared with the last run:" output))))))))))
+
+(deftest child-tests-do-not-repeat-the-left-out-tests-warning
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [property "mutacio.tests-selected"
+            before (System/getProperty property)]
+        (try
+          (System/setProperty property "true")
+          (let [output (with-out-str
+                         (is (= 2 (mutate/run-cli ["mutacio.no-such-target" "-t" "mutacio.main-test"]
+                                                  (str (io/file dir "applied.edn")) nil))))]
+            (is (not (str/includes? output "Warning: -t leaves out"))))
+          (finally
+            (if before (System/setProperty property before) (System/clearProperty property))))))))
+
+(deftest generated-child-test-arguments-do-not-warn-about-left-out-tests
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (doseq [n two-targets]
+        (fixtures/write! dir (fixtures/project-path n) (fixtures/project-file "two-targets" (fixtures/project-path n))))
+      (let [jvm {:java (str (io/file (System/getProperty "java.home") "bin" "java"))
+                 :classpath (str/join File/pathSeparator
+                                      [(io/file dir "src") (io/file dir "test")
+                                       (mutate/absolute-classpath (System/getProperty "java.class.path"))])
+                 :dir (str dir)}
+            output (with-out-str
+                     (is (= 1 (mutate/mutate-in-children jvm '[mutacio.fixtures.target mutacio.fixtures.other]
+                                                         '[mutacio.fixtures.target-test] {}))))]
+        (is (not (str/includes? output "Warning: -t leaves out")))))))

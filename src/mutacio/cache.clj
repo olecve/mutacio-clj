@@ -2,7 +2,8 @@
   "Keep each mutant's outcome in a file, so the next run of the same code reuses it.
 
   A run that stopped goes on where it ended, --iterate reuses the caught and unviable outcomes
-  after a change and runs the rest, and each run compares its gaps with the ones of the last run. A cached outcome is used only
+  after a change and runs the rest. A run compares its gaps with the last run only when both ran
+  the same test namespaces with the same -a setting. A cached outcome is used only
   when the sources, the test namespaces, the runner and the options are the same, as the key
   records; --iterate allows other sources. The run writes the whole file again after each
   outcome."
@@ -238,8 +239,8 @@
 
 (defn- write!
   "Write what the store holds to its file, with `last-run` as the last run's outcomes, unless an earlier write failed."
-  [{:keys [file entry]} last-run]
-  (write-file! file (assoc @entry :last-run last-run)))
+  [{:keys [file entry]} last-run tests]
+  (write-file! file (assoc @entry :last-run last-run :last-run-tests tests)))
 
 (def ^:private gap-outcomes
   "The outcomes, as the report names them, that are test gaps."
@@ -285,7 +286,8 @@
   An outcome --iterate kept is marked :trusted?, and only another run with `iterate` reuses it.
   A loop is kept only to run it last, never reused. Only a resumed run keeps the test plans and
   the notes. The outcomes the last run reported, by place, are kept as :previous for the
-  progress.
+  progress. Their sorted test namespace symbols and -a setting are kept as :previous-tests;
+  an old cache without them cannot be compared.
 
   Nothing is written until [[record!]] or [[finish!]]. With no `file`, or when the key cannot be
   made, nothing is read or written."
@@ -318,6 +320,9 @@
                               {})
                    :plans (if resume? (:plans old {}) {})
                    :notes (if resume? (:notes old {}) {})})
+     :tests {:test-nss (vec (sort (map symbol (:test-nss key))))
+             :all-tests (get-in key [:options :all-tests])}
+     :previous-tests (:last-run-tests old)
      :previous (:last-run old)}))
 
 (defn- start-message
@@ -404,7 +409,7 @@
   The file is written again after each outcome, so a run that stops early, or is killed, keeps
   every outcome it finished. The last run's outcomes stay as they were until [[finish!]]. Only
   the plans that changed since the last outcome are turned into test names."
-  [{:keys [entry previous seen-plans recorded?]
+  [{:keys [entry previous previous-tests seen-plans recorded?]
     :as store}
    result
    plans
@@ -416,7 +421,7 @@
                       (update :plans merge (plan-entries changed))
                       (cond-> note (assoc-in [:notes (:def result)] note)))))
   (reset! recorded? true)
-  (write! store previous))
+  (write! store previous previous-tests))
 
 (defn forget!
   "Drop each outcome of `mutant` from the store and from its file, so the next run runs that mutant again.
@@ -435,19 +440,19 @@
       (write-file! file (update on-disk :results #(into {} (remove held?) %))))))
 
 (defn finish!
-  "Record `last-run`, the outcomes by place that the run reported, as the last run, and the test `plans` the report used.
+  "Save the reported outcomes `last-run`, their tests, and the test `plans` the report used.
 
   Every run that prints its report writes it, in every mode, so a run that reused every outcome
   still saves its key, what it reported and the tests of each definition, which a later run
   that runs no baseline shows. A run that reported nothing, such as one whose scope is empty,
   leaves the file as it was."
-  [{:keys [entry]
+  [{:keys [entry tests]
     :as store}
    last-run
    plans]
   (when (seq last-run)
     (swap! entry update :plans merge (plan-entries plans))
-    (write! store last-run)))
+    (write! store last-run tests)))
 
 (defn cached-plans
   "Return the test plans the cache holds, by definition, with test names for test vars."
@@ -472,10 +477,14 @@
   Mutants are matched by `places`, each id's place, so an edit keeps the tags of the definitions
   it does not touch. A gap is :still-open when the last run had it as a gap, and :new when the
   last run had it and caught it or saw no gap. A gap the last run did not have gets no tag,
-  and is counted as :not-run-before. With no last run, `summary` stays as it is."
-  [summary {:keys [previous]} places]
-  (if-not previous
-    summary
+  and is counted as :not-run-before. With no last run, `summary` stays as it is. When its test namespaces or -a differ,
+  or the cache has no record of its tests, :progress says :not-compared and no gap gets a tag."
+  [summary {:keys [previous previous-tests tests]} places]
+  (cond
+    (nil? previous) summary
+    (or (nil? previous-tests) (not= tests previous-tests))
+    (assoc summary :progress {:not-compared :other-tests})
+    :else
     (let [gap? #(contains? gap-outcomes (:outcome %))
           last-outcome #(get previous (get places (:id %)))
           was-gap? #(contains? gap-outcomes (last-outcome %))

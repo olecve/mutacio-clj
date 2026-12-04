@@ -616,7 +616,8 @@
                 :plans {"f" {:kind :subset
                              :tests ["clojure.core/inc"]}}
                 :notes {"f" "a note"}
-                :last-run old-last-run}
+                :last-run old-last-run
+                :last-run-tests nil}
                (read-cache file))
             "test vars as names, false flags left out, last run kept until run ends")
         (cache/record! store (outcome "g/1" "pg" :def "g" :outcome :timeout :at-load? true :stuck? true) {} "a note")
@@ -754,7 +755,9 @@
                                                   :outcome :killed}
                                                  {:id "f"
                                                   :outcome :survived})
-                                     {:previous {"pa" :survived
+                                     {:tests {}
+                                      :previous-tests {}
+                                      :previous {"pa" :survived
                                                  "pb" :no-coverage
                                                  "pc" :killed
                                                  "pd" :survived
@@ -860,3 +863,54 @@
               why)
           (is (= 1000000 (.lastModified file))
               why))))))
+
+(deftest old-last-run-without-test-record-is-not-compared
+  (with-old-cache
+    (fn [file]
+      (let [summary (summary-of {:id "b"
+                                 :outcome :survived})
+            compared (cache/with-progress summary (open file {:make-key (key-of "s1")}) {"b" "p1"})]
+        (is (= (assoc summary :progress {:not-compared :other-tests}) compared))))))
+
+(deftest finish-records-sorted-test-symbols-and-all-tests
+  (with-old-cache
+    (fn [file]
+      (let [store (open file {:make-key #(cache/run-key {:test-nss '[z-test a-test]
+                                                         :all-tests true})})]
+        (cache/finish! store {"p1" :killed} {})
+        (is (= {:test-nss '[a-test z-test]
+                :all-tests true}
+               (:last-run-tests (read-cache file))))))))
+
+(deftest reordered-test-namespaces-are-comparable
+  (with-old-cache
+    (fn [file]
+      (cache/finish! (open file {:make-key #(cache/run-key {:test-nss '[z-test a-test]})}) {"p1" :killed} {})
+      (let [store (open file {:make-key #(cache/run-key {:test-nss '[a-test z-test]})})
+            summary (cache/with-progress (summary-of {:id "b"
+                                                      :outcome :survived}) store {"b" "p1"})]
+        (is (= :new (-> summary :mutants first :since-last-run)))
+        (is (= 1 (get-in summary [:progress :new])))))))
+
+(deftest changed-all-tests-is-not-compared
+  (with-old-cache
+    (fn [file]
+      (cache/finish! (open file {:make-key #(cache/run-key {:test-nss '[a-test]})}) {"p1" :survived} {})
+      (let [store (open file {:make-key #(cache/run-key {:test-nss '[a-test]
+                                                         :all-tests true})})
+            summary (summary-of {:id "b"
+                                 :outcome :killed})]
+        (is (= (assoc summary :progress {:not-compared :other-tests})
+               (cache/with-progress summary store {"b" "p1"})))))))
+
+(deftest interrupted-run-keeps-test-record-of-last-report
+  (with-old-cache
+    (fn [file]
+      (cache/finish! (open file {:make-key #(cache/run-key {:test-nss '[a-test]})}) {"p1" :killed} {})
+      (cache/record! (open file {:make-key #(cache/run-key {:test-nss '[b-test]})}) (outcome "b" "p1") {} nil)
+      (let [store (open file {:make-key #(cache/run-key {:test-nss '[b-test]})})]
+        (is (= {:test-nss '[a-test]
+                :all-tests false} (:previous-tests store)))
+        (is (= {:not-compared :other-tests}
+               (:progress (cache/with-progress (summary-of {:id "b"
+                                                            :outcome :survived}) store {"b" "p1"}))))))))

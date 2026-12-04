@@ -497,3 +497,8 @@
     (is (not (str/includes? text "by app.core-test/labels"))
         "a mutant its own tests caught is not listed"))
   (is (not (str/includes? (page (summary mutants)) "Caught only by the tests of other namespaces"))))
+
+(deftest page-explains-why-tests-are-not-comparable
+  (let [text (text-of (page (summary mutants :progress {:not-compared :other-tests})))]
+    (is (= 1 (count (re-seq #"Not compared with the last run: it ran other tests\." text))))
+    (is (not (str/includes? text "Since the last run:")))))

@@ -42,7 +42,8 @@ matches `--test-regex`: by default every namespace under `test/` whose name ends
 file's path, as `require` finds it, so `test/my/app_test.clj` holds `my.app-test`. Hidden files and folders are skipped.
 A link to a folder outside the test folder is followed, but not one to a folder inside it, and a loop of links ends. A
 folder that cannot be read or entered stops the run with exit 2, so it does not run part of the tests. Give `-t` to name
-the test namespaces instead, for example to make the baseline shorter.
+the test namespaces instead, for example to make the baseline shorter. When `-t` leaves out namespaces the default
+search finds, the console says how many. A gap may be one that a left-out test closes. Only the named tests run.
 
 | Option                       | What it does                                                                                       |
 | ---------------------------- | -------------------------------------------------------------------------------------------------- |
@@ -268,8 +269,15 @@ another namespace did. A run without `--iterate` runs them again.
 ### Compare with the last run
 
 At the end of a run that prints its report, in every mode, the cache keeps what that run reported, by place, as the last
-run. Each gap whose place the last run reported is tagged new or still open, on the console and the page. The others
-count as "not run then", and the report counts the gaps closed since.
+run, together with its sorted test namespace symbols and whether `-a` was given. Each target compares with its own last
+run, only when both runs used the same test namespaces and the same `-a` setting. Their order does not matter for this
+comparison. Each gap whose place the last run reported is tagged new or still open, on the console and the page. The
+others count as "not run then", and the report counts the gaps closed since.
+
+When the tests or `-a` differ, the console and the page say "Not compared with the last run: it ran other tests." No gap
+gets a new or still open tag, and no gap is listed as closed. The EDN report records
+`:progress {:not-compared :other-tests}`. An older cache with no record of the last run's tests stays readable but is
+not comparable. With no last run, no comparison or explanation is shown.
 
 ## File guard
 

@@ -101,10 +101,12 @@
      :stopped stopped}))
 
 (defn progress-sentence
-  "Say how the gaps changed since the last run, without the closing period, as the console and the page show it."
-  [{:keys [closed new still-open not-run-before]}]
-  (str "Since the last run: " (count closed) (if (= 1 (count closed)) " gap" " gaps") " closed, " new " new, "
-       still-open " still open" (when (pos? not-run-before) (str ", " not-run-before " not run then"))))
+  "Say how gaps changed or why the runs cannot be compared, without a closing period."
+  [{:keys [closed new still-open not-run-before not-compared]}]
+  (if not-compared
+    "Not compared with the last run: it ran other tests"
+    (str "Since the last run: " (count closed) (if (= 1 (count closed)) " gap" " gaps") " closed, " new " new, "
+         still-open " still open" (when (pos? not-run-before) (str ", " not-run-before " not run then")))))
 
 (defn- print-list [title names]
   (when (seq names)

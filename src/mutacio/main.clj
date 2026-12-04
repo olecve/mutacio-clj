@@ -359,6 +359,10 @@
   The writers of Clojure follow `stdout.encoding` too, so [[copy-output]] reads it all as UTF-8."
   ["-Dstdout.encoding=UTF-8" "-Dstderr.encoding=UTF-8"])
 
+(def ^:private child-options
+  "The JVM options that tell a child that its parent chose its test namespaces, so it does not warn about `-t` again."
+  ["-Dmutacio.tests-selected=true"])
+
 (defn- copy-output
   "Copy what `process` writes in UTF-8 to `*out*` as it comes, while `open?` holds true.
 
@@ -388,7 +392,8 @@
   cannot start stops the run with a setup error. When this JVM ends first, such as on Ctrl-C, the
   child ends with it."
   [{:keys [java jvm-options classpath dir]} args ^File report]
-  (let [command (concat [java] jvm-options encoding-options ["-cp" classpath "clojure.main" "-m" "mutacio.main"]
+  (let [command (concat [java] jvm-options encoding-options child-options
+                        ["-cp" classpath "clojure.main" "-m" "mutacio.main"]
                         args)
         process (try
                   (-> (ProcessBuilder. ^java.util.List command)
@@ -650,12 +655,19 @@
       (conj "Give -t, or --test-dir and --test-regex, not both."))))
 
 (defn- run-test-namespaces
-  "Return the test namespaces a run with `options` names, or those --test-dir holds that --test-regex matches."
+  "Return the run's test namespaces, and warn when -t leaves out tests the default search finds."
   [options]
-  (if (seq (:test options))
-    (:test options)
-    (let [dirs (or (not-empty (:test-dir options)) default-test-dirs)
-          regex (or (:test-regex options) default-test-regex)]
+  (let [dirs (or (not-empty (:test-dir options)) default-test-dirs)
+        regex (or (:test-regex options) default-test-regex)]
+    (if (seq (:test options))
+      (let [named (:test options)
+            ; the warning is only a hint, so a test folder that cannot be read does not stop a run that names its tests
+            found (try (test-namespaces dirs regex) (catch Exception _ []))
+            left-out (remove (set named) found)]
+        (when (and (seq left-out) (not (Boolean/getBoolean "mutacio.tests-selected")))
+          (println (str "Warning: -t leaves out " (counted (count left-out) "test namespace")
+                        "; a gap may be one that a left-out test closes.")))
+        named)
       (or (not-empty (test-namespaces dirs regex))
           (throw (error/setup-error (str "No test namespace under " (str/join ", " dirs) " matches " regex
                                          ". Name one with -t, or use --test-dir and --test-regex.")))))))
