@@ -95,7 +95,7 @@ git ref. A body mutant counts when any of its lines changed.
 ## How it runs the tests
 
 A first run of the tests, the baseline, records which tests call each function of every target and the time of each
-test. It runs once for all targets in one JVM. Then, for each mutant, the runner evaluates the mutated form over the
+test. All targets in one JVM share this baseline. Then, for each mutant, the runner evaluates the mutated form over the
 namespace, runs the tests that call that function until the first failure, and evaluates the original back.
 
 Evaluating a form replaces the function that `clojure.spec.test.alpha/instrument` wrapped. So when the function was
@@ -108,6 +108,12 @@ under the symbol the call gave. A function that has an `fdef` but is not instrum
 done outside a run, such as in a REPL that loaded the tests first or instrumented a function again, has no recorded
 options, so the runner instruments it again without them.
 
+Each recording wraps the function the var holds, including an existing spec wrapper or replacement. Before the first
+recording, the baseline saves each wrapped var's root, spec entry and recorded options. Before a retry, it restores all
+three, including removing entries that were absent. The retry starts with the same target state as the first recording.
+It keeps options set while the tests loaded, and `unstrument` still removes the checks. A plain fallback starts after
+the second recording's usual cleanup.
+
 Every test runs instead in these cases:
 
 - the function cannot be recorded: a `defmethod`, a `def` that holds data, or a function with a primitive type hint;
@@ -117,9 +123,20 @@ Every test runs instead in these cases:
 - `-a` is given. It still stops at the first failure.
 
 A test that only reads what another test wrote is not selected for the function that wrote it. A call that a background
-thread makes after its test ended counts for the test running then. Use `-a` for such a namespace. If recording the
-calls makes the tests fail, or run past a timeout given with `--timeout`, every mutant runs every test, and the report
-says so.
+thread makes after its test ended counts for the test running then. Use `-a` for such a namespace.
+
+If recording the calls makes the tests fail, or run past a timeout given with `--timeout`, the recording runs once more.
+A second pass keeps its record and test times. The console says that the first recording failed and the second passed.
+It names the first failure's test and shows its output, or gives the time limit. If both recordings fail, the tests run
+without the record. A plain pass lets mutation testing go on. Each target's console report, EDN report and page say why
+both recordings failed: the test symbol and output, or the limit in milliseconds. The note says that the recording
+failed twice, every mutant now runs all N tests, and none is reported as having no coverage. The plain run's time sets
+the default mutant timeout. This fallback can take much longer because test selection is off.
+
+If a test fails before its fixture cleanup reaches the limit, the note keeps its output from before the interrupt.
+
+A stuck recording stops the run before another attempt. A recording past the default 10-minute baseline limit, with no
+`--timeout`, also stops it. A plain run that fails or times out stops it with the usual baseline error.
 
 ### Timeouts
 
@@ -131,8 +148,8 @@ bound. The baseline itself may take up to 10 minutes. `--timeout MS` replaces bo
 When a mutant passes the default limit and its threads end within the half-second grace, its tests run once more with
 three times that limit. The second run decides the outcome: a test failure kills it, a pass survives (or has no
 coverage), and another timeout stays a timeout. The report and cache keep that it ran again and the second limit. An
-explicit `--timeout` gets no second run. The check for a kill by only another namespace's tests uses the second limit
-too.
+explicit `--timeout` gives a mutant no second run. The check for a kill by only another namespace's tests uses the
+second limit too.
 
 The console's "Timed out" section and the page's source view show the limit the tests passed and a `--timeout` value
 three times as large. For example: "Its tests ran past 2400 ms. --timeout 7200 gives them more time." This gives a slow

@@ -49,20 +49,38 @@
               "still instrumented after the coverage pass and the mutants"))
         (finally ((requiring-resolve 'clojure.spec.test.alpha/unstrument) 'mutacio.fixtures.target/f))))))
 
-(deftest baseline-time-counts-the-whole-baseline
-  (fixtures/with-target fixtures/target-tests
+(deftest recovered-recording-shows-the-first-failure-and-counts-both-runs-time
+  (fixtures/with-project "recording-baseline"
     (fn []
-      (let [baseline run/baseline
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:fail-runs #{1}
+                                                                     :pause-first-ms 1000})
+      (let [summary (atom nil)
             output (with-out-str
-                     (with-redefs [run/baseline (fn [& args]
-                                                  (Thread/sleep 300)
-                                                  (apply baseline args))]
-                       (mutate/mutate-source 'mutacio.fixtures.target "target.clj" fixtures/target-source
-                                             ['mutacio.fixtures.target-test] {})))
+                     (reset! summary (mutate/mutate-source 'mutacio.fixtures.target "target.clj"
+                                                           (fixtures/target-of "recording-baseline")
+                                                           ['mutacio.fixtures.target-test] {:defs ["label" "unused"]})))
             seconds (some->> output (re-find #"Baseline passed in ([\d.]+) s\.") second parse-double)]
-        (is (<= 0.3 seconds) "a first try that fails, such as the recording, counts too")
+        (is (<= 1.0 seconds) "the failed recording counts too")
+        (is (str/includes? output "The first recording run failed: test mutacio.fixtures.target-test/labels failed."))
+        (is (str/includes? output "recording failure"))
+        (is (str/includes? output "The second recording run passed; using its record."))
+        (is (nil? (:note @summary)))
+        (is (= {"label" :subset
+                "unused" :uncovered} (:tests-run @summary)))
         (is (str/starts-with? output
-                              "Baseline: 1 test in 1 namespace, to record which tests call each function …\n"))))))
+                              "Baseline: 2 tests in 1 namespace, to record which tests call each function …\n"))))))
+
+(deftest recovered-recording-shows-the-first-timeout-limit
+  (fixtures/with-project "recording-baseline"
+    (fn []
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:slow-runs #{1}})
+      (let [output (with-out-str
+                     (mutate/mutate-source 'mutacio.fixtures.target "target.clj"
+                                           (fixtures/target-of "recording-baseline")
+                                           ['mutacio.fixtures.target-test] {:timeout 2000
+                                                                            :defs ["label"]}))]
+        (is (str/includes? output "The first recording run failed: the tests ran past 2000 ms."))
+        (is (str/includes? output "The second recording run passed; using its record."))))))
 
 (deftest run-kills-and-keeps-mutants-and-restores-the-namespace
   (fixtures/with-target fixtures/target-tests
@@ -115,7 +133,9 @@
   (fixtures/with-project "stored-function"
     (fn []
       (let [{:keys [note totals]} (run-target source-with-handlers {})]
-        (is (re-find #"every mutant runs every test" note))
+        (is (re-find #"Every mutant now runs all 2 tests" note))
+        (is (str/includes? note "failed twice"))
+        (is (str/includes? note "mutacio.fixtures.target-test/same-function"))
         (is (zero? (:no-coverage totals))
             "nothing is reported as not covered without the recording")))))
 
@@ -1102,7 +1122,7 @@
             (let [file (io/file dir "target.edn")
                   [first-run] (run-cached source-with-handlers file tests {})
                   [cached-run output] (run-cached source-with-handlers file tests {})]
-              (is (re-find #"every mutant runs every test" (:note first-run)))
+              (is (re-find #"Every mutant now runs all 2 tests" (:note first-run)))
               (is (str/includes? output "so no test runs"))
               (is (= (:note first-run) (:note cached-run))
                   "note of baseline that did not run comes from cache"))))))))
@@ -1525,12 +1545,20 @@
     (fn [root]
       (with-shared-project "stored-function" root
         (fn [run]
-          (let [[code output] (run '[mutacio.fixtures.target mutacio.fixtures.other] {})]
+          (let [[code output] (run '[mutacio.fixtures.target mutacio.fixtures.other]
+                                   {:html (str (io/file root "pages"))})]
             (is (= 1 code) output)
             (is (= 1 (count (re-seq #"Baseline:" output))))
             (doseq [target '[mutacio.fixtures.target mutacio.fixtures.other]
                     :let [summary (edn/read-string (slurp (io/file root "reports" (str target ".edn"))))]]
-              (is (str/includes? (:note summary) "every mutant runs every test"))
+              (is (str/includes? (:note summary) "Every mutant now runs all 3 tests"))
+              (is (str/includes? (:note summary) "failed twice"))
+              (is (str/includes? (:note summary) "test mutacio.fixtures.target-test/same-function failed."))
+              (is (str/includes? output (:note summary)))
+              (is (str/includes? (slurp (io/file root "pages" (str target ".html")))
+                                 "Every mutant now runs all 3 tests, and none is reported as having no coverage."))
+              (is (str/includes? (slurp (io/file root "pages" (str target ".html")))
+                                 "test mutacio.fixtures.target-test/same-function failed."))
               (is (every? #{:every} (vals (:tests-run summary))))
               (is (zero? (get-in summary [:totals :no-coverage]))))))))))
 

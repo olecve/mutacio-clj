@@ -79,6 +79,16 @@ each function gets a line with a mark for each planted bug as it runs, and its c
 the whole run is. The legend explains the marks. A planted bug that the cache already holds does not run, so it gets no
 mark.
 
+A failed recording gets one more try. This also applies when it runs past a limit given with `--timeout`. If the second
+try passes, the run uses its record and test times. The console names the first failure's test and shows its output, or
+gives the limit, and says that the second try passed. If both tries fail, the tests run without the record. When that
+plain run passes, each target's report and page name both recording failures and the cost: every mutant now runs all N
+tests, and none is reported as having no coverage. This can take much longer. For example, a test that compares a stored
+function with its Var can fail while recording wraps the function, yet pass without the record.
+
+A recording whose threads stay stuck stops the run. So does one past the default 10-minute baseline limit when no
+`--timeout` was given. A plain run that fails or times out still stops the run before any mutation.
+
 The console lists each survivor by line and column, the swap, and its function. For the first 10 lines with survivors,
 it shows the line before the swaps (`-`) once, and the line after each swap (`+`) under that swap, cut around the swap
 when the line is long. For more, read the page that `--html FILE` writes.
@@ -87,7 +97,7 @@ The default timeout is 1.5 times the unmutated test time, plus 2 s. For selected
 check and the sum of their times in the baseline. This gives tests whose time varies, such as tests that start JVMs,
 more room. A mutant that passes that limit gets one more run with three times as long, if its threads end within the
 half-second grace. The second run decides whether it was caught, passed, or still timed out. A stuck run stops as
-before. `--timeout MS` sets an exact limit and gets no second run.
+before. `--timeout MS` sets an exact limit and gives a mutant no second run.
 
 The console and the page's source view say which planted bugs ran again. Each timed-out bug shows its limit and a larger
 value to try, such as "Its tests ran past 2400 ms. --timeout 7200 gives them more time." Run again with that value and
