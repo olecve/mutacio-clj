@@ -91,6 +91,11 @@
   (or (find-var test-sym)
       (throw (ex-info (str "No test " test-sym " is loaded.") {:test test-sym}))))
 
+(defn- interrupt-test-thread!
+  "Interrupt the test thread, with a separate call so a test can wait for the interrupt's effects."
+  [^Thread thread]
+  (.interrupt thread))
+
 (defn run-tests
   "Run the test namespaces quietly in a thread of their own, and return {:outcome … :killed-by … :output … :thread …}.
 
@@ -100,7 +105,7 @@
   removed that test. A failure is
   recorded before the run is cut short, so an assertion that catches exceptions, such as
   `thrown?`, cannot hide it, and a run that failed before it timed out counts as failed. A
-  timed-out thread is interrupted after its outcome is captured, so an error caused by that
+  timed-out thread is interrupted after its outcome and output are captured, so an error caused by that
   interrupt does not count as a test failure. A loop that never checks for it keeps running. A
   timed-out run also returns :watched, the test namespaces and `target`, and :busy-before, the threads that already ran their code before the tests, so
   [[stuck?]] can find a thread the tests started, such as a `future`. Given `watched-nss`, those
@@ -156,10 +161,11 @@
         :output (str output)}
        (let [run {:outcome (if @failed :failed :timeout)
                   :killed-by @killed-by
+                  :output (str output)
                   :thread thread
                   :watched watched
                   :busy-before busy-before}]
-         (.interrupt thread)
+         (interrupt-test-thread! thread)
          run)))))
 
 (defonce ^:private instrument-options
@@ -285,8 +291,9 @@
 
   The running tests are visible to every thread. Nested calls belong to every running test.
   Calls from fixtures go to :reached-outside. Calls through stored function values are not
-  seen. A background call after a test ends belongs to the test then running. Spec checks
-  that a test or fixture adds are put back on the original functions after recording."
+  seen. A background call after a test ends belongs to the test then running. A spec check
+  wraps the recorder over the raw function, so a later recording does not wrap the check again.
+  Spec checks that a test or fixture adds are put back on the raw functions after recording."
   ([target def-names test-nss timeout-ms]
    (target-coverage (coverage {target def-names} test-nss timeout-ms) target))
   ([targets test-nss timeout-ms]
@@ -297,8 +304,9 @@
          vars (vec (for [[target def-names] targets
                          def-name (distinct def-names)
                          :let [v (ns-resolve target (symbol def-name))]
-                         :when (and v (wrappable? v))]
-                     [[target (symbol def-name)] v @v]))
+                         :when (and v (wrappable? v))
+                         :let [entry (when (instrumented? v) (spec-entry v))]]
+                     [[target (symbol def-name)] v (if entry (:raw entry) @v) (some? entry)]))
          tests (mapv (fn [v] [v (:test (meta v))]) (test-vars-of test-nss))
          record (fn [def-key]
                   (let [running @running-tests]
@@ -312,12 +320,13 @@
          (alter-meta! test-var assoc :test (fn []
                                              (swap! running-tests conj (symbol test-var))
                                              (try (test-fn) (finally (swap! running-tests pop))))))
-       (doseq [[def-key v original] vars
+       (doseq [[def-key v original instrumented?] vars
                :let [recorder (fn [& args]
                                 (record def-key)
                                 (apply original args))]]
          (swap! recorders assoc v recorder)
-         (alter-var-root v (constantly recorder)))
+         (alter-var-root v (constantly recorder))
+         (when instrumented? (instrument! v)))
        (assoc (run-tests test-nss timeout-ms nil nil (into (vec test-nss) (keys targets)))
               :tests @calls
               :recorded (set (map first vars))

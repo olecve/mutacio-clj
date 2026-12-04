@@ -108,6 +108,9 @@ under the symbol the call gave. A function that has an `fdef` but is not instrum
 done outside a run, such as in a REPL that loaded the tests first or instrumented a function again, has no recorded
 options, so the runner instruments it again without them.
 
+Each recording wraps the raw function and reapplies its spec options. A retry keeps those options, and `unstrument`
+still removes the checks.
+
 Every test runs instead in these cases:
 
 - the function cannot be recorded: a `defmethod`, a `def` that holds data, or a function with a primitive type hint;
@@ -126,6 +129,8 @@ without the record. A plain pass lets mutation testing go on. Each target's cons
 both recordings failed: the test symbol and output, or the limit in milliseconds. The note says that the recording
 failed twice, every mutant now runs all N tests, and none is reported as having no coverage. The plain run's time sets
 the default mutant timeout. This fallback can take much longer because test selection is off.
+
+If a test fails before its fixture cleanup reaches the limit, the note keeps its output from before the interrupt.
 
 A stuck recording stops the run before another attempt. A recording past the default 10-minute baseline limit, with no
 `--timeout`, also stops it. A plain run that fails or times out stops it with the usual baseline error.

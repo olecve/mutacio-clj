@@ -1000,13 +1000,24 @@
         (is (= 80 ((ns-resolve 'mutacio.fixtures.other 'label))))))))
 
 (deftest timeout-does-not-count-an-interrupted-sleep-as-a-test-failure
-  (fixtures/with-project "recording-baseline"
+  (fixtures/with-project "recording-interrupt"
     (fn []
-      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:slow-plain? true})
-      (let [{:keys [outcome killed-by thread]} (run/run-tests '[mutacio.fixtures.target-test] 2000)]
-        (when thread (.join ^Thread thread 5000))
-        (is (= :timeout outcome))
-        (is (nil? killed-by))))))
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'fail-before-interrupt?) false)
+      (let [waiting @(ns-resolve 'mutacio.fixtures.target-test 'waiting)
+            interrupted @(ns-resolve 'mutacio.fixtures.target-test 'interrupted)
+            interrupt! @#'run/interrupt-test-thread!]
+        (with-redefs-fn {#'run/interrupt-test-thread!
+                         (fn [^Thread thread]
+                           (is (true? (deref waiting 5000 :unfinished)))
+                           (interrupt! thread)
+                           (is (true? (deref interrupted 5000 :unfinished)))
+                           (.join thread 5000)
+                           (is (not (.isAlive thread))))}
+          (fn []
+            (let [{:keys [outcome killed-by output]} (run/run-tests '[mutacio.fixtures.target-test] 2000)]
+              (is (= :timeout outcome))
+              (is (nil? killed-by))
+              (is (not (str/includes? output "failure after interrupt"))))))))))
 
 (deftest shared-baseline-keeps-hooks-for-every-target
   (fixtures/with-namespaces "shared-coverage"
@@ -1064,6 +1075,33 @@
         (is (re-find #"\(\d+ more lines of its output left out\)" retry-note)
             "a long output is cut, since the note goes to every report and the cache")
         (is (< (count (str/split-lines retry-note)) 30))
+        (is (str/includes? retry-note "The second recording run passed; using its record."))))))
+
+(deftest recording-retry-keeps-the-raw-function-and-spec-options
+  (fixtures/with-project "recording-instrumentation"
+    (fn []
+      (try
+        (let [{:keys [covered note retry-note]}
+              (run/with-instrument-recording
+                #(run/baseline 'mutacio.fixtures.target ["label"] '[mutacio.fixtures.target-test] nil))]
+          (is (= 2 @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))
+          (is (nil? note))
+          (is (= #{"label"} (:recorded covered)))
+          (is (str/includes? retry-note "The second recording run passed; using its record."))
+          (stest/unstrument 'mutacio.fixtures.target/label)
+          (is (= :up ((ns-resolve 'mutacio.fixtures.target 'label) :invalid))))
+        (finally (stest/unstrument 'mutacio.fixtures.target/label))))))
+
+(deftest recording-failure-keeps-output-when-fixture-cleanup-needs-an-interrupt
+  (fixtures/with-project "recording-interrupt"
+    (fn []
+      (let [{:keys [retry-note covered]}
+            (run/baseline 'mutacio.fixtures.target ["label"] '[mutacio.fixtures.target-test] 2000)]
+        (is (true? (deref @(ns-resolve 'mutacio.fixtures.target-test 'interrupted) 5000 :unfinished)))
+        (is (= 2 @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))
+        (is (= #{"label"} (:recorded covered)))
+        (is (str/includes? retry-note "test mutacio.fixtures.target-test/labels failed."))
+        (is (str/includes? retry-note "assertion before cleanup waits"))
         (is (str/includes? retry-note "The second recording run passed; using its record."))))))
 
 (deftest recording-that-always-breaks-function-identity-names-the-test-and-cost
