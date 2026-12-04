@@ -11,6 +11,36 @@
    [mutacio.guard :as guard]
    [mutacio.run :as run]))
 
+(deftest run-tests-captures-all-streams-and-restores-the-console
+  (fixtures/with-project "test-output"
+    (fn []
+      (let [{:keys [result out err out-restored? err-restored?]}
+            (fixtures/capture-console #(run/run-tests '[mutacio.fixtures.target-test] 10000))]
+        (is (= :passed (:outcome result)))
+        (doseq [line ["test *out*: café" "test *err*: café"
+                      "test System.out: café" "test System.err: café"
+                      "test thread System.out: café" "test thread System.err: café"]]
+          (is (str/includes? (:output result) line) line))
+        (is (= "" out))
+        (is (= "" err))
+        (is out-restored?)
+        (is err-restored?)))))
+
+(deftest run-tests-restores-the-console-after-a-timeout
+  (fixtures/with-project "test-output"
+    (fn []
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:sleep-ms 60000})
+      (let [{:keys [result out err out-restored? err-restored?]}
+            (fixtures/capture-console #(run/run-tests '[mutacio.fixtures.target-test] 1000))]
+        (.join ^Thread (:thread result) 2000)
+        (is (= :timeout (:outcome result)))
+        (is (not (.isAlive ^Thread (:thread result))))
+        (is (str/includes? (:output result) "test thread System.err: café"))
+        (is (= "" out))
+        (is (= "" err))
+        (is out-restored?)
+        (is err-restored?)))))
+
 (deftest load-outcome-tells-unviable-from-killed
   (fixtures/sample-ns 'mutacio.fixtures.load)
   (try

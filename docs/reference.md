@@ -57,6 +57,7 @@ search finds, the console says how many. A gap may be one that a left-out test c
 | `-r`, `--report FILE`        | Write every mutant and its outcome to this EDN file.                                               |
 | `--html FILE`                | Write the report as an HTML page that leads with the test gaps.                                    |
 | `-a`, `--all-tests`          | Run every test for each mutant, not only the tests that call the mutated function.                 |
+| `--show-test-output`         | Print what the tests write as they run.                                                            |
 | `--jvm-per-target`           | Run each target in a JVM of its own, one after the other.                                          |
 | `--fresh`                    | Run every mutant again, and replace the cached outcomes.                                           |
 | `--iterate`                  | Reuse the caught and unviable outcomes after a change. See [Iterate](#iterate).                    |
@@ -191,6 +192,19 @@ The score is the killed mutants divided by the killed, survived and no-coverage 
 no-coverage mutants out.
 
 ## Reports
+
+Each test run keeps what the tests write to `*out*`, `*err*`, `System.out` and `System.err` in one UTF-8 buffer. This
+includes writes to the process streams from threads the tests start. The console shows the kept output when the baseline
+fails. A failed recording's note shows only its first 20 lines. Passing tests and tests that kill a mutant print no
+output. The runner's progress lines and reports still print as usual.
+
+`--show-test-output` leaves `*out*`, `*err*` and both process streams on the console, so their output prints as the
+tests run. The reports of `clojure.test`, such as `FAIL` lines, stay kept, since each killed mutant would print them.
+The option also goes to each child of `--jvm-per-target`. `--apply` and `--restore` refuse it, as they refuse other run
+options.
+
+The process streams are restored after each test run, also after a timeout. A logging library that stored `System.err`
+or `System.out` when it started still writes to that stored stream, so its output can still reach the console.
 
 While a run goes, the console prints the number of tests and namespaces of the baseline and how long it took. With
 several targets, it also names the targets that share the baseline. Then it prints one line for each definition: its

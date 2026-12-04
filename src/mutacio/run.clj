@@ -8,7 +8,14 @@
    [mutacio.forms :as forms]
    [mutacio.guard :as guard]
    [mutacio.parser :as parser]
-   [rewrite-clj.zip :as z]))
+   [rewrite-clj.zip :as z])
+  (:import
+   (java.io ByteArrayOutputStream PrintStream Writer)
+   (java.nio.charset StandardCharsets)))
+
+(def ^:dynamic *show-test-output*
+  "Leave `*out*`, `*err*` and the process streams on the console during test runs when true."
+  false)
 
 (defn load-text
   "Read and evaluate every form of `text` in `target`, reader conditionals read for Clojure.
@@ -96,6 +103,23 @@
   [^Thread thread]
   (.interrupt thread))
 
+(defn- output-writer
+  "Write characters to `stream` at once, so Clojure and Java output keep their order."
+  [^PrintStream stream]
+  (proxy [Writer] []
+    (write
+      ([value]
+       (cond
+         (number? value) (.print stream (char value))
+         (string? value) (.print stream ^String value)
+         :else (.print stream ^chars value)))
+      ([value offset length]
+       (.print stream (if (string? value)
+                        (.substring ^String value offset (+ offset length))
+                        (String. ^chars value offset length)))))
+    (flush [] (.flush stream))
+    (close [] (.flush stream))))
+
 (defn run-tests
   "Run the test namespaces quietly in a thread of their own, and return {:outcome … :killed-by … :output … :thread …}.
 
@@ -109,7 +133,12 @@
   interrupt does not count as a test failure. A loop that never checks for it keeps running. A
   timed-out run also returns :watched, the test namespaces and `target`, and :busy-before, the threads that already ran their code before the tests, so
   [[stuck?]] can find a thread the tests started, such as a `future`. Given `watched-nss`, those
-  namespaces are watched in place of `test-nss`."
+  namespaces are watched in place of `test-nss`.
+
+  Keep `*out*`, `*err*`, clojure.test output and both process streams in one UTF-8 buffer.
+  Restore the process streams on return, also after a timeout. With [[*show-test-output*]],
+  leave `*out*`, `*err*` and the process streams alone, and keep only the clojure.test output. A logger that stored a process stream before
+  the run still writes to that stream."
   ([test-nss timeout-ms] (run-tests test-nss timeout-ms nil))
   ([test-nss timeout-ms tests] (run-tests test-nss timeout-ms tests nil))
   ([test-nss timeout-ms tests target] (run-tests test-nss timeout-ms tests target test-nss))
@@ -120,7 +149,14 @@
          killed-by (atom nil)
          test-starts (atom {})
          test-ms (atom {})
-         output (java.io.StringWriter.)
+         output (ByteArrayOutputStream.)
+         stream (PrintStream. output true StandardCharsets/UTF_8)
+         writer (output-writer stream)
+         out System/out
+         err System/err
+         show-test-output? *show-test-output*
+         console-out (if show-test-output? *out* writer)
+         console-err (if show-test-output? *err* writer)
          default-report (.getRawRoot #'t/report)
          report (fn [{:keys [type]
                       :as event}]
@@ -143,30 +179,38 @@
          thread (Thread. ^Runnable (fn []
                                      (deliver result
                                               (try
-                                                (binding [t/*test-out* output
-                                                          *out* output
+                                                (binding [t/*test-out* writer
+                                                          *out* console-out
+                                                          *err* console-err
                                                           t/report report]
                                                   (if (seq tests)
                                                     (t/test-vars (mapv test-var tests))
                                                     (apply t/run-tests test-nss)))
                                                 (if @failed :failed :passed)
                                                 (catch Throwable _ :failed)))))]
-     (.setDaemon thread true)
-     (.start thread)
-     (.join thread (long timeout-ms))
-     (if (realized? result)
-       {:outcome @result
-        :killed-by @killed-by
-        :test-ms @test-ms
-        :output (str output)}
-       (let [run {:outcome (if @failed :failed :timeout)
-                  :killed-by @killed-by
-                  :output (str output)
-                  :thread thread
-                  :watched watched
-                  :busy-before busy-before}]
-         (interrupt-test-thread! thread)
-         run)))))
+     (try
+       (when-not show-test-output?
+         (System/setOut stream)
+         (System/setErr stream))
+       (.setDaemon thread true)
+       (.start thread)
+       (.join thread (long timeout-ms))
+       (if (realized? result)
+         {:outcome @result
+          :killed-by @killed-by
+          :test-ms @test-ms
+          :output (.toString output StandardCharsets/UTF_8)}
+         (let [run {:outcome (if @failed :failed :timeout)
+                    :killed-by @killed-by
+                    :output (.toString output StandardCharsets/UTF_8)
+                    :thread thread
+                    :watched watched
+                    :busy-before busy-before}]
+           (interrupt-test-thread! thread)
+           run))
+       (finally
+         (System/setOut out)
+         (System/setErr err))))))
 
 (defonce ^:private instrument-options
   (atom {}))

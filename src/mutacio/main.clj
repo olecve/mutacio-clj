@@ -329,7 +329,7 @@
 
 (defn child-args
   "Return the command-line arguments that run `target` alone against `test-nss`, as a run with `options` would, with its EDN report in `report`."
-  [target test-nss {:keys [defs since timeout html all-tests fresh iterate]} report]
+  [target test-nss {:keys [defs since timeout html all-tests fresh iterate show-test-output]} report]
   (vec (concat [(str target)]
                (mapcat #(vector "-t" (str %)) test-nss)
                (mapcat #(vector "-d" %) defs)
@@ -339,7 +339,8 @@
                (when html ["--html" html])
                (when all-tests ["-a"])
                (when fresh ["--fresh"])
-               (when iterate ["--iterate"]))))
+               (when iterate ["--iterate"])
+               (when show-test-output ["--show-test-output"]))))
 
 (def ^:private option-variables
   "The environment variables that add JVM options, which a child gets from [[jvm-options]] instead.
@@ -611,6 +612,7 @@
    ["-r" "--report FILE" "Write every mutant and its outcome to this EDN file"]
    [nil "--html FILE" "Write the report as an HTML page that leads with the test gaps and how to close them"]
    ["-a" "--all-tests" "Run every test for each mutant, as for a test that only reads state another test wrote"]
+   [nil "--show-test-output" "Print what the tests write to the console as they run, not only when the baseline fails"]
    [nil "--jvm-per-target" "Run each target in a JVM of its own, one after the other, so one cannot change the next"]
    [nil "--fresh" "Run every mutant again, and replace the outcomes the last run cached"]
    [nil "--iterate" "Reuse the last run's caught mutants though the code changed, and run only the rest"]
@@ -621,7 +623,7 @@
   (str "Usage: clojure -M:test:mutate [TARGET-NS … | --src-dir DIR …] [-t TEST-NS … | --test-dir DIR … --test-regex REGEX]"
        " [-d DEF …]"
        " [-s REF] [--timeout MS]"
-       " [-r FILE] [--html FILE] [-a] [--jvm-per-target] [--fresh | --iterate]\n"
+       " [-r FILE] [--html FILE] [-a] [--show-test-output] [--jvm-per-target] [--fresh | --iterate]\n"
        "       clojure -M:test:mutate TARGET-NS --apply 'ROW:COL:OPERATOR'\n"
        "       clojure -M:test:mutate --restore"))
 
@@ -635,14 +637,14 @@
                         (seq (:src-dir options))
                         (seq (:def options))
                         (some #(some? (get options %)) [:since :timeout :report :html :all-tests :jvm-per-target
-                                                        :fresh :iterate]))]
+                                                        :fresh :iterate :show-test-output]))]
     (cond-> []
       (and (:apply options) (:restore options))
       (conj "Give --apply or --restore, not both.")
 
       (and editing? run-option?)
       (conj (str "--apply and --restore run no tests, so they take no -t, --test-dir, --test-regex, --src-dir, -d, -s,"
-                 " --timeout, -r, --html, -a, --jvm-per-target, --fresh or --iterate."))
+                 " --timeout, -r, --html, -a, --show-test-output, --jvm-per-target, --fresh or --iterate."))
 
       (and (:fresh options) (:iterate options))
       (conj "Give --fresh or --iterate, not both.")
@@ -731,12 +733,14 @@
                                    :report (:report options)
                                    :html (:html options)
                                    :all-tests (:all-tests options)
+                                   :show-test-output (:show-test-output options)
                                    :fresh (:fresh options)
                                    :iterate (:iterate options)
                                    :cache-dir cache-dir}]
                   (if (:jvm-per-target options)
                     (mutate-in-children (this-jvm) targets test-nss run-options)
-                    (mutate targets test-nss run-options))))
+                    (binding [run/*show-test-output* (:show-test-output options)]
+                      (mutate targets test-nss run-options)))))
         (catch Throwable e
           (println (if (::error/setup (ex-data e)) (ex-message e) (str "The run failed: " e)))
           2)))))

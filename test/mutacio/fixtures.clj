@@ -66,6 +66,34 @@
   ([project f] (with-project project {} f))
   ([project values f] (with-target (target-of project) (tests-of project values) f)))
 
+(defn capture-console
+  "Call `f` with temporary console streams, and return its result, output and whether it restored those streams."
+  [f]
+  (let [out System/out
+        err System/err
+        stdout (java.io.ByteArrayOutputStream.)
+        stderr (java.io.ByteArrayOutputStream.)
+        out-stream (java.io.PrintStream. stdout true "UTF-8")
+        err-stream (java.io.PrintStream. stderr true "UTF-8")
+        out-writer (java.io.OutputStreamWriter. out-stream "UTF-8")
+        err-writer (java.io.OutputStreamWriter. err-stream "UTF-8")]
+    (try
+      (System/setOut out-stream)
+      (System/setErr err-stream)
+      (binding [*out* out-writer
+                *err* err-writer]
+        (let [result (f)]
+          (.flush out-writer)
+          (.flush err-writer)
+          {:result result
+           :out (.toString stdout "UTF-8")
+           :err (.toString stderr "UTF-8")
+           :out-restored? (identical? out-stream System/out)
+           :err-restored? (identical? err-stream System/err)}))
+      (finally
+        (System/setOut out)
+        (System/setErr err)))))
+
 (defn project-path
   "Return the path of the namespace `ns-sym` in a test project: under `test/` when its name ends in `-test`, else under `src/`."
   [ns-sym]
