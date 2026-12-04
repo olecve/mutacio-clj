@@ -348,6 +348,22 @@
         (is (= [["kept.clj" :added]] (guard/look file-guard))
             "git calls every new path here ignored")))))
 
+(deftest reference-keeps-what-an-earlier-target-learned-git-ignores
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (fixtures/git-repo! dir "out")
+      (fixtures/write! dir "src/a.clj" "x")
+      (let [baseline (git-guard dir)
+            first-target (guard/reference baseline)]
+        (fixtures/write! dir "out/log.txt" "one")
+        (is (nil? (guard/look first-target)) "the first target learns that git ignores out/")
+        (let [second-target (guard/reference baseline)]
+          (fixtures/write! dir "out/log.txt" "two")
+          (is (nil? (guard/look second-target))
+              "a later target changes the ignored file, and the run goes on")
+          (fixtures/write! dir "src/b.clj" "x")
+          (is (= [["src/b.clj" :added]] (guard/look second-target))))))))
+
 (deftest reference-keeps-baseline-hashes-and-takes-a-new-snapshot-for-each-target
   (fixtures/with-temp-dir
     (fn [dir]
@@ -365,7 +381,8 @@
           (is (nil? (guard/look second-target)) "the same bytes may be written again")
           (is (not= @(:files baseline) @(:files second-target)))
           (swap! (:rules second-target) assoc :paths #{"later"})
-          (is (= #{} (:paths @(:rules baseline))))
+          (is (= #{"later"} (:paths @(:rules baseline)))
+              "what a target learns to skip stays skipped for the later targets")
           (let [third-target (guard/reference baseline)]
             (fixtures/write! dir "log.txt" "false")
             (is (= [["log.txt" :changed]] (guard/look third-target))

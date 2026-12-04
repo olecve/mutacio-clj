@@ -119,11 +119,15 @@
          report (fn [{:keys [type]
                       :as event}]
                   (default-report event)
+                  ; a test that calls itself nests its events, so only its outermost call counts, once
                   (case type
-                    :begin-test-var (swap! test-starts assoc (symbol (:var event)) (System/nanoTime))
-                    :end-test-var (let [test-sym (symbol (:var event))]
-                                    (swap! test-ms update test-sym (fnil + 0)
-                                           (/ (- (System/nanoTime) (get @test-starts test-sym)) 1e6)))
+                    :begin-test-var (swap! test-starts update (symbol (:var event)) conj (System/nanoTime))
+                    :end-test-var (let [test-sym (symbol (:var event))
+                                        starts (get @test-starts test-sym)]
+                                    (swap! test-starts update test-sym pop)
+                                    (when (= 1 (count starts))
+                                      (swap! test-ms update test-sym (fnil + 0)
+                                             (/ (- (System/nanoTime) (peek starts)) 1e6))))
                     nil)
                   (when (contains? #{:fail :error} type)
                     (compare-and-set! killed-by nil (some-> (first t/*testing-vars*) symbol))

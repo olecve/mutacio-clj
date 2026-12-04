@@ -203,13 +203,13 @@
 (defn reference
   "Return a guard with a new reference snapshot and the byte hashes that the baseline recorded.
 
-  Each target starts after the reports of earlier targets were written. Its changes to the
-  reference and skip rules must not change the baseline guard used by later targets."
+  Each target starts after the reports of earlier targets were written, so it gets a reference
+  of its own. The skip rules stay shared: a path that git ignores, which the guard of an earlier
+  target learned, stays skipped for the later targets, since the file it found is in their new
+  reference and git would not be asked about it again."
   [{:keys [root rules]
     :as file-guard}]
-  (assoc file-guard
-         :rules (atom @rules)
-         :files (atom (snapshot-with root @rules))))
+  (assoc file-guard :files (atom (snapshot-with root @rules))))
 
 (defn- newly-ignored
   "Return the added paths of `changed` that git ignores, without the paths in a folder among them."

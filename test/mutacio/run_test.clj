@@ -676,6 +676,22 @@
                                                'mutacio.fixtures.target-test/removed])))
           "a name that a mutant may have removed fails the run in its thread, and throws nothing"))))
 
+(deftest run-tests-times-a-test-that-calls-itself-from-its-outermost-call
+  (fixtures/sample-ns 'mutacio.fixtures.again)
+  (try
+    (run/load-text 'mutacio.fixtures.again
+                   (str "(require '[clojure.test :refer [deftest is]])\n"
+                        "(def calls (atom 0))\n"
+                        "(deftest again\n"
+                        "  (when (= 1 (swap! calls inc))\n"
+                        "    (Thread/sleep 200)\n"
+                        "    (again))\n"
+                        "  (is true))\n"))
+    (let [ms (get-in (run/run-tests ['mutacio.fixtures.again] 10000) [:test-ms 'mutacio.fixtures.again/again])]
+      (is (<= 200 ms) "the outer call, with its sleep before the inner call")
+      (is (< ms 400) "counted once, not with the inner call again"))
+    (finally (remove-ns 'mutacio.fixtures.again))))
+
 (deftest plans-and-results-are-plain-data
   (fixtures/with-project "labels"
     (fn []
