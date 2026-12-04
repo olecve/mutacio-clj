@@ -1,12 +1,13 @@
 ---
 id: MC-0076
 title: "Say why the recording baseline failed, and try it once more"
-status: Review
+status: Done
 labels: ["run", "report", "bug"]
 priority: high
 created_date: "2026-12-04"
 updated_date: "2026-12-04"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/27
 ---
 
 ## Description
