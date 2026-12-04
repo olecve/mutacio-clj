@@ -66,6 +66,36 @@
   ([project f] (with-project project {} f))
   ([project values f] (with-target (target-of project) (tests-of project values) f)))
 
+(defn capture-console
+  "Call `f` while the console and the process streams write to buffers, and return its result and output."
+  [f]
+  (let [stdout (java.io.ByteArrayOutputStream.)
+        stderr (java.io.ByteArrayOutputStream.)
+        out-stream (java.io.PrintStream. stdout true "UTF-8")
+        err-stream (java.io.PrintStream. stderr true "UTF-8")
+        out-writer (java.io.OutputStreamWriter. out-stream "UTF-8")
+        err-writer (java.io.OutputStreamWriter. err-stream "UTF-8")]
+    (run/with-process-streams out-stream err-stream
+      #(binding [*out* out-writer
+                 *err* err-writer]
+         (let [result (f)]
+           (.flush out-writer)
+           (.flush err-writer)
+           {:result result
+            :out (.toString stdout "UTF-8")
+            :err (.toString stderr "UTF-8")})))))
+
+(defn after-run
+  "Call `f`, wait for its returned test thread to end, and probe both process streams."
+  [f]
+  (let [result (f)]
+    (when-let [^Thread thread (:thread result)]
+      (.join thread 10000)
+      (assert (not (.isAlive thread)) "The test thread did not end."))
+    (.println System/out "after run System.out")
+    (.println System/err "after run System.err")
+    result))
+
 (defn project-path
   "Return the path of the namespace `ns-sym` in a test project: under `test/` when its name ends in `-test`, else under `src/`."
   [ns-sym]

@@ -8,7 +8,15 @@
    [mutacio.forms :as forms]
    [mutacio.guard :as guard]
    [mutacio.parser :as parser]
-   [rewrite-clj.zip :as z]))
+   [rewrite-clj.zip :as z])
+  (:import
+   (java.io ByteArrayOutputStream OutputStream PrintStream Writer)
+   (java.nio ByteBuffer CharBuffer)
+   (java.nio.charset CodingErrorAction StandardCharsets)))
+
+(def ^:dynamic *show-test-output*
+  "Keep the current destinations of `*out*`, `*err*` and the process streams during test runs when true."
+  false)
 
 (defn load-text
   "Read and evaluate every form of `text` in `target`, reader conditionals read for Clojure.
@@ -96,6 +104,134 @@
   [^Thread thread]
   (.interrupt thread))
 
+(defn- output-writer
+  "Write characters to `stream` at once, so Clojure and Java output keep their order."
+  [^PrintStream stream]
+  (proxy [Writer] []
+    (write
+      ([value]
+       (cond
+         (number? value) (.print stream (unchecked-char value))
+         (string? value) (.print stream ^String value)
+         :else (.print stream ^chars value)))
+      ([value offset length]
+       (.print stream (if (string? value)
+                        (.substring ^String value offset (+ offset length))
+                        (String. ^chars value offset length)))))
+    (flush [] (.flush stream))
+    (close [] (.flush stream))))
+
+;; The process streams are replaced once and never put back. Each write goes to the last scope
+;; still open: a capture keeps bytes, a console scope decodes them to text in its own charset.
+;; Scopes only open and close their own entry, so nested runs can end in any order.
+(defonce ^:private scopes
+  (atom {:console nil
+         :open []}))
+
+(defn- scope [out err text?]
+  {:out out
+   :err err
+   :text? text?
+   :pending (atom {})})
+
+(defn- current-scope []
+  (let [{:keys [console open]} @scopes]
+    (or (peek open) console)))
+
+(defn- decode!
+  "Return the text of the bytes that `scope` holds for `channel` and the new bytes, keeping an unfinished character.
+
+  With `end?`, decode every byte, so an unfinished character becomes a replacement character."
+  [{:keys [pending]} channel ^bytes bytes offset length end?]
+  (let [^bytes held (get @pending channel (byte-array 0))
+        input (doto (ByteBuffer/allocate (+ (alength held) (int length)))
+                (.put held)
+                (.put bytes (int offset) (int length))
+                (.flip))
+        output (CharBuffer/allocate (inc (.remaining input)))
+        decoder (doto (.newDecoder StandardCharsets/UTF_8)
+                  (.onMalformedInput CodingErrorAction/REPLACE)
+                  (.onUnmappableCharacter CodingErrorAction/REPLACE))]
+    (.decode decoder input output (boolean end?))
+    (when end?
+      (.flush decoder output))
+    (.flip output)
+    (let [tail (byte-array (.remaining input))]
+      (.get input tail)
+      (swap! pending assoc channel tail))
+    (.toString output)))
+
+(defn- settle!
+  "Print what `scope` still holds for `channel`, an unfinished character as a replacement character."
+  [scope channel]
+  (when (:text? scope)
+    (let [text (locking scopes (decode! scope channel (byte-array 0) 0 0 true))]
+      (when (seq text)
+        (.print ^PrintStream (get scope channel) ^String text)))))
+
+(defn- forward-bytes!
+  [channel ^bytes bytes offset length]
+  ;; The write itself happens outside the lock: a console that blocks must not stop a run from
+  ;; opening its capture.
+  (let [[^PrintStream stream text] (locking scopes
+                                     (let [current (current-scope)]
+                                       [(get current channel)
+                                        (when (:text? current)
+                                          (decode! current channel bytes offset length false))]))]
+    (if text
+      (.print stream ^String text)
+      (.write stream bytes (int offset) (int length)))))
+
+(defn- forwarding-stream
+  [channel]
+  (PrintStream.
+   (proxy [OutputStream] []
+     (write
+       ([value] (forward-bytes! channel (byte-array [(unchecked-byte value)]) 0 1))
+       ([bytes offset length] (forward-bytes! channel bytes offset length)))
+     (flush []
+       (.flush ^PrintStream (get (locking scopes (current-scope)) channel)))
+     (close []
+       (let [current (locking scopes (current-scope))]
+         (settle! current channel)
+         (.flush ^PrintStream (get current channel)))))
+   true StandardCharsets/UTF_8))
+
+(defn- install-streams!
+  []
+  (when-not (:console @scopes)
+    (swap! scopes assoc :console (scope System/out System/err true))
+    (System/setOut (forwarding-stream :out))
+    (System/setErr (forwarding-stream :err))))
+
+(defn- with-scope
+  [scope f]
+  (locking scopes
+    (install-streams!)
+    (swap! scopes update :open conj scope))
+  (try
+    (f)
+    (finally
+      (locking scopes
+        (swap! scopes update :open #(filterv (fn [open] (not (identical? open scope))) %)))
+      (settle! scope :out)
+      (settle! scope :err))))
+
+(defn with-console
+  "Call `f` while the process streams print text to `out` and `err` in their own charsets.
+
+  It is a scope like [[with-process-streams]], so a test can watch the console inside a run."
+  [^PrintStream out ^PrintStream err f]
+  (with-scope (scope out err true) f))
+
+(defn with-process-streams
+  "Call `f` while the process streams write to `out` and `err`, also from other threads.
+
+  Scopes nest: when `f` ends, the streams write to the last scope still open, or to the
+  console. Scopes can end in any order."
+  [out err f]
+  (with-scope (scope out err false) f))
+
 (defn run-tests
   "Run the test namespaces quietly in a thread of their own, and return {:outcome … :killed-by … :output … :thread …}.
 
@@ -109,7 +245,13 @@
   interrupt does not count as a test failure. A loop that never checks for it keeps running. A
   timed-out run also returns :watched, the test namespaces and `target`, and :busy-before, the threads that already ran their code before the tests, so
   [[stuck?]] can find a thread the tests started, such as a `future`. Given `watched-nss`, those
-  namespaces are watched in place of `test-nss`."
+  namespaces are watched in place of `test-nss`.
+
+  Keep `*out*`, `*err*`, clojure.test output and both process streams in one UTF-8 buffer.
+  Forward the process streams to the last capture still open, or the console when none is open.
+  With [[*show-test-output*]], leave `*out*`, `*err*` and the process streams alone, and keep only
+  the clojure.test output. A logger that stored an original process stream before the first capture
+  still writes straight to the console."
   ([test-nss timeout-ms] (run-tests test-nss timeout-ms nil))
   ([test-nss timeout-ms tests] (run-tests test-nss timeout-ms tests nil))
   ([test-nss timeout-ms tests target] (run-tests test-nss timeout-ms tests target test-nss))
@@ -120,7 +262,12 @@
          killed-by (atom nil)
          test-starts (atom {})
          test-ms (atom {})
-         output (java.io.StringWriter.)
+         output (ByteArrayOutputStream.)
+         stream (PrintStream. output true StandardCharsets/UTF_8)
+         writer (output-writer stream)
+         show-test-output? *show-test-output*
+         console-out (if show-test-output? *out* writer)
+         console-err (if show-test-output? *err* writer)
          default-report (.getRawRoot #'t/report)
          report (fn [{:keys [type]
                       :as event}]
@@ -143,30 +290,35 @@
          thread (Thread. ^Runnable (fn []
                                      (deliver result
                                               (try
-                                                (binding [t/*test-out* output
-                                                          *out* output
+                                                (binding [t/*test-out* writer
+                                                          *out* console-out
+                                                          *err* console-err
                                                           t/report report]
                                                   (if (seq tests)
                                                     (t/test-vars (mapv test-var tests))
                                                     (apply t/run-tests test-nss)))
                                                 (if @failed :failed :passed)
                                                 (catch Throwable _ :failed)))))]
-     (.setDaemon thread true)
-     (.start thread)
-     (.join thread (long timeout-ms))
-     (if (realized? result)
-       {:outcome @result
-        :killed-by @killed-by
-        :test-ms @test-ms
-        :output (str output)}
-       (let [run {:outcome (if @failed :failed :timeout)
+     (letfn [(run-thread []
+               (.setDaemon thread true)
+               (.start thread)
+               (.join thread (long timeout-ms))
+               (if (realized? result)
+                 {:outcome @result
                   :killed-by @killed-by
-                  :output (str output)
-                  :thread thread
-                  :watched watched
-                  :busy-before busy-before}]
-         (interrupt-test-thread! thread)
-         run)))))
+                  :test-ms @test-ms
+                  :output (.toString output StandardCharsets/UTF_8)}
+                 (let [run {:outcome (if @failed :failed :timeout)
+                            :killed-by @killed-by
+                            :output (.toString output StandardCharsets/UTF_8)
+                            :thread thread
+                            :watched watched
+                            :busy-before busy-before}]
+                   (interrupt-test-thread! thread)
+                   run)))]
+       (if show-test-output?
+         (run-thread)
+         (with-process-streams stream stream run-thread))))))
 
 (defonce ^:private instrument-options
   (atom {}))

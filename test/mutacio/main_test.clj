@@ -24,6 +24,104 @@
      (mutate/mutate-source 'mutacio.fixtures.target "target.clj" source
                            ['mutacio.fixtures.target-test] options))))
 
+(def ^:private test-output-lines
+  ["test *out*: café" "test *err*: café"
+   "test System.out: café" "test System.err: café"
+   "test thread System.out: café" "test thread System.err: café"])
+
+(defn- with-output-project
+  "Load the noisy test project, and call `f` with a function that captures a real command-line run."
+  [settings f]
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (fixtures/with-project "test-output"
+        (fn []
+          (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) settings)
+          (let [loader (clojure.lang.DynamicClassLoader. (clojure.lang.RT/baseLoader))
+                current (Thread/currentThread)
+                previous (.getContextClassLoader current)]
+            (.addURL loader (-> (io/file "test-projects/test-output/src") .toURI .toURL))
+            (try
+              (.setContextClassLoader current loader)
+              (f (fn [& args]
+                   (fixtures/capture-console
+                    #(fixtures/after-run (fn [] (mutate/run-cli (concat ["--src-dir" "test-projects/test-output/src"
+                                                                         "--test-dir" "test-projects/test-output/test"] args)
+                                                                (str (io/file dir "applied.edn"))
+                                                                (str (io/file dir "cache"))))))))
+              (finally (.setContextClassLoader current previous)))))))))
+
+(deftest run-cli-keeps-test-output-out-of-the-console
+  (with-output-project {}
+    (fn [run]
+      (let [{:keys [result out err]} (run)]
+        (is (= 1 result) out)
+        (is (not (str/includes? out "test *out*")) out)
+        (doseq [line test-output-lines]
+          (is (not (str/includes? (str out err) line)) line))
+        (is (str/includes? out "Baseline passed"))
+        (is (str/includes? out "[3/3]"))
+        (is (str/includes? out "Survived:"))
+        (is (str/includes? out "3 mutants: 2 killed, 1 survived"))
+        (is (str/includes? out "after run System.out"))
+        (is (= "after run System.err\n" err))))))
+
+(deftest run-cli-shows-kept-output-when-the-baseline-fails
+  (with-output-project {:fail? true}
+    (fn [run]
+      (let [{:keys [result out err]} (run)]
+        (is (= 2 result) out)
+        (is (str/includes? out "after run System.out"))
+        (is (str/includes? out "The tests fail before any mutation; fix them first."))
+        (doseq [line test-output-lines]
+          (is (= 1 (count (filter #{line} (str/split-lines out)))) line))
+        (is (= "after run System.err\n" err))))))
+
+(deftest run-cli-shows-the-start-of-kept-output-in-recording-failure-notes
+  (with-output-project {:fail-recordings? true
+                        :long-output? true}
+    (fn [run]
+      (let [{:keys [result out err]} (run)]
+        (is (= 0 result) out)
+        (is (str/includes? out "Recording which tests call each function failed twice."))
+        (doseq [line test-output-lines]
+          (is (= 2 (count (filter #{line} (str/split-lines out)))) line))
+        (is (str/includes? out "extra test line 0"))
+        (is (not (str/includes? out "extra test line 24")))
+        (is (str/includes? out "more lines of its output left out"))
+        (is (str/includes? out "after run System.out"))
+        (is (= "after run System.err\n" err))))))
+
+(deftest run-cli-shows-test-output-on-request
+  (with-output-project {}
+    (fn [run]
+      (let [{:keys [result out err]} (run "--show-test-output")]
+        (is (= 1 result) out)
+        (doseq [line test-output-lines]
+          (is (str/includes? (str out err) line) line))
+        (is (str/includes? out "after run System.out"))
+        (is (str/includes? err "after run System.err"))
+        (is (str/includes? out "3 mutants: 2 killed, 1 survived"))))))
+
+(deftest show-test-output-is-refused-with-apply
+  (let [{:keys [result out]} (fixtures/capture-console
+                              #(mutate/run-cli ["app.core" "--apply" "2:3:if" "--show-test-output"] "unused.edn" nil))]
+    (is (= 2 result))
+    (is (str/includes? out "--apply and --restore run no tests"))
+    (is (str/includes? out "[--show-test-output]"))
+    (is (not (str/includes? out "Unknown option")))))
+
+(deftest show-test-output-is-refused-with-restore
+  (let [{:keys [result out]} (fixtures/capture-console
+                              #(mutate/run-cli ["--restore" "--show-test-output"] "unused.edn" nil))]
+    (is (= 2 result))
+    (is (str/includes? out "--apply and --restore run no tests"))
+    (is (not (str/includes? out "Unknown option")))))
+
+(deftest child-args-pass-show-test-output
+  (is (= ["app.core" "-t" "app.core-test" "-r" "report.edn" "--show-test-output"]
+         (mutate/child-args 'app.core '[app.core-test] {:show-test-output true} "report.edn"))))
+
 (deftest load-namespaces-loads-the-targets-first
   (let [loaded (atom [])]
     (with-redefs [require #(swap! loaded conj %)]
@@ -280,15 +378,15 @@
                                                                         :iterate true}
                                                                        ['a])))
   (doseq [[option value] [[:test ['a-test]] [:test-dir ["spec"]] [:test-regex "-spec$"] [:src-dir ["lib"]] [:def ["f"]] [:since "main"] [:timeout 10] [:report "r.edn"]
-                          [:html "r.html"] [:all-tests true] [:jvm-per-target true] [:fresh true] [:iterate true]]]
+                          [:html "r.html"] [:all-tests true] [:show-test-output true] [:jvm-per-target true] [:fresh true] [:iterate true]]]
     (is (= [(str "--apply and --restore run no tests, so they take no -t, --test-dir, --test-regex, --src-dir, -d, -s,"
-                 " --timeout, -r, --html, -a, --jvm-per-target, --fresh or --iterate.")]
+                 " --timeout, -r, --html, -a, --show-test-output, --jvm-per-target, --fresh or --iterate.")]
            (mutate/usage-errors {:apply "3:8:>"
                                  option value}
                                 ['a]))
         (str option))
     (is (= [(str "--apply and --restore run no tests, so they take no -t, --test-dir, --test-regex, --src-dir, -d, -s,"
-                 " --timeout, -r, --html, -a, --jvm-per-target, --fresh or --iterate.")]
+                 " --timeout, -r, --html, -a, --show-test-output, --jvm-per-target, --fresh or --iterate.")]
            (mutate/usage-errors {:restore true
                                  option value}
                                 []))
@@ -1745,31 +1843,37 @@
 (deftest explicit-tests-warn-how-many-default-tests-they-leave-out
   (fixtures/with-temp-dir
     (fn [dir]
-      (let [found (mutate/test-namespaces ["test"] "-test$")
-            output (with-out-str
-                     (is (= 2 (mutate/run-cli ["mutacio.no-such-target" "-t" (str (first found))]
-                                              (str (io/file dir "applied.edn")) nil))))]
-        (is (= 1 (count (re-seq #"Warning: -t leaves out" output))))
-        (is (str/includes? output
-                           (str "Warning: -t leaves out " (dec (count found))
-                                " test namespaces; a gap may be one that a left-out test closes.")))))))
+      (finding-only-in ["test"]
+                       (fn []
+                         (let [found (mutate/test-namespaces ["test"] "-test$")
+                               output (with-out-str
+                                        (is (= 2 (mutate/run-cli ["mutacio.no-such-target" "-t" (str (first found))]
+                                                                 (str (io/file dir "applied.edn")) nil))))]
+                           (is (= 1 (count (re-seq #"Warning: -t leaves out" output))))
+                           (is (str/includes? output
+                                              (str "Warning: -t leaves out " (dec (count found))
+                                                   " test namespaces; a gap may be one that a left-out test closes.")))))))))
 
 (deftest explicit-tests-do-not-warn-when-they-include-the-default-tests
   (fixtures/with-temp-dir
     (fn [dir]
-      (let [found (mutate/test-namespaces ["test"] "-test$")
-            args (concat ["mutacio.no-such-target"] (mapcat #(vector "-t" (str %)) found))
-            output (with-out-str
-                     (is (= 2 (mutate/run-cli args (str (io/file dir "applied.edn")) nil))))]
-        (is (not (str/includes? output "Warning: -t leaves out")))))))
+      (finding-only-in ["test"]
+                       (fn []
+                         (let [found (mutate/test-namespaces ["test"] "-test$")
+                               args (concat ["mutacio.no-such-target"] (mapcat #(vector "-t" (str %)) found))
+                               output (with-out-str
+                                        (is (= 2 (mutate/run-cli args (str (io/file dir "applied.edn")) nil))))]
+                           (is (not (str/includes? output "Warning: -t leaves out")))))))))
 
 (deftest default-test-search-does-not-warn-about-left-out-tests
   (fixtures/with-temp-dir
     (fn [dir]
-      (let [output (with-out-str
-                     (is (= 2 (mutate/run-cli ["mutacio.no-such-target" "--test-dir" "test" "--test-regex" "main-test$"]
-                                              (str (io/file dir "applied.edn")) nil))))]
-        (is (not (str/includes? output "Warning: -t leaves out")))))))
+      (finding-only-in ["test"]
+                       (fn []
+                         (let [output (with-out-str
+                                        (is (= 2 (mutate/run-cli ["mutacio.no-such-target" "--test-dir" "test" "--test-regex" "main-test$"]
+                                                                 (str (io/file dir "applied.edn")) nil))))]
+                           (is (not (str/includes? output "Warning: -t leaves out")))))))))
 
 (deftest several-targets-compare-with-their-own-last-tests
   (fixtures/with-temp-dir
@@ -1794,16 +1898,18 @@
 (deftest child-tests-do-not-repeat-the-left-out-tests-warning
   (fixtures/with-temp-dir
     (fn [dir]
-      (let [property "mutacio.tests-selected"
-            before (System/getProperty property)]
-        (try
-          (System/setProperty property "true")
-          (let [output (with-out-str
-                         (is (= 2 (mutate/run-cli ["mutacio.no-such-target" "-t" "mutacio.main-test"]
-                                                  (str (io/file dir "applied.edn")) nil))))]
-            (is (not (str/includes? output "Warning: -t leaves out"))))
-          (finally
-            (if before (System/setProperty property before) (System/clearProperty property))))))))
+      (finding-only-in ["test"]
+                       (fn []
+                         (let [property "mutacio.tests-selected"
+                               before (System/getProperty property)]
+                           (try
+                             (System/setProperty property "true")
+                             (let [output (with-out-str
+                                            (is (= 2 (mutate/run-cli ["mutacio.no-such-target" "-t" "mutacio.main-test"]
+                                                                     (str (io/file dir "applied.edn")) nil))))]
+                               (is (not (str/includes? output "Warning: -t leaves out"))))
+                             (finally
+                               (if before (System/setProperty property before) (System/clearProperty property))))))))))
 
 (deftest generated-child-test-arguments-do-not-warn-about-left-out-tests
   (fixtures/with-temp-dir

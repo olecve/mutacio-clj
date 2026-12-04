@@ -79,6 +79,13 @@ each function gets a line with a mark for each planted bug as it runs, and its c
 the whole run is. The legend explains the marks. A planted bug that the cache already holds does not run, so it gets no
 mark.
 
+The tests' output stays out of the console: `*out*`, `*err*`, `System.out` and `System.err`, including writes to the
+process streams from threads the tests start. A failing baseline shows its kept output. A failed recording's note shows
+its first 20 lines. The runner's progress and report still print as usual. To see what the tests write as they run, add
+`--show-test-output`. The runner points the process streams through itself, keeps test output and passes other output to
+the console. A logging library that stored the original `System.err` or `System.out` before the first run still writes
+straight to the console.
+
 A failed recording gets one more try. This also applies when it runs past a limit given with `--timeout`. If the second
 try passes, the run uses its record and test times. The console names the first failure's test and shows its output, or
 gives the limit, and says that the second try passed. If both tries fail, the tests run without the record. When that

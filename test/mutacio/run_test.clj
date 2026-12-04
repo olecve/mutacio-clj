@@ -11,6 +11,188 @@
    [mutacio.guard :as guard]
    [mutacio.run :as run]))
 
+(defn- assert-console-after-run
+  [{:keys [out err]}]
+  (is (= "after run System.out\n" out))
+  (is (= "after run System.err\n" err)))
+
+(deftest run-tests-captures-all-streams-and-passes-later-output-to-the-console
+  (fixtures/with-project "test-output"
+    (fn []
+      (let [{:keys [result]
+             :as console}
+            (fixtures/capture-console #(fixtures/after-run (fn [] (run/run-tests '[mutacio.fixtures.target-test] 10000))))]
+        (is (= :passed (:outcome result)))
+        (doseq [line ["test *out*: café" "test *err*: café"
+                      "test System.out: café" "test System.err: café"
+                      "test thread System.out: café" "test thread System.err: café"]]
+          (is (str/includes? (:output result) line) line))
+        (assert-console-after-run console)))))
+
+(deftest run-tests-passes-later-output-to-the-console-after-a-timeout
+  (fixtures/with-project "test-output"
+    (fn []
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:sleep-ms 60000})
+      (let [{:keys [result]
+             :as console}
+            (fixtures/capture-console #(fixtures/after-run (fn [] (run/run-tests '[mutacio.fixtures.target-test] 1000))))]
+        (is (= :timeout (:outcome result)))
+        (is (str/includes? (:output result) "test thread System.err: café"))
+        (assert-console-after-run console)))))
+
+;; Writer.write(int) writes the low 16 bits of any int, so 0x10041 is "A".
+(deftest run-tests-keeps-a-wide-char-write-as-a-plain-writer-does
+  (fixtures/with-project "test-output"
+    (fn []
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:wide-char? true})
+      (let [{:keys [result]
+             :as console}
+            (fixtures/capture-console #(fixtures/after-run (fn [] (run/run-tests '[mutacio.fixtures.target-test] 10000))))]
+        (is (= :passed (:outcome result)) (:output result))
+        (is (str/includes? (:output result) "A"))
+        (assert-console-after-run console)))))
+
+(defn- with-nested-project
+  [f]
+  (fixtures/with-project "test-output"
+    #(fixtures/with-namespaces "nested-output" '[mutacio.fixtures.nested-test] f)))
+
+(defn- nested-run
+  [console? timeout?]
+  (with-nested-project
+    (fn []
+      (let [started (promise)
+            finish (promise)
+            outer-released (promise)
+            settings (ns-resolve 'mutacio.fixtures.target-test 'settings)]
+        (reset! @settings (cond-> {:console? console?}
+                            timeout? (assoc :started started :finish finish :outer-released outer-released)))
+        (fixtures/capture-console
+         #(fixtures/after-run
+           (fn []
+             (let [result (run/run-tests '[mutacio.fixtures.nested-test] (if timeout? 1000 10000))]
+               (when timeout?
+                 (is (realized? started) "The inner run started before the outer timeout.")
+                 (deliver outer-released true)
+                 (deliver finish true))
+               result))))))))
+
+(deftest run-tests-passes-later-output-to-the-console-when-a-nested-run-ends-after-the-outer-one
+  (let [{:keys [result]
+         :as console} (nested-run false true)]
+    (is (= :timeout (:outcome result)))
+    (assert-console-after-run console)))
+
+(deftest run-tests-keeps-capturing-around-a-nested-console-and-run
+  (let [{:keys [result]
+         :as console} (nested-run true false)]
+    (is (= :passed (:outcome result)) (:output result))
+    (is (str/includes? (:output result) "after nested System.out"))
+    (is (str/includes? (:output result) "after nested System.err"))
+    (assert-console-after-run console)))
+
+(deftest run-tests-passes-later-output-to-the-console-after-a-timeout-around-a-nested-console-and-run
+  (let [{:keys [result]
+         :as console} (nested-run true true)]
+    (is (= :timeout (:outcome result)))
+    (assert-console-after-run console)))
+
+(deftest forwarding-streams-print-text-in-the-console-charset
+  (let [out (java.io.ByteArrayOutputStream.)
+        err (java.io.ByteArrayOutputStream.)
+        out-stream (java.io.PrintStream. out true "ISO-8859-1")
+        err-stream (java.io.PrintStream. err true "ISO-8859-1")]
+    (run/with-console out-stream err-stream
+      #(do
+         (.print System/out "café")
+         (.print System/err "café")
+         (doseq [b (.getBytes " café" "UTF-8")]
+           (.write System/out (int (bit-and b 0xff)))
+           (.write System/err (int (bit-and b 0xff))))))
+    (is (= "café café" (.toString out "ISO-8859-1")))
+    (is (= "café café" (.toString err "ISO-8859-1")))))
+
+(defn- text-stream
+  [bytes]
+  (java.io.PrintStream. ^java.io.OutputStream bytes true "UTF-8"))
+
+;; A test that prints to the blocked stream waits as it would without the runner, so these tests print nothing.
+(deftest a-console-that-blocks-does-not-stop-a-run-from-starting
+  (fixtures/with-project "labels"
+    (fn []
+      (let [release (promise)
+            blocking (java.io.PrintStream. (proxy [java.io.OutputStream] []
+                                             (write
+                                               ([_] @release)
+                                               ([_ _ _] @release))))]
+        (run/with-console blocking blocking
+          (fn []
+            (let [writer (future (.print System/out "waits"))
+                  run (future (run/run-tests '[mutacio.fixtures.target-test] 10000))]
+              (try
+                (is (= :passed (:outcome (deref run 5000 :blocked))))
+                (finally
+                  (deliver release true)
+                  @writer)))))))))
+
+(deftest an-unfinished-character-stays-with-its-console
+  (let [first-bytes (java.io.ByteArrayOutputStream.)
+        second-bytes (java.io.ByteArrayOutputStream.)]
+    (run/with-console (text-stream first-bytes) (text-stream first-bytes)
+      #(.write System/out (int 0xC3)))
+    (run/with-console (text-stream second-bytes) (text-stream second-bytes)
+      #(.print System/out "ok"))
+    (is (= "\uFFFD" (.toString first-bytes "UTF-8")))
+    (is (= "ok" (.toString second-bytes "UTF-8")))))
+
+(deftest closing-a-forwarding-stream-prints-an-unfinished-character
+  (let [bytes (java.io.ByteArrayOutputStream.)]
+    (run/with-console (text-stream bytes) (text-stream bytes)
+      #(doto ^java.io.PrintStream (@#'run/forwarding-stream :err)
+         (.write (int 0xC3))
+         (.close)))
+    (is (= "\uFFFD" (.toString bytes "UTF-8")))))
+
+(deftest run-tests-leaves-replaced-process-streams-in-place
+  (assert-console-after-run
+   (fixtures/capture-console
+    #(fixtures/after-run
+      (fn []
+        (fixtures/with-project "test-output"
+          (fn []
+            (let [out System/out
+                  err System/err
+                  bytes (java.io.ByteArrayOutputStream.)
+                  stream (java.io.PrintStream. bytes true "UTF-8")]
+              (try
+                (System/setOut stream)
+                (System/setErr stream)
+                (let [result (run/run-tests '[mutacio.fixtures.target-test] 10000)]
+                  (is (= :passed (:outcome result)))
+                  (is (not (str/includes? (:output result) "test System.out: café")))
+                  (is (not (str/includes? (:output result) "test System.err: café"))))
+                (.println System/out "after replacement out")
+                (.println System/err "after replacement err")
+                (is (str/includes? (.toString bytes "UTF-8") "test System.out: café"))
+                (is (str/includes? (.toString bytes "UTF-8") "test System.err: café"))
+                (is (str/includes? (.toString bytes "UTF-8") "after replacement out"))
+                (is (str/includes? (.toString bytes "UTF-8") "after replacement err"))
+                (finally
+                  (System/setOut out)
+                  (System/setErr err)))))))))))
+
+(deftest show-test-output-keeps-an-outer-capture-as-the-process-stream-destination
+  (with-nested-project
+    (fn []
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:show? true})
+      (let [{:keys [result]
+             :as console}
+            (fixtures/capture-console #(fixtures/after-run (fn [] (run/run-tests '[mutacio.fixtures.nested-test] 10000))))]
+        (is (= :passed (:outcome result)) (:output result))
+        (is (str/includes? (:output result) "test System.out: café"))
+        (is (str/includes? (:output result) "test System.err: café"))
+        (assert-console-after-run console)))))
+
 (deftest load-outcome-tells-unviable-from-killed
   (fixtures/sample-ns 'mutacio.fixtures.load)
   (try

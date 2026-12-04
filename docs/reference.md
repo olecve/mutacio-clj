@@ -57,6 +57,7 @@ search finds, the console says how many. A gap may be one that a left-out test c
 | `-r`, `--report FILE`        | Write every mutant and its outcome to this EDN file.                                               |
 | `--html FILE`                | Write the report as an HTML page that leads with the test gaps.                                    |
 | `-a`, `--all-tests`          | Run every test for each mutant, not only the tests that call the mutated function.                 |
+| `--show-test-output`         | Print what the tests write as they run.                                                            |
 | `--jvm-per-target`           | Run each target in a JVM of its own, one after the other.                                          |
 | `--fresh`                    | Run every mutant again, and replace the cached outcomes.                                           |
 | `--iterate`                  | Reuse the caught and unviable outcomes after a change. See [Iterate](#iterate).                    |
@@ -191,6 +192,21 @@ The score is the killed mutants divided by the killed, survived and no-coverage 
 no-coverage mutants out.
 
 ## Reports
+
+Each test run keeps what the tests write to `*out*`, `*err*`, `System.out` and `System.err` in one UTF-8 buffer. This
+includes writes to the process streams from threads the tests start. The console shows the kept output when the baseline
+fails. A failed recording's note shows only its first 20 lines. Passing tests and tests that kill a mutant print no
+output. The runner's progress lines and reports still print as usual.
+
+`--show-test-output` keeps the current destinations of `*out*`, `*err*` and both process streams, so their output prints
+as the tests run. In a nested run, process output still goes to an outer run that is keeping it. The reports of
+`clojure.test`, such as `FAIL` lines, stay kept, since each killed mutant would print them. The option also goes to each
+child of `--jvm-per-target`. `--apply` and `--restore` refuse it, as they refuse other run options.
+
+On the first capture, the runner points the process streams through itself. It keeps test output and passes other output
+to the console, also after a timeout. A logging library that stored the original `System.err` or `System.out` before the
+first run still writes straight to the console. If other code later replaces a process stream, the runner leaves that
+replacement in place.
 
 While a run goes, the console prints the number of tests and namespaces of the baseline and how long it took. With
 several targets, it also names the targets that share the baseline. Then it prints one line for each definition: its
