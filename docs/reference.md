@@ -93,6 +93,8 @@ It changes the code under test, never the tests. It swaps one operator at a time
 `-d` limits the run to named top-level definitions. `-s REF` limits it to the lines the branch changed since it left a
 git ref. A body mutant counts when any of its lines changed.
 
+`-s` counts the changes in the working tree, committed or not; `-s HEAD` mutates only the lines not yet committed.
+
 ## How it runs the tests
 
 A first run of the tests, the baseline, records which tests call each function of every target and the time of each
