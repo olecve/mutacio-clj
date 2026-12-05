@@ -1,11 +1,12 @@
 ---
 id: MC-0070
 title: "Document the agent loop with -s and --iterate"
-status: Review
+status: Done
 labels: ["docs"]
 created_date: "2026-12-04"
 updated_date: "2026-12-04"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/30
 ---
 
 ## Description
