@@ -586,7 +586,8 @@
     (catch Exception _ false)))
 
 (def ^:private cli-options
-  [["-t" "--test NS" "A test namespace to run, given once per namespace; by default every one --test-dir holds"
+  [["-h" "--help" "Print the usage and options, and exit 0"]
+   ["-t" "--test NS" "A test namespace to run, given once per namespace; by default every one --test-dir holds"
     :multi true
     :default []
     :update-fn conj
@@ -623,7 +624,7 @@
   (str "Usage: clojure -M:test:mutate [TARGET-NS … | --src-dir DIR …] [-t TEST-NS … | --test-dir DIR … --test-regex REGEX]"
        " [-d DEF …]"
        " [-s REF] [--timeout MS]"
-       " [-r FILE] [--html FILE] [-a] [--show-test-output] [--jvm-per-target] [--fresh | --iterate]\n"
+       " [-r FILE] [--html FILE] [-a] [--show-test-output] [--jvm-per-target] [--fresh | --iterate] [-h]\n"
        "       clojure -M:test:mutate TARGET-NS --apply 'ROW:COL:OPERATOR'\n"
        "       clojure -M:test:mutate --restore"))
 
@@ -704,14 +705,16 @@
   Exit 0 when no mutant survives or lacks coverage, 1 when one does, and 2 when the run cannot
   start or stops early. --apply writes one mutant into the file and --restore puts the code back;
   each returns 0, or 2 when it cannot. A run does not start while a mutant is applied, so no
-  outcome of applied code is cached."
+  outcome of applied code is cached. -h and --help print the usage and options and return 0
+  before any other argument is checked."
   [args kept cache-dir]
-  (let [{:keys [options arguments errors summary]} (cli/parse-opts args cli-options)
+  (let [help? (some #{"-h" "--help"} args)
+        {:keys [options arguments errors summary]} (cli/parse-opts args cli-options)
         targets (mapv symbol arguments)
-        errors (into (vec errors) (usage-errors options targets))]
-    (if (seq errors)
+        errors (when-not help? (into (vec errors) (usage-errors options targets)))]
+    (if (or help? (seq errors))
       (do (println (str/join "\n" (concat errors [usage summary])))
-          2)
+          (if help? 0 2))
       (try
         (cond
           (:restore options) (do (println (apply/restore-mutant kept))
