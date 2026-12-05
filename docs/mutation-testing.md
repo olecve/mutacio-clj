@@ -7,6 +7,16 @@ such as `when` to `when-not`, `<` to `<=`, `0` to `1` or a whole function body t
 bug that every test lets through usually marks a line no test really checks. Some planted bugs are harmless: see
 [Skip a harmless planted bug](#skip-a-harmless-planted-bug).
 
+```bash
+clojure -M:test:mutate my.app.core -s main # or -s HEAD before a commit
+clojure -M:test:mutate my.app.core -s main --iterate # after each change
+```
+
+Start with only the changed lines, then use `--iterate` as you close gaps. It keeps the caught outcomes of unchanged
+definitions and runs only the touched definitions and the gaps.
+
+`-s` counts the changes in the working tree, committed or not; `-s HEAD` mutates only the lines not yet committed.
+
 ## Why
 
 Every branch a change adds needs a test that fails when the branch breaks. A test that stays green when its code is

@@ -6,6 +6,14 @@ Mutation testing for Clojure. It plants one small bug at a time in your code, su
 `<=`, runs the tests that call that code, and shows each bug that no test caught. Each one usually marks a line that no
 test really checks.
 
+```bash
+clojure -M:test:mutate my.app.core -s main # or -s HEAD before a commit
+clojure -M:test:mutate my.app.core -s main --iterate # after each change
+```
+
+Start with only the changed lines, then use `--iterate` as you close gaps. It keeps the caught outcomes of unchanged
+definitions and runs only the touched definitions and the gaps.
+
 ## How it differs
 
 - **One warm JVM.** It evaluates one changed definition over the loaded namespace, runs the tests, and evaluates the

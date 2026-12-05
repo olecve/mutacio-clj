@@ -8,6 +8,7 @@
    [mutacio.cache :as cache]
    [mutacio.fixtures :as fixtures]
    [mutacio.forms :as forms]
+   [mutacio.git :as git]
    [mutacio.guard :as guard]
    [mutacio.main :as mutate]
    [mutacio.report :as report]
@@ -580,6 +581,45 @@
                                                  (is (str/includes? output
                                                                     "of mutacio.fixtures.target in 1 definition against 1 test namespace")
                                                      output)))))))))
+
+(deftest run-cli-since-head-mutates-only-uncommitted-lines
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [source-file (io/file dir (fixtures/project-path 'mutacio.fixtures.target))
+            test-dir (str (io/file dir "test"))
+            source (str/replace fixtures/target-source "(positive? x)" "(> x 0)")
+            report-file (io/file dir "report.edn")
+            git! (fn [& args]
+                   (let [{:keys [exit err]} (apply git/git (str dir) args)]
+                     (assert (zero? exit) err)))
+            loader (clojure.lang.DynamicClassLoader. (clojure.lang.RT/baseLoader))
+            current (Thread/currentThread)
+            previous (.getContextClassLoader current)]
+        (fixtures/git-repo! dir)
+        (git! "config" "user.email" "t@example.com")
+        (git! "config" "user.name" "t")
+        (fixtures/write! dir (fixtures/project-path 'mutacio.fixtures.target) fixtures/target-source)
+        (fixtures/write! dir (fixtures/project-path 'mutacio.fixtures.target-test) fixtures/target-tests)
+        (git! "add" ".")
+        (git! "commit" "-q" "-m" "base")
+        (spit source-file source)
+        (.addURL loader (-> (io/file dir "src") .toURI .toURL))
+        (try
+          (.setContextClassLoader current loader)
+          (fixtures/with-target source fixtures/target-tests
+            (fn []
+              (let [{:keys [result out]}
+                    (fixtures/capture-console
+                     #(mutate/run-cli ["mutacio.fixtures.target" "--test-dir" test-dir "-s" "HEAD"
+                                       "-r" (str report-file)]
+                                      (str (io/file dir "applied.edn"))
+                                      (str (io/file dir "cache"))))
+                    {:keys [mutants]} (edn/read-string (slurp report-file))]
+                (is (= 1 result) out)
+                (is (= 4 (count mutants)))
+                (is (= #{"label"} (set (map :def mutants))))
+                (is (= #{3} (set (map :row mutants)))))))
+          (finally (.setContextClassLoader current previous)))))))
 
 (def ^:private two-targets
   '[mutacio.fixtures.target mutacio.fixtures.other mutacio.fixtures.target-test mutacio.fixtures.other-test])
