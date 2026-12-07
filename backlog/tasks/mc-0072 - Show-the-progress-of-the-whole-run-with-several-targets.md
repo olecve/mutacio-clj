@@ -1,10 +1,10 @@
 ---
 id: MC-0072
 title: "Show the progress of the whole run with several targets"
-status: Idea
+status: Next
 labels: ["report"]
 created_date: "2026-12-04"
-updated_date: "2026-12-04"
+updated_date: "2026-12-07"
 references: []
 ---
 
