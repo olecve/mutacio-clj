@@ -47,6 +47,7 @@ search finds, the console says how many. A gap may be one that a left-out test c
 
 | Option                       | What it does                                                                                       |
 | ---------------------------- | -------------------------------------------------------------------------------------------------- |
+| `-h`, `--help`               | Print the usage and options, then exit 0. Takes priority over every other argument.                |
 | `-t`, `--test NS`            | A test namespace to run. Give it once per namespace.                                               |
 | `--test-dir DIR`             | With no `-t`, a folder that holds test namespaces. Give it once per folder. Default `test`.        |
 | `--test-regex REGEX`         | With no `-t`, run only the test namespaces whose names match. Default `-test$`.                    |

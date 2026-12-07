@@ -5,6 +5,7 @@
    [clojure.string :as str]
    [clojure.test :refer [deftest is]]
    [clojure.tools.cli :as cli]
+   [mutacio.apply :as apply]
    [mutacio.cache :as cache]
    [mutacio.fixtures :as fixtures]
    [mutacio.forms :as forms]
@@ -341,6 +342,49 @@
                                                  ['mutacio.fixtures.target-test] {:defs ["positive?"]}))
                          (str "To watch a new test fail on a survivor, apply it to the file, such as:\n"
                               "  clojure -M:test:mutate mutacio.fixtures.target --apply '2:32:>'"))))))
+
+(defn- check-help [args]
+  (let [calls (atom [])
+        unexpected (fn [& args] (swap! calls conj args) nil)
+        {:keys [result out err]}
+        (with-redefs [mutate/usage-errors unexpected
+                      mutate/test-namespaces unexpected
+                      mutate/namespaces-in unexpected
+                      mutate/load-namespaces unexpected
+                      mutate/mutate unexpected
+                      mutate/mutate-in-children unexpected
+                      apply/applied-mutant unexpected
+                      apply/apply-mutant unexpected
+                      apply/restore-mutant unexpected]
+          (fixtures/capture-console #(mutate/run-cli args "unused.edn" nil)))]
+    (is (= 0 result) out)
+    (is (= (str @#'mutate/usage "\n" (:summary (cli/parse-opts [] @#'mutate/cli-options)) "\n") out))
+    (is (str/starts-with? out "Usage: clojure -M:test:mutate"))
+    (is (str/includes? out "-h, --help"))
+    (is (not (str/includes? out "Unknown option")))
+    (is (= "" err))
+    (is (= [] @calls))))
+
+(deftest run-cli-prints-help
+  (check-help ["--help"]))
+
+(deftest run-cli-prints-short-help
+  (check-help ["-h"]))
+
+(deftest run-cli-help-skips-the-run
+  (check-help ["app.core" "--fresh" "--test-dir" "test" "--jvm-per-target" "--help"]))
+
+(deftest run-cli-help-wins-over-conflicting-options
+  (check-help ["--fresh" "--help" "--iterate"]))
+
+(deftest run-cli-help-wins-over-unknown-options
+  (check-help ["--unknown" "--help"]))
+
+(deftest run-cli-help-wins-over-a-missing-option-value
+  (check-help ["--timeout" "--help"]))
+
+(deftest run-cli-help-counts-in-grouped-short-options
+  (check-help ["app.core" "-ah"]))
 
 (deftest usage-errors-keep-apply-and-restore-apart-from-runs
   (is (= [] (mutate/usage-errors {:test ['a-test]} ['a])))
