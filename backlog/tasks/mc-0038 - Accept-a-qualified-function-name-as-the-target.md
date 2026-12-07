@@ -1,11 +1,11 @@
 ---
 id: MC-0038
 title: "Accept a qualified function name as the target"
-status: Next
+status: Review
 labels: ["cli"]
 priority: high
 created_date: "2026-11-28"
-updated_date: "2026-12-04"
+updated_date: "2026-12-07"
 references: []
 ---
 
@@ -50,3 +50,25 @@ into one command for each namespace and wrote a script around them (feedback fro
 Needs MC-0025. Update the usage text, the README, the guide and the reference.
 
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation
+
+- Qualified targets select definitions per namespace. Names of one namespace share a target in first-appearance order. A
+  plain namespace selects the whole namespace. Both JVM modes keep each target's names, cache and reports separate.
+- `-d` adds names with one target namespace. With several namespaces, its error asks for qualified names. `--apply`
+  rejects qualified names. Unknown names keep the existing setup error.
+- The usage, option table, README, guide and reference show qualified targets and the several-namespace example.
+
+## Verification
+
+- All eight new CLI tests failed on main's unchanged source: 20 failures and 0 errors. They cover one definition,
+  grouping in both JVM modes, plain-name precedence, `-d` merging and errors, and unknown names.
+- `clojure -M:test`: 474 tests, 1,745 assertions, 0 failures and 0 errors. Cljfmt passed. Clj-kondo: 0 errors and 0
+  warnings. Prettier 3.9.9 passed for all Markdown files.
+- The first mutation pass checked every changed definition against `mutacio.main-test` with `--fresh`: 67 of 68 mutants
+  killed. Only `usage-errors` needed all tests, which killed 26 of 27 and kept the same survivor.
+- That `some -> every?` mutant cannot differ: the count check leaves exactly one target, so both have the same truth
+  value. A skip marker states why. A fresh own-test check then killed all 26 remaining `usage-errors` mutants. All 67
+  applicable mutants are killed, with no timeouts or unviable mutants. `usage` has no applicable operator.
+- Mutation runs were serial. The sandbox rejected `nice`'s priority change, so the checks ran at normal priority. The
+  mutation cache was removed after verification.

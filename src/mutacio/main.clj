@@ -296,6 +296,7 @@
         (let [jobs (mapv (fn [target file]
                            (let [source (slurp file)
                                  options (assoc options
+                                                :defs (concat (:defs options) (get (:defs-by-target options) target))
                                                 :report (when-not combined-report (output-file report target ".edn" one-target?))
                                                 :html (output-file html target ".html" one-target?)
                                                 :cache (cache/project-cache cache-dir "." target test-nss options)
@@ -536,7 +537,10 @@
         combined-report (combined-report-path (:report options) one-target?)
         options (cond-> options combined-report (dissoc :report))
         summaries (reduce (fn [done target]
-                            (let [summary (mutate-in-child jvm target test-nss options one-target?)
+                            (let [summary (mutate-in-child jvm target test-nss
+                                                           (assoc options :defs (concat (:defs options)
+                                                                                        (get (:defs-by-target options) target)))
+                                                           one-target?)
                                   done (conj done [target summary])]
                               (if (= :files-changed (:stop-reason summary))
                                 (reduced done)
@@ -635,7 +639,7 @@
     :multi true
     :default []
     :update-fn conj]
-   ["-d" "--def NAME" "Mutate only inside this top-level definition of the one target, given once per name"
+   ["-d" "--def NAME" "Mutate only this definition of the one target namespace; with several, use ns/name targets"
     :multi true
     :default []
     :update-fn conj]
@@ -654,17 +658,37 @@
    [nil "--restore" "Put back the code that --apply replaced; needs no target"]])
 
 (def ^:private usage
-  (str "Usage: clojure -M:test:mutate [TARGET-NS … | --src-dir DIR …] [-t TEST-NS … | --test-dir DIR … --test-regex REGEX]"
+  (str "Usage: clojure -M:test:mutate [TARGET … | --src-dir DIR …] [-t TEST-NS … | --test-dir DIR … --test-regex REGEX]"
        " [-d DEF …]"
        " [-s REF] [--timeout MS]"
        " [-r PATH] [--html FILE] [-a] [--show-test-output] [--jvm-per-target] [--fresh | --iterate] [-h]\n"
        "       clojure -M:test:mutate TARGET-NS --apply 'ROW:COL:OPERATOR'\n"
-       "       clojure -M:test:mutate --restore"))
+       "       clojure -M:test:mutate --restore\n"
+       "A TARGET is a namespace, or a qualified name such as my.app.core/parse-line for one definition."))
+
+(defn- target-namespace
+  "Return the namespace of a target that names a namespace or a definition."
+  [target]
+  (if-let [ns-name (namespace target)]
+    (symbol ns-name)
+    target))
+
+(defn parse-targets
+  "Group `targets` by namespace, in the order each namespace first appears.
+
+  Return `:targets` as namespace symbols and `:defs-by-target` as their definition names.
+  A plain namespace selects all its definitions, so its entry is nil."
+  [targets]
+  {:targets (vec (distinct (map target-namespace targets)))
+   :defs-by-target (into {} (map (fn [[target names]]
+                                   [target (when (every? namespace names) (mapv name names))]))
+                         (group-by target-namespace targets))})
 
 (defn usage-errors
   "Return what is wrong with the parsed command-line `options` and `targets`, each as a sentence; none means it can run."
   [options targets]
   (let [editing? (or (:apply options) (:restore options))
+        target-count (count (distinct (map target-namespace targets)))
         test-search? (or (seq (:test-dir options)) (:test-regex options))
         run-option? (or (seq (:test options))
                         test-search?
@@ -683,11 +707,13 @@
       (and (:fresh options) (:iterate options))
       (conj "Give --fresh or --iterate, not both.")
 
-      (and (:apply options) (not (:restore options)) (not= 1 (count targets)))
+      (and (:apply options) (not (:restore options))
+           ; mutate: skip some: only one target reaches some, so every? has the same truth value
+           (or (not= 1 (count targets)) (some namespace targets)))
       (conj "--apply takes one target namespace.")
 
-      (and (seq (:def options)) (not editing?) (not= 1 (count targets)))
-      (conj "-d takes one target namespace, named before it.")
+      (and (seq (:def options)) (not editing?) (not= 1 target-count))
+      (conj "-d takes one target namespace. Use qualified names, such as my.a/f, with several namespaces.")
 
       (and (seq (:src-dir options)) (not editing?) (seq targets))
       (conj "Name the target namespaces, or give --src-dir to find them, not both.")
@@ -762,9 +788,11 @@
                                                    ". Put the code back with --restore before a run. If --restore"
                                                    " cannot finish, delete " kept " once you have what you need"
                                                    " from it.")))
-          :else (let [targets (or (not-empty targets) (found-targets (:src-dir options)))
+          :else (let [{:keys [targets defs-by-target]} (parse-targets targets)
+                      targets (or (not-empty targets) (found-targets (:src-dir options)))
                       test-nss (run-test-namespaces options)
                       run-options {:defs (:def options)
+                                   :defs-by-target defs-by-target
                                    :since (:since options)
                                    :timeout (:timeout options)
                                    :report (:report options)

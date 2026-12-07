@@ -400,8 +400,8 @@
   (is (= ["--apply takes one target namespace."] (mutate/usage-errors {:apply "3:8:>"} [])))
   (is (= ["--apply takes one target namespace."] (mutate/usage-errors {:apply "3:8:>"} '[a b])))
   (is (= [] (mutate/usage-errors {:def ["f"]} ['a])))
-  (is (= ["-d takes one target namespace, named before it."] (mutate/usage-errors {:def ["f"]} [])))
-  (is (= ["-d takes one target namespace, named before it."] (mutate/usage-errors {:def ["f"]} '[a b])))
+  (is (= ["-d takes one target namespace. Use qualified names, such as my.a/f, with several namespaces."] (mutate/usage-errors {:def ["f"]} [])))
+  (is (= ["-d takes one target namespace. Use qualified names, such as my.a/f, with several namespaces."] (mutate/usage-errors {:def ["f"]} '[a b])))
   (is (= [] (mutate/usage-errors {} ['a]))
       "no -t searches the test folder")
   (is (= [] (mutate/usage-errors {:test-dir ["spec"]
@@ -554,7 +554,7 @@
           (is (str/starts-with? output "No mutant at 999:1.")))
         (let [[code output] (run "app.core" "app.other" "-d" "f")]
           (is (= 2 code))
-          (is (str/starts-with? output "-d takes one target namespace, named before it.")))
+          (is (str/starts-with? output "-d takes one target namespace.")))
         (let [[code output] (run "app.core" "--test-dir" (str dir))]
           (is (= 2 code))
           (is (= (str "No test namespace under " dir " matches -test$. Name one with -t, or use --test-dir and"
@@ -687,6 +687,122 @@
                                                                                         (str (io/file dir "applied.edn"))
                                                                                         (str (io/file dir "cache")))))]
                                   [@code output])))))))))
+
+(defn- with-qualified-targets
+  "Call `f` with a command-line runner whose first target has several definitions."
+  [dir f]
+  (run-cli-on-two-targets dir
+                          {"src/mutacio/fixtures/target.clj" (constantly fixtures/target-source)}
+                          (fn [run]
+                            (run/load-text 'mutacio.fixtures.target fixtures/target-source)
+                            (f run))))
+
+(deftest qualified-target-runs-only-its-definition
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (with-qualified-targets dir
+        (fn [run]
+          (let [file (io/file dir "one.edn")
+                [code output] (run "mutacio.fixtures.target/label" "-r" (str file))]
+            (is (= 0 code) output)
+            (when (.isFile file)
+              (let [summary (edn/read-string (slurp file))]
+                (is (= 'mutacio.fixtures.target (:target summary)))
+                (is (= #{"label"} (set (map :def (:mutants summary)))))
+                (is (= 2 (get-in summary [:totals :mutants])))))))))))
+
+(deftest qualified-targets-group-definitions-by-namespace
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (with-qualified-targets dir
+        (fn [run]
+          (let [file (io/file dir "run.edn")
+                pages (io/file dir "pages")
+                [code output] (run "mutacio.fixtures.target/label" "mutacio.fixtures.other/width"
+                                   "mutacio.fixtures.target/positive?" "-r" (str file) "--html" (str pages))]
+            (is (= 1 code) output)
+            (is (str/includes? output "Totals of 2 targets:"))
+            (when (.isFile file)
+              (let [targets (:targets (edn/read-string (slurp file)))]
+                (is (= '[mutacio.fixtures.target mutacio.fixtures.other] (mapv :target targets)))
+                (is (= [#{"label" "positive?"} #{"width"}] (mapv #(set (map :def (:mutants %))) targets)))))
+            (doseq [target '[mutacio.fixtures.target mutacio.fixtures.other]]
+              (is (.isFile (io/file dir "cache" (str target ".edn"))))
+              (is (.isFile (io/file pages (str target ".html")))))))))))
+
+(deftest qualified-targets-keep-their-definitions-in-child-jvms
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (with-qualified-targets dir
+        (fn [run]
+          (let [parent (@#'mutate/this-jvm)
+                file (io/file dir "run.edn")]
+            (with-redefs [mutate/this-jvm (constantly
+                                           (assoc parent
+                                                  :classpath (str/join File/pathSeparator
+                                                                       [(io/file dir "src") (io/file dir "test") (:classpath parent)])
+                                                  :dir (str dir)))]
+              (let [[code output] (run "mutacio.fixtures.target/label" "mutacio.fixtures.other/width"
+                                       "mutacio.fixtures.target/positive?" "--jvm-per-target" "-r" (str file))]
+                (is (= 1 code) output)
+                (is (str/includes? output "Totals of 2 targets:"))
+                (when (.isFile file)
+                  (let [targets (:targets (edn/read-string (slurp file)))]
+                    (is (= '[mutacio.fixtures.target mutacio.fixtures.other] (mapv :target targets)))
+                    (is (= [#{"label" "positive?"} #{"width"}] (mapv #(set (map :def (:mutants %))) targets)))))))))))))
+
+(deftest plain-target-wins-over-qualified-target
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (with-qualified-targets dir
+        (fn [run]
+          (doseq [args [["mutacio.fixtures.target/label" "mutacio.fixtures.target"]
+                        ["mutacio.fixtures.target" "mutacio.fixtures.target/label"]]]
+            (let [file (io/file dir "one.edn")
+                  [code output] (apply run (concat args ["-r" (str file) "--fresh"]))]
+              (is (= 1 code) output)
+              (is (not (str/includes? output "Totals of")))
+              (is (not (str/includes? output "Warning:")))
+              (when (.isFile file)
+                (let [summary (edn/read-string (slurp file))]
+                  (is (= 'mutacio.fixtures.target (:target summary)))
+                  (is (= #{"label" "positive?" "unused"} (set (map :def (:mutants summary))))))))))))))
+
+(deftest def-option-adds-to-one-qualified-namespace
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (with-qualified-targets dir
+        (fn [run]
+          (let [file (io/file dir "one.edn")
+                [code output] (run "mutacio.fixtures.target/label" "mutacio.fixtures.target/positive?"
+                                   "-d" "unused" "-r" (str file))]
+            (is (= 1 code) output)
+            (when (.isFile file)
+              (let [summary (edn/read-string (slurp file))]
+                (is (= 'mutacio.fixtures.target (:target summary)))
+                (is (= #{"label" "positive?" "unused"} (set (map :def (:mutants summary)))))))))))))
+
+(deftest def-option-with-several-namespaces-asks-for-qualified-names
+  (doseq [targets [["my.a" "my.b"] ["my.a/f" "my.b/h"]]]
+    (let [{:keys [result out]} (fixtures/capture-console
+                                #(mutate/run-cli (concat targets ["-d" "g"]) "unused.edn" nil))]
+      (is (= 2 result))
+      (is (str/starts-with? out "-d takes one target namespace."))
+      (is (str/includes? out "Use qualified names, such as my.a/f, with several namespaces.")))))
+
+(deftest apply-rejects-a-qualified-target
+  (let [{:keys [result out]} (fixtures/capture-console
+                              #(mutate/run-cli ["my.app.core/parse-line" "--apply" "3:8:if"] "unused.edn" nil))]
+    (is (= 2 result))
+    (is (str/starts-with? out "--apply takes one target namespace."))))
+
+(deftest unknown-qualified-definition-is-a-setup-error
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (with-qualified-targets dir
+        (fn [run]
+          (is (= [2 "No top-level definition named missing.\n"]
+                 (run "mutacio.fixtures.target/missing"))))))))
 
 (deftest run-cli-runs-several-targets-one-after-the-other
   (fixtures/with-temp-dir

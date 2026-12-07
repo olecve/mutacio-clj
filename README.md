@@ -47,7 +47,10 @@ runs every namespace under `test/` whose name ends in `-test`, but only the test
 clojure -M:test:mutate my.app.core -s main --html report.html
 
 # one definition
-clojure -M:test:mutate my.app.core -d parse-line
+clojure -M:test:mutate my.app.core/parse-line
+
+# definitions of several namespaces, on changed lines
+clojure -M:test:mutate my.a/f my.a/g my.b/h -s HEAD
 
 # the whole namespace
 clojure -M:test:mutate my.app.core
