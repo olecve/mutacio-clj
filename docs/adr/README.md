@@ -18,12 +18,13 @@ self-contained. Their links to code point to cljs-patrol, mostly at the last com
 | [0007](0007-mutation-test-stop-when-a-test-changes-a-file.md) | Stop A Mutation Run When A Test Changes A File                          | Accepted, partially superseded by 0008                 | 2026-11-23 | ADR 0011         |
 | [0008](0008-mutation-test-guard-skips-what-git-ignores.md)    | Skip What Git Ignores In The Mutation Test File Guard                   | Accepted                                               | 2026-11-23 | ADR 0012         |
 | [0009](0009-keep-test-fixtures-in-small-test-projects.md)     | Keep Test Fixtures In Small Test Projects                               | Accepted                                               | 2026-11-28 |                  |
-| [0010](0010-run-several-targets-in-one-command.md)            | Run Several Target Namespaces In One Command                            | Accepted, partially superseded by 0015                 | 2026-12-02 |                  |
+| [0010](0010-run-several-targets-in-one-command.md)            | Run Several Target Namespaces In One Command                            | Accepted, partially superseded by 0015 and 0016        | 2026-12-02 |                  |
 | [0011](0011-run-mutants-in-parallel-worker-jvms.md)           | Run Mutants In Parallel In Worker JVMs That The Main JVM Feeds          | Proposed                                               | 2026-12-03 |                  |
 | [0012](0012-talk-to-workers-in-edn-over-a-loopback-socket.md) | Talk Between The Main JVM And Its Workers In EDN Over A Loopback Socket | Proposed                                               | 2026-12-04 |                  |
 | [0013](0013-supervise-the-worker-jvms.md)                     | Supervise The Worker JVMs                                               | Proposed                                               | 2026-12-04 |                  |
 | [0014](0014-keep-mutation-runs-apart.md)                      | Keep Mutation Runs Apart                                                | Proposed                                               | 2026-12-04 |                  |
 | [0015](0015-write-the-reports-of-a-run-of-several-targets.md) | Write The Reports Of A Run Of Several Targets                           | Accepted                                               | 2026-12-07 |                  |
+| [0016](0016-go-on-in-a-new-jvm-after-a-stuck-mutant.md)       | Go On In A New JVM After A Stuck Mutant                                 | Proposed                                               | 2026-12-07 |                  |
 
 ## Format
 
