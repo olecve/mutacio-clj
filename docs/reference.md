@@ -17,8 +17,11 @@ With no target, the run finds every namespace under `--src-dir`, by default `src
 leaves out each one whose `ns` form has `:mutate/skip` (see [Skip markers](#skip-markers)). The targets run one after
 the other in one JVM, with one baseline for all targets. Each target keeps its own cache file and report. A run of more
 than one target ends with the totals of each and of all. A target that stops early stops the run. The exit code is the
-worst of the targets. With more than one target, `-r` and `--html` name a folder, and each target gets `<target>.edn` or
-`<target>.html` in it. [ADR 0010](adr/0010-run-several-targets-in-one-command.md) explains why.
+worst of the targets. With more than one target, `-r run.edn` writes one file for the whole run. It holds `:targets`,
+`:totals`, `:exit` and `:duration-ms`. A path without `.edn` at the end names a folder with one `<target>.edn` per
+target. `--html` names a folder with one `<target>.html` per target.
+[ADR 0010](adr/0010-run-several-targets-in-one-command.md) explains the run of several targets, and
+[ADR 0015](adr/0015-write-the-reports-of-a-run-of-several-targets.md) its report files.
 
 `--jvm-per-target` runs each target in a JVM of its own, one after the other, so a target cannot change the outcomes of
 the next one. Each child JVM gets the classpath and the JVM options of the command, such as `-J-Dapp.env=test` or the
@@ -28,14 +31,15 @@ sets it), since the parent JVM holds their port. The options of `JAVA_TOOL_OPTIO
 `_JAVA_OPTIONS` are among them, so the child does not get these variables, and gets each option once. Each child prints
 its output as it runs, in UTF-8, so a process that a child starts, and a message that the JVM writes itself, such as
 `-Xlog` output, must be UTF-8 too or show wrong characters, and writes its EDN report, to `-r` or else to
-`.mutate-cache/reports/<target>.edn`, and the run ends with the totals. A target that stops early ends only its own JVM,
-and the next target runs, but the exit code is 2. A child counts as stopped early when it ends without a report, such as
-when it crashes, when its exit code does not match its report, or when it still runs 30 s after it wrote its report, and
-the run ends it. When a process that a child started still holds the child's output 30 s after the child ended, the run
-goes on without the rest of that output. A target that stops because a test changed a file stops the whole run, since
-every child works in the same folder. Each child starts the JVM, loads the namespaces and runs a baseline, so this mode
-takes longer. The same command with `--fresh` in the two modes gives the same outcomes, unless one target changes the
-state of a later one.
+`.mutate-cache/reports/<target>.edn`, and the run ends with the totals. With several targets and `-r run.edn`, the
+parent builds the one file from the child reports. A target that stops early ends only its own JVM, and the next target
+runs, but the exit code is 2. A child counts as stopped early when it ends without a report, such as when it crashes,
+when its exit code does not match its report, or when it still runs 30 s after it wrote its report, and the run ends it.
+When a process that a child started still holds the child's output 30 s after the child ended, the run goes on without
+the rest of that output. A target that stops because a test changed a file stops the whole run, since every child works
+in the same folder. Each child starts the JVM, loads the namespaces and runs a baseline, so this mode takes longer. The
+same command with `--fresh` in the two modes gives the same outcomes, unless one target changes the state of a later
+one.
 
 The run knows only the test namespaces it loads. With no `-t`, it loads every namespace under `--test-dir` whose name
 matches `--test-regex`: by default every namespace under `test/` whose name ends in `-test`. The name comes from the
@@ -55,7 +59,7 @@ search finds, the console says how many. A gap may be one that a left-out test c
 | `-d`, `--def NAME`           | Mutate only inside this top-level definition of the one named target. Give it once per name.       |
 | `-s`, `--since REF`          | Mutate only the lines the branch changed since it left this git ref, such as `main`.               |
 | `--timeout MS`               | The time limit of one test run. See [Timeouts](#timeouts) for the defaults.                        |
-| `-r`, `--report FILE`        | Write every mutant and its outcome to this EDN file.                                               |
+| `-r PATH`, `--report PATH`   | Write EDN. With several targets: one file if the path ends in `.edn`, else a folder of reports.    |
 | `--html FILE`                | Write the report as an HTML page that leads with the test gaps.                                    |
 | `-a`, `--all-tests`          | Run every test for each mutant, not only the tests that call the mutated function.                 |
 | `--show-test-output`         | Print what the tests write as they run.                                                            |
@@ -238,10 +242,33 @@ to 100, from 40 before the swap, or earlier so the cut ends at the line end. The
 another part of the line. The survivors on later lines show only their position and swap, and a line points to `--html`
 and `-r` for them, or to the files the run writes.
 
-`-r FILE` writes every mutant and its outcome to EDN. A run that stopped early has `:stopped`, the reason in words, and
-`:stop-reason`: `:stuck`, `:plan-stuck`, `:restore-error` or `:files-changed`. Each mutant has an `:id` in the EDN
-report and the cache, such as `holds-focus?/490:43/remove->filter`: its definition, line, column and swap. It also has a
-place: the hash of its top-level definition's text, its line and column inside that definition, and its swap.
+`-r PATH` writes every mutant and its outcome to EDN. Each target report has `:target`, `:tests`, `:since`,
+`:definitions`, `:mutants`, `:totals` and the other counts and gaps. It also has `:exit`, that target's exit code, and
+`:duration-ms`, its time in milliseconds. One target with `-r run.edn` keeps this report at the top level.
+
+With several targets, a path that ends in `.edn` writes one file for the whole run. `:targets` is a vector of the target
+reports in run order, each with its `:target`. A target given twice has two reports. `:totals` sums their counts.
+`:exit` is the run's exit code. `:duration-ms` is the run's time in milliseconds, including setup and baselines. For
+example, with each target report shortened:
+
+```clojure
+{:targets [{:target app.core :exit 0 :duration-ms 120 :totals {:mutants 2 :killed 2}}
+           {:target app.util :exit 1 :duration-ms 80 :totals {:mutants 1 :survived 1}}]
+ :totals {:mutants 3 :killed 2 :survived 1 :no-coverage 0 :unviable 0 :timeout 0}
+ :exit 1
+ :duration-ms 250}
+```
+
+A path that does not end in `.edn` names a folder with one `<target>.edn` per target. Each file has the target report,
+with `:exit` and `:duration-ms`, at the top level. A folder from an earlier version at a path that ends in `.edn` stops
+the run before it starts, with a message.
+
+A run that stops early still writes the combined file. It holds the targets that finished and the one that stopped. A
+child JVM that writes no report has zero counts and `:stopped` in the combined file. A stopped target has `:stopped`,
+the reason in words. A target that stopped during mutation also has `:stop-reason`: `:stuck`, `:plan-stuck`,
+`:restore-error` or `:files-changed`. Each mutant has an `:id` in the EDN report and the cache, such as
+`holds-focus?/490:43/remove->filter`: its definition, line, column and swap. It also has a place: the hash of its
+top-level definition's text, its line and column inside that definition, and its swap.
 
 `--html FILE` writes a page that leads with the test gaps: each one's line before and after the change, a likely reason
 no test caught it, and the tests that run for it. Then come tables by function and by test, and the source. The page

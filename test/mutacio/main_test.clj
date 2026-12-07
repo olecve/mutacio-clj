@@ -711,6 +711,85 @@
                                                 "pages/mutacio.fixtures.target.html" "pages/mutacio.fixtures.other.html"]]
                                     (is (.isFile (io/file dir file)) file))))))))
 
+(deftest several-targets-write-one-edn-file
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (run-cli-on-two-targets dir
+                              (fn [run]
+                                (let [file (io/file dir "run.edn")
+                                      [code output] (run "mutacio.fixtures.other" "mutacio.fixtures.target" "-r" (str file))
+                                      result (edn/read-string (slurp file))
+                                      targets (:targets result)]
+                                  (is (= 1 code) output)
+                                  (is (= '[mutacio.fixtures.other mutacio.fixtures.target] (mapv :target targets)))
+                                  (is (= (:totals result) (apply merge-with + (map :totals targets))))
+                                  (is (= 4 (get-in result [:totals :mutants])))
+                                  (is (= code (:exit result)))
+                                  (is (nat-int? (:duration-ms result)))
+                                  (doseq [summary targets]
+                                    (is (= '[mutacio.fixtures.other-test mutacio.fixtures.target-test] (:tests summary)))
+                                    (is (contains? summary :since))
+                                    (is (= (report/exit-code summary) (:exit summary)))
+                                    (is (nat-int? (:duration-ms summary))))))))))
+
+(deftest an-edn-report-path-that-is-a-folder-stops-the-run-before-it-starts
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (run-cli-on-two-targets dir
+                              (fn [run]
+                                (let [folder (doto (io/file dir "run.edn") .mkdirs)
+                                      [code output] (run "mutacio.fixtures.target" "mutacio.fixtures.other" "-r" (str folder))]
+                                  (is (= 2 code) output)
+                                  (is (str/includes? output (str folder " is a folder")) output)
+                                  (is (not (str/includes? output "Baseline")) output)))))))
+
+(deftest an-edn-report-in-a-new-folder-gets-its-folder
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (run-cli-on-two-targets dir
+                              (fn [run]
+                                (let [file (io/file dir "artifacts" "run.edn")
+                                      [code output] (run "mutacio.fixtures.target" "mutacio.fixtures.other" "-r" (str file))]
+                                  (is (= 1 code) output)
+                                  (is (= 2 (count (:targets (edn/read-string (slurp file))))))))))))
+
+(deftest a-report-folder-keeps-one-file-per-target
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (run-cli-on-two-targets dir
+                              (fn [run]
+                                (let [folder (io/file dir "reports")
+                                      [code output] (run "mutacio.fixtures.target" "mutacio.fixtures.other" "-r" (str folder))]
+                                  (is (= 1 code) output)
+                                  (is (= #{"mutacio.fixtures.target.edn" "mutacio.fixtures.other.edn"}
+                                         (set (.list folder))))
+                                  (doseq [target '[mutacio.fixtures.target mutacio.fixtures.other]
+                                          :let [summary (edn/read-string (slurp (io/file folder (str target ".edn"))))]]
+                                    (is (= (report/exit-code summary) (:exit summary)))
+                                    (is (nat-int? (:duration-ms summary))))))))))
+
+(deftest one-target-keeps-its-edn-report-shape
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (run-cli-on-two-targets dir
+                              (fn [run]
+                                (let [file (io/file dir "one.edn")
+                                      [code output] (run "mutacio.fixtures.target" "-r" (str file))
+                                      summary (edn/read-string (slurp file))]
+                                  (is (= 0 code) output)
+                                  (is (= #{:definitions :not-mutated :loaded-once :const-defs :other-forms :unreached
+                                           :not-covered :note :tests-run :totals :score :covered-score :mutants :ignored
+                                           :stopped :target :tests :since :exit :duration-ms}
+                                         (set (keys summary))))
+                                  (is (= 'mutacio.fixtures.target (:target summary)))
+                                  (is (= '[mutacio.fixtures.other-test mutacio.fixtures.target-test] (:tests summary)))
+                                  (is (nil? (:since summary)))
+                                  (is (vector? (:definitions summary)))
+                                  (is (vector? (:mutants summary)))
+                                  (is (= 2 (get-in summary [:totals :killed])))
+                                  (is (= code (:exit summary)))
+                                  (is (nat-int? (:duration-ms summary)))))))))
+
 (deftest run-cli-finds-the-targets-under-the-source-folder
   (fixtures/with-temp-dir
     (fn [dir]
@@ -904,7 +983,11 @@
             (let [output (with-out-str
                            (is (= 2 (mutate/mutate-in-children {} '[a] '[a-test] {:report (str report)}))))]
               (is (str/includes? output "The run of a stopped: its JVM ended with exit code 3 and wrote no report.")
-                  output))))))))
+                  output)
+              (let [summary (edn/read-string (slurp report))]
+                (is (= 2 (:exit summary)))
+                (is (nat-int? (:duration-ms summary)))
+                (is (= "its JVM ended with exit code 3 and wrote no report" (:stopped summary)))))))))))
 
 (deftest mutate-in-children-stops-a-child-whose-exit-code-does-not-match-its-report
   (with-children {'a {:totals (totals-of 1 1 0)}}
@@ -1100,6 +1183,49 @@
                                       (doseq [file ["reports/mutacio.fixtures.target.edn" "reports/mutacio.fixtures.other.edn"]]
                                         (is (.isFile (io/file dir file)) file))))))))))
 
+(deftest child-jvms-write-one-edn-file
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (run-cli-on-two-targets dir
+                              (fn [run]
+                                (let [parent (@#'mutate/this-jvm)
+                                      file (io/file dir "run.edn")]
+                                  (with-redefs [mutate/this-jvm (constantly
+                                                                 (assoc parent
+                                                                        :classpath (str/join File/pathSeparator
+                                                                                             [(io/file dir "src") (io/file dir "test") (:classpath parent)])
+                                                                        :dir (str dir)))]
+                                    (let [[code output] (run "mutacio.fixtures.other" "mutacio.fixtures.target"
+                                                             "--jvm-per-target" "-r" (str file))
+                                          result (edn/read-string (slurp file))
+                                          targets (:targets result)]
+                                      (is (= 1 code) output)
+                                      (is (= '[mutacio.fixtures.other mutacio.fixtures.target] (mapv :target targets)))
+                                      (is (= (:totals result) (apply merge-with + (map :totals targets))))
+                                      (is (= 4 (get-in result [:totals :mutants])))
+                                      (is (= code (:exit result)))
+                                      (is (nat-int? (:duration-ms result)))
+                                      (doseq [summary targets]
+                                        (is (= '[mutacio.fixtures.other-test mutacio.fixtures.target-test] (:tests summary)))
+                                        (is (= (report/exit-code summary) (:exit summary)))
+                                        (is (nat-int? (:duration-ms summary))))))))))))
+
+(deftest a-child-with-no-report-is-in-the-combined-file
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (with-children {'a {:totals (totals-of 1 1 0)}}
+        (fn [_]
+          (let [file (io/file dir "run.edn")]
+            (with-out-str
+              (is (= 2 (mutate/mutate-in-children {} '[a b] '[a-test] {:report (str file)}))))
+            (let [result (edn/read-string (slurp file))
+                  stopped (get-in result [:targets 1])]
+              (is (= '[a b] (mapv :target (:targets result))))
+              (is (= 2 (:exit result)))
+              (is (= 2 (:exit stopped)))
+              (is (nat-int? (:duration-ms stopped)))
+              (is (= "its JVM ended with exit code 3 and wrote no report" (:stopped stopped))))))))))
+
 (deftest run-cli-applies-and-restores-with-exit-0
   (fixtures/with-temp-dir
     (fn [dir]
@@ -1134,7 +1260,7 @@
 
 (defn- without-progress [summary]
   (-> summary
-      (dissoc :progress)
+      (dissoc :progress :duration-ms)
       (update :mutants (partial mapv #(dissoc % :since-last-run)))))
 
 (deftest run-caches-the-kill-and-limit-found-by-the-second-run
@@ -1158,7 +1284,7 @@
             (is (str/includes? output "Ran again after the default timeout:"))
             (is (str/includes? cached-output "All 2 mutants come from the last run, so no test runs."))
             (is (= runs @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))
-            (is (= summary (without-progress cached)))))))))
+            (is (= (dissoc summary :duration-ms) (without-progress cached)))))))))
 
 (def ^:private counted-tests (fixtures/tests-of "counted-test"))
 
@@ -1180,7 +1306,7 @@
                 "no baseline, so no timeout")
             (is (= runs-after-first @runs)
                 "no test runs, baseline included")
-            (is (= first-run (without-progress second-run))
+            (is (= (dissoc first-run :duration-ms) (without-progress second-run))
                 "same report as run that ran every mutant")
             (is (= {:closed []
                     :new 0
@@ -1298,7 +1424,7 @@
                 [second-run output] (run-last-loop options)]
             (is (= 0 (report/exit-code second-run)))
             (is (= ran @runs))
-            (is (= first-run (without-progress second-run)))
+            (is (= (dissoc first-run :duration-ms) (without-progress second-run)))
             (is (str/includes? output "The 1 mutant comes from the last run"))
             (is (str/includes? output "so no test runs."))))))))
 
@@ -1872,6 +1998,29 @@
             (is (str/includes? (:stopped second-report)
                                "log.txt (the baseline wrote it too, and its bytes are not the same now)"))
             (is (= 1 (count (re-seq #"Baseline:" output))))))))))
+
+(deftest a-stopped-run-writes-the-finished-and-stopped-targets
+  (fixtures/with-temp-dir
+    (fn [root]
+      (.mkdirs (io/file root "logs"))
+      (with-shared-project "logs-result" root
+        (fn [run]
+          (let [file (io/file root "run.edn")
+                [code output] (run '[mutacio.fixtures.other mutacio.fixtures.target mutacio.fixtures.other]
+                                   {:all-tests true
+                                    :report (str file)})
+                result (edn/read-string (slurp file))
+                [finished stopped] (:targets result)]
+            (is (= 2 code) output)
+            (is (= '[mutacio.fixtures.other mutacio.fixtures.target] (mapv :target (:targets result))))
+            (is (= 0 (:exit finished)))
+            (is (nil? (:stopped finished)))
+            (is (= 2 (:exit stopped)))
+            (is (= :files-changed (:stop-reason stopped)))
+            (is (str/includes? (:stopped stopped) "log.txt"))
+            (is (= (:totals result) (merge-with + (:totals finished) (:totals stopped))))
+            (is (= code (:exit result)))
+            (is (nat-int? (:duration-ms result)))))))))
 
 (deftest shared-recording-failure-makes-every-target-run-every-test
   (fixtures/with-temp-dir
