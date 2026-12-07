@@ -2442,6 +2442,26 @@
                                  (is (nat-int? (:load-ms written)))
                                  (is (not (contains? written :plan-ms)))))))))))
 
+(deftest preparation-time-includes-reading-the-source
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (run-cli-on-labels dir
+                         (fn [run]
+                           (let [file (str (io/file dir "report.edn"))
+                                 read-file slurp]
+                             (with-redefs [slurp (fn [f & opts]
+                                                   (when (str/ends-with? (str f) "target.clj")
+                                                     (Thread/sleep 150))
+                                                   (apply read-file f opts))]
+                               (run "mutacio.fixtures.target" "-t" "mutacio.fixtures.target-test" "-r" file))
+                             (is (<= 150 (:prepare-ms (edn/read-string (slurp file)))))))))))
+
+(deftest a-target-given-twice-keeps-its-first-load-time
+  (let [loads (atom 0)
+        load-ms (with-redefs [require (fn [_] (when (= 1 (swap! loads inc)) (Thread/sleep 60)))]
+                  (mutate/load-namespaces '[my.app my.app] []))]
+    (is (<= 60 (get load-ms 'my.app)))))
+
 (deftest cache-keeps-outcomes-without-this-runs-times
   (fixtures/with-temp-dir
     (fn [dir]

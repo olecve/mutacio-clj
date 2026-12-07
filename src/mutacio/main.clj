@@ -256,10 +256,12 @@
   A namespace that does not load stops the run with a setup error."
   [targets test-nss]
   (try
+    ; a target given twice loads once, so its first load time is the one to keep
     (let [load-ms (into {} (map (fn [target]
                                   (let [started (System/nanoTime)]
                                     (require target)
-                                    [target (Math/round (/ (- (System/nanoTime) started) 1e6))])) targets))]
+                                    [target (Math/round (/ (- (System/nanoTime) started) 1e6))])))
+                        (distinct targets))]
       (run! require test-nss)
       load-ms)
     (catch Exception e
@@ -335,7 +337,9 @@
       (fn []
         (let [load-ms (load-namespaces targets test-nss)
               jobs (mapv (fn [target file]
-                           (let [source (slurp file)
+                           (let [read-start (System/nanoTime)
+                                 source (slurp file)
+                                 read-ms (Math/round (/ (- (System/nanoTime) read-start) 1e6))
                                  options (assoc options
                                                 :defs (concat (:defs options) (get (:defs-by-target options) target))
                                                 :load-ms (get load-ms target)
@@ -343,7 +347,7 @@
                                                 :html (output-file html target ".html" one-target?)
                                                 :cache (cache/project-cache cache-dir "." target test-nss options)
                                                 :guard-root guard-root)
-                                 prepared (prepare-source file source options)]
+                                 prepared (update (prepare-source file source options) :prepare-ms (fnil + 0) read-ms)]
                              {:target target
                               :file file
                               :source source
