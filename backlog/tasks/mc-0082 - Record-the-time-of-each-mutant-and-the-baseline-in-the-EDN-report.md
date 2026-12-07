@@ -1,11 +1,12 @@
 ---
 id: MC-0082
 title: "Record the time of each mutant and the baseline in the EDN report"
-status: Review
+status: Done
 labels: ["report"]
 created_date: "2026-12-07"
 updated_date: "2026-12-07"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/35
 ---
 
 ## Description
