@@ -23,7 +23,7 @@ self-contained. Their links to code point to cljs-patrol, mostly at the last com
 | [0012](0012-talk-to-workers-in-edn-over-a-loopback-socket.md) | Talk Between The Main JVM And Its Workers In EDN Over A Loopback Socket | Proposed                                               | 2026-12-04 |                  |
 | [0013](0013-supervise-the-worker-jvms.md)                     | Supervise The Worker JVMs                                               | Proposed                                               | 2026-12-04 |                  |
 | [0014](0014-keep-mutation-runs-apart.md)                      | Keep Mutation Runs Apart                                                | Proposed                                               | 2026-12-04 |                  |
-| [0015](0015-write-the-reports-of-a-run-of-several-targets.md) | Write The Reports Of A Run Of Several Targets                           | Proposed                                               | 2026-12-07 |                  |
+| [0015](0015-write-the-reports-of-a-run-of-several-targets.md) | Write The Reports Of A Run Of Several Targets                           | Accepted                                               | 2026-12-07 |                  |
 
 ## Format
 

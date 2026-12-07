@@ -1,12 +1,13 @@
 ---
 id: MC-0069
 title: "Write one machine-readable result for a run of several targets"
-status: Review
+status: Done
 labels: ["report", "cli"]
 priority: high
 created_date: "2026-12-04"
 updated_date: "2026-12-07"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/32
 ---
 
 ## Description
