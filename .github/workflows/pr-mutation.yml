@@ -1,0 +1,75 @@
+name: Mutation check of the changed lines
+
+# Each pull request that changes src/ gets the mutation check of only the lines it changed, so the agent that writes the
+# change does not run it on a shared machine. The nightly workflow checks all of src/ on main.
+
+on:
+  pull_request:
+    branches: [main]
+    paths:
+      - "src/**"
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.head_ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  mutate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # -s needs the merge base of the branch and main
+          fetch-depth: 0
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: DeLaGuardo/setup-clojure@13.0
+        with:
+          cli: latest
+
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.gitlibs
+          key: deps-${{ hashFiles('deps.edn') }}
+          restore-keys: deps-
+
+      - name: Run the mutation check of the changed lines
+        id: mutate
+        run: |
+          set +e
+          clojure -M:test:mutate -s origin/main -r pr/run.edn --html pr/pages
+          echo "exit=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Write the job summary
+        if: always()
+        run: |
+          if [ -f pr/run.edn ]; then
+            clojure -M .github/scripts/mutation_summary.clj pr/run.edn "Mutation check of the changed lines" \
+              >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "The run wrote no report. See the log of the step that ran it." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pr-mutation-reports
+          path: pr/
+          retention-days: 14
+          if-no-files-found: warn
+
+      - name: Fail on a survivor or an early stop
+        if: steps.mutate.outputs.exit != '0'
+        run: |
+          echo "The run ended with exit code ${{ steps.mutate.outputs.exit }}: 1 for a survivor, 2 for an early stop."
+          exit 1

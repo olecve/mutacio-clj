@@ -1,7 +1,7 @@
 ---
 id: MC-0086
 title: "Mutation-check the changed lines of each pull request in CI"
-status: Next
+status: Review
 labels: ["ci"]
 created_date: "2026-12-07"
 updated_date: "2026-12-07"
@@ -41,3 +41,20 @@ The nightly run (MC-0024) checks all of `src/`, but only after the merge.
 - Change the memories and the briefs of the agents after the merge, so they stop running the check by default.
 
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation
+
+- `.github/workflows/pr-mutation.yml` runs on each pull request to `main` that changes `src/`. It checks out the whole
+  history for the merge base, runs `clojure -M:test:mutate -s origin/main -r pr/run.edn --html pr/pages`, writes the job
+  summary, keeps `pr/` as the artifact `pr-mutation-reports` for 14 days, and fails on exit code 1 or 2. A newer push to
+  the same pull request cancels the older run. The job has a limit of 60 minutes.
+- The summary script is now `.github/scripts/mutation_summary.clj`, with a title argument, for both workflows. It also
+  lists each mutant that only a test of another namespace kills. That list does not fail the job.
+- `CLAUDE.md` names the workflow in "Mutation testing new code".
+
+## Verification
+
+- The summary script ran on a sample report with a survivor and a mutant that only another namespace kills. cljfmt
+  passes on it. Both workflow files parse as YAML.
+- The workflow runs on this pull request itself only if it changes `src/`; it does not. Check it on the next pull
+  request that changes `src/`.

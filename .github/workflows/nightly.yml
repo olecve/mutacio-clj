@@ -70,7 +70,7 @@ jobs:
         if: always() && steps.changed.outputs.run == 'true'
         run: |
           if [ -f nightly/run.edn ]; then
-            clojure -M .github/scripts/nightly_summary.clj nightly/run.edn >> "$GITHUB_STEP_SUMMARY"
+            clojure -M .github/scripts/mutation_summary.clj nightly/run.edn "Nightly mutation check" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "The run wrote no report. See the log of the step that ran it." >> "$GITHUB_STEP_SUMMARY"
           fi
