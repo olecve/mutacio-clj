@@ -42,8 +42,11 @@ The test projects follow the same formatting and lint as our own code. They shar
 
 ## Mutation testing new code
 
-Every branch a change adds needs a test that fails when the branch breaks. Run the runner on the new code only, in two
-steps:
+Every branch a change adds needs a test that fails when the branch breaks. The runner checks this in CI, not on the
+laptop: the nightly workflow below checks all of `src/` on `main`, and MC-0086 adds a check of the changed lines of each
+pull request. A local run is slow and loads a machine that other sessions share, so do not run it by default.
+
+Run it on the laptop only to close a survivor that CI found, on the new code only, in two steps:
 
 ```bash
 # 1. The changed definitions against the namespace's own test file.
