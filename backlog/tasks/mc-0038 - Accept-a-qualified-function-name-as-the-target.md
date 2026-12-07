@@ -1,12 +1,13 @@
 ---
 id: MC-0038
 title: "Accept a qualified function name as the target"
-status: Review
+status: Done
 labels: ["cli"]
 priority: high
 created_date: "2026-11-28"
 updated_date: "2026-12-07"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/33
 ---
 
 ## Description
