@@ -37,14 +37,28 @@
       (doseq [[target {:keys [id outcome]}] survivors]
         (println (str "- `" target "` `" id "`: " (name outcome))))
       (println "None.")))
-  (let [slowest (->> (for [{:keys [target mutants]} targets
-                           m mutants
-                           :when (:ms m)]
-                       [[target (:def m)] (:ms m)])
+  (println "\n### Where the time went\n")
+  (println (row ["Target" "Total" "Plan checks" "Mutants" "Other" "Prepare" "Load"]))
+  (println (row (repeat 7 "---")))
+  (doseq [{:keys [target duration-ms plan-ms mutants prepare-ms load-ms]} targets]
+    (let [plans (reduce + 0 (vals plan-ms))
+          mutant-ms (reduce + 0 (keep :ms mutants))
+          other (when duration-ms (max 0 (- duration-ms plans mutant-ms)))]
+      (println (row [(str "`" target "`") (seconds duration-ms) (seconds plans) (seconds mutant-ms) (seconds other)
+                     (seconds prepare-ms) (seconds load-ms)]))))
+  (println (str "\nThe shared baseline took " (seconds (some :baseline-ms targets)) ". Prepare and Load come before a"
+                " target's total; Other is the rest of the total, such as cache writes and the report."))
+  (let [slowest (->> (concat (for [{:keys [target mutants]} targets
+                                   m mutants
+                                   :when (:ms m)]
+                               [[target (:def m)] (:ms m)])
+                             (for [{:keys [target plan-ms]} targets
+                                   [def-name ms] plan-ms]
+                               [[target def-name] ms]))
                      (reduce (fn [sums [k ms]] (update sums k (fnil + 0) ms)) {})
                      (sort-by (comp - val))
                      (take 10))]
     (when (seq slowest)
-      (println "\n### Slowest definitions\n")
+      (println "\n### Slowest definitions, plan check and mutants\n")
       (doseq [[[target def-name] ms] slowest]
         (println (str "- `" target "/" def-name "`: " (seconds ms)))))))

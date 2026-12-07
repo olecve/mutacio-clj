@@ -55,3 +55,40 @@ A short note in this task with the numbers, and for each idea: keep, drop, or a 
 not merged as it is.
 
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation
+
+The first step records three times in each target's EDN report, in whole milliseconds:
+
+- `:plan-ms` maps definition names to the time of their selected tests' check without a mutation. A definition has no
+  entry when no check ran, including when every outcome came from the cache. With no checks, the key is absent. A check
+  that fails or gets stuck still has its time.
+- `:prepare-ms` covers reading the source and building the scope and cache data. A direct call with source text already
+  supplied times only the preparation of that text.
+- `:load-ms` covers the runner's `require` of the target namespace, including its dependencies. A namespace already
+  loaded can take zero milliseconds. A direct call that does not load it has no key.
+
+The console and page use the same fields as before. The cache stores none of these times. Three tests run small test
+projects through the runner: plan times per definition, no plan times when every outcome is reused, and preparation and
+load times in a target report. All three fail with main's source: the first two have no plan-time entries, and the third
+has no preparation or load times.
+
+For a small real run, `test-projects/plan-timing/` was copied to a temporary directory, with this runner on its
+classpath. The command was `clojure -M:mutate mutacio.fixtures.target -t mutacio.fixtures.target-test -r run.edn`. Its
+test checks two definitions, then waits 100 ms. All six mutants fail before that wait.
+
+| Measurement            | First run | All outcomes reused |
+| ---------------------- | --------- | ------------------- |
+| `positive?` plan check | 106 ms    | absent              |
+| `negative?` plan check | 102 ms    | absent              |
+| Sum of mutant `:ms`    | 30 ms     | absent              |
+| `:prepare-ms`          | 56 ms     | 62 ms               |
+| `:load-ms`             | 4 ms      | 3 ms                |
+| `:baseline-ms`         | 113 ms    | absent              |
+| Target `:duration-ms`  | 263 ms    | 2 ms                |
+
+The plan checks are the largest measured cost here: 208 ms, or 79% of the target's 263 ms. The target's duration starts
+after loading, preparation and the shared baseline, so those three times are separate. The remaining 25 ms of the
+target's duration is outside plan checks and mutant times. This shows how plan checks can dominate a small run; it does
+not establish the cause of the nightly run's times. The spike stays Idea. Decisions about reusing stored times remain
+open.

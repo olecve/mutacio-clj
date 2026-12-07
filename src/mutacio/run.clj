@@ -557,8 +557,9 @@
   namespace orders its tests with `test-ns-hook`, when every test calls it anyway, and when its
   tests fail on their own, since one may rely on what an earlier test left behind. That last
   check runs once for each definition, on the unmutated namespace. The larger of its time and
-  the sum of the selected tests' baseline times sets the timeout unless one was given."
-  [{:keys [target test-nss timeout-ms fixed-timeout? select? covered plans]} def-name]
+  the sum of the selected tests' baseline times sets the timeout unless one was given. When
+  `plan-ms` is given, record the check's whole milliseconds there by definition name."
+  [{:keys [target test-nss timeout-ms fixed-timeout? select? covered plans plan-ms]} def-name]
   (let [{:keys [tests recorded reached-outside hooked? test-count]} covered
         def-tests (ordered-tests (get tests def-name) (:test-ms covered))
         ; the tests can run slower now than in this check, as tests that start JVMs do
@@ -570,6 +571,8 @@
                    (or hooked? (not select?) (= test-count (count def-tests))) {:kind :every}
                    :else (let [{:keys [outcome ms]
                                 :as run} (timed #(run-tests test-nss timeout-ms def-tests target))]
+                           (when plan-ms
+                             (swap! plan-ms assoc def-name (Math/round (double ms))))
                            (cond
                              (stuck? run) {:kind :stuck}
                              (= :passed outcome) {:kind :subset

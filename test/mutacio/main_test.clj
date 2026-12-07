@@ -936,7 +936,8 @@
                                   (is (= 0 code) output)
                                   (is (= #{:definitions :not-mutated :loaded-once :const-defs :other-forms :unreached
                                            :not-covered :note :tests-run :totals :score :covered-score :mutants :ignored
-                                           :stopped :target :tests :since :exit :duration-ms :baseline-ms :test-namespace-ms :restarts}
+                                           :stopped :target :tests :since :exit :duration-ms :baseline-ms :test-namespace-ms
+                                           :restarts :prepare-ms :load-ms :plan-ms}
                                          (set (keys summary))))
                                   (is (= 'mutacio.fixtures.target (:target summary)))
                                   (is (= '[mutacio.fixtures.other-test mutacio.fixtures.target-test] (:tests summary)))
@@ -1431,7 +1432,7 @@
 
 (defn- without-times [summary]
   (-> summary
-      (dissoc :duration-ms :baseline-ms :test-namespace-ms)
+      (dissoc :duration-ms :baseline-ms :test-namespace-ms :plan-ms :prepare-ms :load-ms)
       (update :mutants (partial mapv #(dissoc % :ms)))))
 
 (defn- without-progress [summary]
@@ -2392,6 +2393,75 @@
             (is (not (contains? cached :baseline-ms)))
             (is (not (contains? (edn/read-string (slurp report-file)) :baseline-ms)))))))))
 
+(deftest plan-check-times-are-recorded-per-definition
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (fixtures/with-project "plan-timing"
+        (fn []
+          (let [report-file (str (io/file dir "report.edn"))
+                [ran] (run-cached (fixtures/target-of "plan-timing") (io/file dir "cache.edn")
+                                  (fixtures/tests-of "plan-timing") {:report report-file})
+                written (edn/read-string (slurp report-file))]
+            (is (= {"positive?" :subset
+                    "negative?" :subset} (:tests-run ran)))
+            (is (= #{"positive?" "negative?"} (set (keys (:plan-ms written)))))
+            (is (every? nat-int? (vals (:plan-ms written))))
+            (is (= (:plan-ms ran) (:plan-ms written)))))))))
+
+(deftest reused-outcomes-have-no-plan-check-times
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (fixtures/with-project "plan-timing"
+        (fn []
+          (let [source (fixtures/target-of "plan-timing")
+                tests (fixtures/tests-of "plan-timing")
+                file (io/file dir "cache.edn")
+                report-file (str (io/file dir "report.edn"))
+                [ran] (run-cached source file tests {:report report-file})
+                [cached output] (run-cached source file tests {:report report-file})
+                entries (filter map? (tree-seq coll? seq (edn/read-string (slurp file))))]
+            (is (= #{"positive?" "negative?"} (set (keys (:plan-ms ran)))))
+            (is (seq (:mutants cached)))
+            (is (= (count (:mutants ran)) (count (:mutants cached))))
+            (is (str/includes? output "so no test runs."))
+            (is (not (contains? cached :plan-ms)))
+            (is (not (contains? (edn/read-string (slurp report-file)) :plan-ms)))
+            (is (not-any? #(some (partial contains? %) [:plan-ms :prepare-ms :load-ms]) entries))))))))
+
+(deftest target-report-records-preparation-and-loading-times
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (run-cli-on-labels dir
+                         (fn [run]
+                           (let [file (str (io/file dir "report.edn"))]
+                             (dotimes [_ 2]
+                               (let [[code output] (run "mutacio.fixtures.target" "-t" "mutacio.fixtures.target-test" "-r" file)
+                                     written (edn/read-string (slurp file))]
+                                 (is (= 1 code) output)
+                                 (is (nat-int? (:prepare-ms written)))
+                                 (is (nat-int? (:load-ms written)))
+                                 (is (not (contains? written :plan-ms)))))))))))
+
+(deftest preparation-time-includes-reading-the-source
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (run-cli-on-labels dir
+                         (fn [run]
+                           (let [file (str (io/file dir "report.edn"))
+                                 read-file slurp]
+                             (with-redefs [slurp (fn [f & opts]
+                                                   (when (str/ends-with? (str f) "target.clj")
+                                                     (Thread/sleep 150))
+                                                   (apply read-file f opts))]
+                               (run "mutacio.fixtures.target" "-t" "mutacio.fixtures.target-test" "-r" file))
+                             (is (<= 150 (:prepare-ms (edn/read-string (slurp file)))))))))))
+
+(deftest a-target-given-twice-keeps-its-first-load-time
+  (let [loads (atom 0)
+        load-ms (with-redefs [require (fn [_] (when (= 1 (swap! loads inc)) (Thread/sleep 60)))]
+                  (mutate/load-namespaces '[my.app my.app] []))]
+    (is (<= 60 (get load-ms 'my.app)))))
+
 (deftest cache-keeps-outcomes-without-this-runs-times
   (fixtures/with-temp-dir
     (fn [dir]
@@ -2402,7 +2472,7 @@
                 entries (filter map? (tree-seq coll? seq (edn/read-string (slurp file))))]
             (is (every? #(contains? % :ms) (:mutants ran)))
             (is (seq (:results (edn/read-string (slurp file)))))
-            (is (not-any? #(some (partial contains? %) [:ms :baseline-ms]) entries))))))))
+            (is (not-any? #(some (partial contains? %) [:ms :baseline-ms :plan-ms :prepare-ms :load-ms]) entries))))))))
 
 (deftest every-target-report-keeps-the-shared-baseline-time
   (fixtures/with-temp-dir
