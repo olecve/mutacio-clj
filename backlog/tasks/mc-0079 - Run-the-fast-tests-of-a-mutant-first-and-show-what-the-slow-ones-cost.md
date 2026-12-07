@@ -1,11 +1,12 @@
 ---
 id: MC-0079
 title: "Run the fast tests of a mutant first, and show what the slow ones cost"
-status: Review
+status: Done
 labels: ["run", "report"]
 created_date: "2026-12-04"
 updated_date: "2026-12-07"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/34
 ---
 
 ## Description
