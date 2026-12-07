@@ -69,6 +69,12 @@ check run if it is not wanted.
 With no target, `clojure -M:test:mutate --fresh` runs it on all of our code under `src/`, one namespace after the other.
 `run`, `cache`, `guard` and `git` have `:mutate/skip` in their `ns` forms, so it leaves them out.
 
+The workflow "Nightly mutation check" (`.github/workflows/nightly.yml`) runs this full check each night on `main`, when
+`main` changed since its last successful run, and on a manual start. Its job summary lists each target, the survivors
+and the slowest definitions. The artifact `nightly-reports` keeps the EDN and HTML reports for 30 days. The job fails on
+a survivor or an early stop, so GitHub sends a mail. GitHub turns the schedule off after 60 days with no activity in the
+repository; turn it on again on the Actions page.
+
 A mutant counts as killed when any test fails. The report lists, under "Killed only by the tests of other namespaces",
 each mutant that only an end-to-end test in `main_test` or `html_test` kills, not the namespace's own test file. Give
 each one a test of its own, or a reason.

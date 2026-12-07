@@ -1,0 +1,90 @@
+name: Nightly mutation check
+
+# The full run of the runner on its own code takes about half an hour, so it runs each night on main, not on each pull
+# request. A survivor, a timeout or a slower run shows the next morning.
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: nightly
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  mutate:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Skip a night when main did not change
+        id: changed
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          last=$(gh run list -R "$GITHUB_REPOSITORY" --workflow nightly.yml --branch main --status success \
+            --limit 1 --json headSha --jq '.[0].headSha // ""')
+          if [ "$GITHUB_EVENT_NAME" = "schedule" ] && [ "$last" = "$GITHUB_SHA" ]; then
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "Main has not changed since the last successful nightly run, ${last}." >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "run=true" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/setup-java@v4
+        if: steps.changed.outputs.run == 'true'
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: DeLaGuardo/setup-clojure@13.0
+        if: steps.changed.outputs.run == 'true'
+        with:
+          cli: latest
+
+      - uses: actions/cache@v4
+        if: steps.changed.outputs.run == 'true'
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.gitlibs
+          key: deps-${{ hashFiles('deps.edn') }}
+          restore-keys: deps-
+
+      - name: Run the full mutation check
+        id: mutate
+        if: steps.changed.outputs.run == 'true'
+        run: |
+          set +e
+          clojure -M:test:mutate --fresh -r nightly/run.edn --html nightly/pages
+          echo "exit=$?" >> "$GITHUB_OUTPUT"
+
+      - name: Write the job summary
+        if: always() && steps.changed.outputs.run == 'true'
+        run: |
+          if [ -f nightly/run.edn ]; then
+            clojure -M .github/scripts/nightly_summary.clj nightly/run.edn >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "The run wrote no report. See the log of the step that ran it." >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.changed.outputs.run == 'true'
+        with:
+          name: nightly-reports
+          path: nightly/
+          retention-days: 30
+          if-no-files-found: warn
+
+      - name: Fail on a survivor or an early stop
+        if: steps.changed.outputs.run == 'true' && steps.mutate.outputs.exit != '0'
+        run: |
+          echo "The run ended with exit code ${{ steps.mutate.outputs.exit }}: 1 for a survivor, 2 for an early stop."
+          exit 1
