@@ -149,6 +149,47 @@
               "still instrumented after the coverage pass and the mutants"))
         (finally ((requiring-resolve 'clojure.spec.test.alpha/unstrument) 'mutacio.fixtures.target/f))))))
 
+(deftest baseline-shows-slow-test-namespaces-and-writes-all-their-times
+  (fixtures/with-namespaces "fast-tests-first"
+    '[mutacio.fixtures.target mutacio.fixtures.a-slow-test mutacio.fixtures.b-fast-test
+      mutacio.fixtures.c-fast-test mutacio.fixtures.target-test]
+    (fn []
+      (fixtures/with-temp-dir
+        (fn [dir]
+          (let [baseline run/baseline
+                summary (atom nil)
+                report-file (str (io/file dir "report.edn"))
+                output (with-out-str
+                         (with-redefs [run/baseline (fn [targets nss timeout]
+                                                      (-> (baseline targets nss timeout)
+                                                          (assoc :ms 1000)
+                                                          (assoc-in [:covered :test-ms]
+                                                                    '{mutacio.fixtures.a-slow-test/a-slow 300
+                                                                      mutacio.fixtures.a-slow-test/z-fast 100
+                                                                      mutacio.fixtures.b-fast-test/a-slow 200
+                                                                      mutacio.fixtures.c-fast-test/a-slow 50
+                                                                      mutacio.fixtures.target-test/a-slow 10})))]
+                           (reset! summary
+                                   (mutate/mutate-source 'mutacio.fixtures.target "target.clj"
+                                                         (fixtures/target-of "fast-tests-first")
+                                                         '[mutacio.fixtures.a-slow-test mutacio.fixtures.b-fast-test
+                                                           mutacio.fixtures.c-fast-test mutacio.fixtures.target-test]
+                                                         {:defs ["width"]
+                                                          :report report-file}))))
+                expected '{mutacio.fixtures.a-slow-test 400
+                           mutacio.fixtures.b-fast-test 200
+                           mutacio.fixtures.c-fast-test 50
+                           mutacio.fixtures.target-test 10}
+                timing-lines (str "Slowest test namespaces (test time, share of baseline):\n"
+                                  "  mutacio.fixtures.a-slow-test: 0.4 s (40%)\n"
+                                  "  mutacio.fixtures.b-fast-test: 0.2 s (20%)\n"
+                                  "  mutacio.fixtures.c-fast-test: 0.1 s (5%)\n"
+                                  "  mutacio.fixtures.target-test: 0.0 s (1%)\n")]
+            (is (= expected (:test-namespace-ms @summary)))
+            (is (= expected (:test-namespace-ms (edn/read-string (slurp report-file)))))
+            (is (str/includes? output timing-lines))
+            (is (re-find #"(?s)Baseline passed.*Slowest test namespaces.* mutants of " output))))))))
+
 (deftest recovered-recording-shows-the-first-failure-and-counts-both-runs-time
   (fixtures/with-project "recording-baseline"
     (fn []
@@ -895,7 +936,7 @@
                                   (is (= 0 code) output)
                                   (is (= #{:definitions :not-mutated :loaded-once :const-defs :other-forms :unreached
                                            :not-covered :note :tests-run :totals :score :covered-score :mutants :ignored
-                                           :stopped :target :tests :since :exit :duration-ms}
+                                           :stopped :target :tests :since :exit :duration-ms :test-namespace-ms}
                                          (set (keys summary))))
                                   (is (= 'mutacio.fixtures.target (:target summary)))
                                   (is (= '[mutacio.fixtures.other-test mutacio.fixtures.target-test] (:tests summary)))
@@ -1376,7 +1417,7 @@
 
 (defn- without-progress [summary]
   (-> summary
-      (dissoc :progress :duration-ms)
+      (dissoc :progress :duration-ms :test-namespace-ms)
       (update :mutants (partial mapv #(dissoc % :since-last-run)))))
 
 (deftest run-caches-the-kill-and-limit-found-by-the-second-run
@@ -1400,7 +1441,7 @@
             (is (str/includes? output "Ran again after the default timeout:"))
             (is (str/includes? cached-output "All 2 mutants come from the last run, so no test runs."))
             (is (= runs @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))
-            (is (= (dissoc summary :duration-ms) (without-progress cached)))))))))
+            (is (= (dissoc summary :duration-ms :test-namespace-ms) (without-progress cached)))))))))
 
 (def ^:private counted-tests (fixtures/tests-of "counted-test"))
 
@@ -1422,7 +1463,7 @@
                 "no baseline, so no timeout")
             (is (= runs-after-first @runs)
                 "no test runs, baseline included")
-            (is (= (dissoc first-run :duration-ms) (without-progress second-run))
+            (is (= (dissoc first-run :duration-ms :test-namespace-ms) (without-progress second-run))
                 "same report as run that ran every mutant")
             (is (= {:closed []
                     :new 0
@@ -1540,7 +1581,9 @@
                 [second-run output] (run-last-loop options)]
             (is (= 0 (report/exit-code second-run)))
             (is (= ran @runs))
-            (is (= (dissoc first-run :duration-ms) (without-progress second-run)))
+            (is (= {} (:test-namespace-ms second-run)))
+            (is (not (str/includes? output "Slowest test namespaces")))
+            (is (= (dissoc first-run :duration-ms :test-namespace-ms) (without-progress second-run)))
             (is (str/includes? output "The 1 mutant comes from the last run"))
             (is (str/includes? output "so no test runs."))))))))
 
