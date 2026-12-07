@@ -104,7 +104,7 @@
      :covered-score (when (pos? covered) (double (/ (:killed counts) covered)))
      :mutants (mapv #(-> %
                          (select-keys [:id :def :row :col :end-row :end-col :from :swap :at-load? :own-tests-passed?
-                                       :retried? :timeout-ms :ms])
+                                       :retried? :timeout-ms :ms :restore-error])
                          (assoc :to (pr-str (:to %))
                                 :outcome (outcome-key (:outcome %)))
                          (cond->

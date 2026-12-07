@@ -27,6 +27,10 @@ The run could then go on.
 Keep one warm JVM for the normal path. Start a worker only to replace a JVM that a stuck mutant disturbed, or run each
 target in a worker that the main process can stop.
 
+MC-0084 ([ADR 0016](../../docs/adr/0016-keep-a-run-going-after-a-stuck-mutant.md)) does the first part: after a stuck
+mutant, the run goes on in a new JVM for the target. What is left here is a worker that the main process can stop while
+the original JVM stays clean, which the worker JVMs of milestone `m-0` give.
+
 ### Notes
 
 This changes the one-JVM decision of ADR 0001. Record it in a new ADR. MC-0053 adds a child JVM for each target, which

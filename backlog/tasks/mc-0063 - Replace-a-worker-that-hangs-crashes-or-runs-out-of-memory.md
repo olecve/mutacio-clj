@@ -37,5 +37,8 @@ A worker can get stuck, hang, crash or run out of memory. With N workers, this m
   port, database or file that the workers share, and to the worker number or `--jobs 1`. After that, K new workers in a
   row with no mutant done stop it.
 - Tests end a worker in the middle of a batch, crash it twice on one mutant, and make a plan stay stuck.
+- Keep the rules of MC-0084 and [ADR 0016](../../docs/adr/0016-keep-a-run-going-after-a-stuck-mutant.md) for a stuck
+  mutant: it counts as caught, its id goes in `:restarts`, and a target has a limit of new JVMs. The worker pool then
+  replaces the new JVM of MC-0084.
 
 <!-- SECTION:DESCRIPTION:END -->

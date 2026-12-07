@@ -37,7 +37,7 @@ gets much of the gain with no process to manage.
 - One server for each project folder, and how a run finds it. The worker JVMs of ADR 0011 and the isolation rules of ADR
   0014 (MC-0068) apply: a run must not use another run's server or workers.
 - A stuck mutant thread stays in the server's JVM. A fresh worker JVM can replace the JVM that holds it, as ADR 0013
-  plans for workers. That also ends a run that stops early on a stuck mutant.
+  plans for workers, and as MC-0084 does for a run (ADR 0016).
 - Reloading a changed namespace leaves old vars and state behind; how far that can change outcomes.
 
 <!-- SECTION:DESCRIPTION:END -->
