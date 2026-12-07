@@ -8,24 +8,48 @@
    (java.time Instant)))
 
 (deftest test-times-show-only-five-slowest-namespaces-with-name-ties
-  (let [print-times (ns-resolve 'mutacio.report 'print-test-times)]
-    (is (some? print-times))
-    (when print-times
-      (is (= (str "Slowest test namespaces (test time, share of baseline):\n"
-                  "  b-test: 3.0 s (30%)\n"
-                  "  c-test: 3.0 s (30%)\n"
-                  "  d-test: 1.0 s (10%)\n"
-                  "  e-test: 0.5 s (5%)\n"
-                  "  f-test: 0.1 s (1%)\n")
-             (with-out-str
-               (print-times '{a-test 0
-                              b-test 3000
-                              c-test 3000
-                              d-test 1000
-                              e-test 500
-                              f-test 100} 10000))))
-      (is (= "" (with-out-str (print-times {} nil))))
-      (is (= "" (with-out-str (print-times nil nil)))))))
+  (is (= (str "Slowest test namespaces (test time, share of baseline):\n"
+              "  b-test: 3.0 s (30%)\n"
+              "  c-test: 3.0 s (30%)\n"
+              "  d-test: 2.8 s (28%)\n"
+              "  e-test: 2.6 s (26%)\n"
+              "  f-test: 2.4 s (24%)\n")
+         (with-out-str
+           (report/print-test-times '{a-test 0
+                                      b-test 3000
+                                      c-test 3000
+                                      d-test 2800
+                                      e-test 2600
+                                      f-test 2400
+                                      g-test 2200} 10000)))))
+
+(deftest test-times-omit-namespaces-below-twenty-percent
+  (is (= (str "Slowest test namespaces (test time, share of baseline):\n"
+              "  slow-test: 3.0 s (30%)\n")
+         (with-out-str (report/print-test-times '{slow-test 3000
+                                                  fast-test 1999} 10000)))))
+
+(deftest test-times-include-exactly-twenty-percent
+  (is (= (str "Slowest test namespaces (test time, share of baseline):\n"
+              "  edge-test: 2.0 s (20%)\n")
+         (with-out-str (report/print-test-times '{edge-test 2000
+                                                  below-test 1999} 10000)))))
+
+(deftest test-times-print-nothing-when-the-times-are-spread
+  (is (= "" (with-out-str (report/print-test-times '{a 1900
+                                                     b 1800
+                                                     c 1700
+                                                     d 1600
+                                                     e 1500
+                                                     f 1400} 10000))))
+  (is (= "" (with-out-str (report/print-test-times {} 10000))))
+  (is (= "" (with-out-str (report/print-test-times nil 10000)))))
+
+(deftest summary-keeps-only-the-times-of-mutants-that-ran
+  (let [result (report/summarize {:results [{:def "f"
+                                             :ms 0} {:def "f"
+                                                     :ms 17} {:def "f"}]})]
+    (is (= [{:ms 0} {:ms 17} {}] (mapv #(select-keys % [:ms]) (:mutants result))))))
 
 (deftest duration-keeps-the-report-and-adds-elapsed-milliseconds
   (let [summary {:totals {:mutants 2}

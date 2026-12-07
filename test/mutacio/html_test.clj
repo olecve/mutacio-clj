@@ -519,3 +519,29 @@
   (let [text (text-of (page (summary mutants :progress {:not-compared :other-tests})))]
     (is (= 1 (count (re-seq #"Not compared with the last run: it ran other tests\." text))))
     (is (not (str/includes? text "Since the last run:")))))
+
+(deftest function-table-sums-only-mutants-that-ran
+  (let [html (page (summary [(mutant "label" 5 6 "if" "if-not" :survived :ms 13)
+                             (mutant "label" 7 8 "first" "last" :killed :ms 29)
+                             (mutant "label" 5 6 "if" "if-not" :survived)
+                             (mutant "unused" 8 19 "when" "when-not" :killed)]))
+        table (html-between html "<h2>By function</h2>" "<h2>By test</h2>")]
+    (is (str/includes? table "<th class=\"num\">Time (ms)</th>"))
+    (is (str/includes? table "<td class=\"num\">42</td>"))
+    (is (str/includes? table (str "<code>unused</code></td><td class=\"num\">1</td>"
+                                  "<td class=\"num\">1</td><td class=\"num\">0</td><td class=\"num\"></td>")))))
+
+(deftest function-table-shows-zero-for-a-mutant-that-ran
+  (is (str/includes? (page (summary [(mutant "label" 5 6 "if" "if-not" :survived :ms 0)]))
+                     (str "<td class=\"num\">1</td><td class=\"num\">0</td>"
+                          "<td class=\"num\">1</td><td class=\"num\">0</td>"))))
+
+(deftest page-lists-the-test-namespace-times
+  (let [html (page (summary mutants :test-namespace-ms '{z-test 1234.6
+                                                         a-test 0}))]
+    (is (str/includes? html "<h3>Test namespace times</h3>"))
+    (is (str/includes? html "<li><code>a-test</code>: 0 ms</li>"))
+    (is (str/includes? html "<li><code>z-test</code>: 1235 ms</li>"))
+    (is (< (.indexOf html "<code>z-test</code>") (.indexOf html "<code>a-test</code>")) "slowest first"))
+  (is (not (str/includes? (page (summary mutants)) "Test namespace times")))
+  (is (not (str/includes? (page (summary mutants :test-namespace-ms {})) "Test namespace times"))))

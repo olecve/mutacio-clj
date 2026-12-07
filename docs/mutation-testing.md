@@ -99,8 +99,9 @@ the whole run is. The legend explains the marks. A planted bug that the cache al
 mark.
 
 The selected tests of a planted bug run fastest first, by their times in the baseline, so a fast test that catches it
-saves the slow ones. After the baseline, the console lists up to five slowest test namespaces and their shares of the
-baseline time. The EDN report has all their times under `:test-namespace-ms`.
+saves the slow ones. After the baseline, the console lists test namespaces that each take at least 20% of its time, at
+most five, slowest first. If none reaches 20%, it prints no list. The EDN report has all their times under
+`:test-namespace-ms`.
 
 The tests' output stays out of the console: `*out*`, `*err*`, `System.out` and `System.err`, including writes to the
 process streams from threads the tests start. A failing baseline shows its kept output. A failed recording's note shows
@@ -154,7 +155,8 @@ also stops it: run again. The [reference](reference.md#file-guard) has the detai
 
 ## Read the report
 
-The page leads with the result and a to-do list of the functions with test gaps. Each gap shows:
+The page's function table shows the time spent on each function's planted bugs that ran, in its Time (ms) column. The
+page leads with the result and a to-do list of the functions with test gaps. Each gap shows:
 
 - the forms around the line, the line now, and the line with the planted bug;
 - a likely reason no test caught it, such as "Likely: no test checks both sides of this condition.";

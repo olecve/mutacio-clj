@@ -182,9 +182,7 @@
                            mutacio.fixtures.target-test 10}
                 timing-lines (str "Slowest test namespaces (test time, share of baseline):\n"
                                   "  mutacio.fixtures.a-slow-test: 0.4 s (40%)\n"
-                                  "  mutacio.fixtures.b-fast-test: 0.2 s (20%)\n"
-                                  "  mutacio.fixtures.c-fast-test: 0.1 s (5%)\n"
-                                  "  mutacio.fixtures.target-test: 0.0 s (1%)\n")]
+                                  "  mutacio.fixtures.b-fast-test: 0.2 s (20%)\n")]
             (is (= expected (:test-namespace-ms @summary)))
             (is (= expected (:test-namespace-ms (edn/read-string (slurp report-file)))))
             (is (str/includes? output timing-lines))
@@ -202,6 +200,8 @@
                                                            ['mutacio.fixtures.target-test] {:defs ["label" "unused"]})))
             seconds (some->> output (re-find #"Baseline passed in ([\d.]+) s\.") second parse-double)]
         (is (<= 1.0 seconds) "the failed recording counts too")
+        (is (<= 1000 (:baseline-ms @summary)))
+        (is (< (abs (- (:baseline-ms @summary) (* 1000 seconds))) 100))
         (is (str/includes? output "The first recording run failed: test mutacio.fixtures.target-test/labels failed."))
         (is (str/includes? output "recording failure"))
         (is (str/includes? output "The second recording run passed; using its record."))
@@ -936,7 +936,7 @@
                                   (is (= 0 code) output)
                                   (is (= #{:definitions :not-mutated :loaded-once :const-defs :other-forms :unreached
                                            :not-covered :note :tests-run :totals :score :covered-score :mutants :ignored
-                                           :stopped :target :tests :since :exit :duration-ms :test-namespace-ms}
+                                           :stopped :target :tests :since :exit :duration-ms :baseline-ms :test-namespace-ms}
                                          (set (keys summary))))
                                   (is (= 'mutacio.fixtures.target (:target summary)))
                                   (is (= '[mutacio.fixtures.other-test mutacio.fixtures.target-test] (:tests summary)))
@@ -1415,9 +1415,14 @@
                                                        options))))]
      [@summary output])))
 
-(defn- without-progress [summary]
+(defn- without-times [summary]
   (-> summary
-      (dissoc :progress :duration-ms :test-namespace-ms)
+      (dissoc :duration-ms :baseline-ms :test-namespace-ms)
+      (update :mutants (partial mapv #(dissoc % :ms)))))
+
+(defn- without-progress [summary]
+  (-> (without-times summary)
+      (dissoc :progress)
       (update :mutants (partial mapv #(dissoc % :since-last-run)))))
 
 (deftest run-caches-the-kill-and-limit-found-by-the-second-run
@@ -1441,7 +1446,7 @@
             (is (str/includes? output "Ran again after the default timeout:"))
             (is (str/includes? cached-output "All 2 mutants come from the last run, so no test runs."))
             (is (= runs @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))
-            (is (= (dissoc summary :duration-ms :test-namespace-ms) (without-progress cached)))))))))
+            (is (= (without-times summary) (without-progress cached)))))))))
 
 (def ^:private counted-tests (fixtures/tests-of "counted-test"))
 
@@ -1463,7 +1468,7 @@
                 "no baseline, so no timeout")
             (is (= runs-after-first @runs)
                 "no test runs, baseline included")
-            (is (= (dissoc first-run :duration-ms :test-namespace-ms) (without-progress second-run))
+            (is (= (without-times first-run) (without-progress second-run))
                 "same report as run that ran every mutant")
             (is (= {:closed []
                     :new 0
@@ -1583,7 +1588,7 @@
             (is (= ran @runs))
             (is (= {} (:test-namespace-ms second-run)))
             (is (not (str/includes? output "Slowest test namespaces")))
-            (is (= (dissoc first-run :duration-ms :test-namespace-ms) (without-progress second-run)))
+            (is (= (without-times first-run) (without-progress second-run)))
             (is (str/includes? output "The 1 mutant comes from the last run"))
             (is (str/includes? output "so no test runs."))))))))
 
@@ -2344,3 +2349,64 @@
         (is (nil? (:stopped first-run)))
         (is (nil? (:stop-reason first-run)))
         (is (= 0 (report/exit-code last-run)))))))
+
+(deftest mutants-that-run-have-times-and-cached-mutants-have-none
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (fixtures/with-project "labels"
+        (fn []
+          (let [file (io/file dir "cache.edn")
+                [ran] (run-cached file fixtures/target-tests)
+                [cached] (run-cached file fixtures/target-tests)]
+            (is (seq (:mutants ran)))
+            (is (every? #(nat-int? (:ms %)) (:mutants ran)))
+            (is (= (count (:mutants ran)) (count (:mutants cached))))
+            (is (not-any? #(contains? % :ms) (:mutants cached)))))))))
+
+(deftest baseline-time-is-present-only-when-the-baseline-ran
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (fixtures/with-project "labels"
+        (fn []
+          (let [file (io/file dir "cache.edn")
+                report-file (str (io/file dir "report.edn"))
+                [ran] (run-cached file fixtures/target-tests {:report report-file})
+                written (edn/read-string (slurp report-file))
+                [cached] (run-cached file fixtures/target-tests {:report report-file})]
+            (is (nat-int? (:baseline-ms ran)))
+            (is (= (:baseline-ms ran) (:baseline-ms written)))
+            (is (not (contains? cached :baseline-ms)))
+            (is (not (contains? (edn/read-string (slurp report-file)) :baseline-ms)))))))))
+
+(deftest cache-keeps-outcomes-without-this-runs-times
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (fixtures/with-project "labels"
+        (fn []
+          (let [file (io/file dir "cache.edn")
+                [ran] (run-cached file fixtures/target-tests)
+                entries (filter map? (tree-seq coll? seq (edn/read-string (slurp file))))]
+            (is (every? #(contains? % :ms) (:mutants ran)))
+            (is (seq (:results (edn/read-string (slurp file)))))
+            (is (not-any? #(some (partial contains? %) [:ms :baseline-ms]) entries))))))))
+
+(deftest every-target-report-keeps-the-shared-baseline-time
+  (fixtures/with-temp-dir
+    (fn [root]
+      (with-shared-project "two-targets" root
+        (fn [run]
+          (let [targets '[mutacio.fixtures.target mutacio.fixtures.other]
+                read-reports #(mapv (fn [target] (edn/read-string (slurp (io/file root "reports" (str target ".edn"))))) targets)]
+            (run targets {})
+            (let [[first-report second-report] (read-reports)]
+              (is (nat-int? (:baseline-ms first-report)))
+              (is (= (:baseline-ms first-report) (:baseline-ms second-report))))
+            (run targets {})
+            (is (not-any? #(contains? % :baseline-ms) (read-reports)))
+            (.delete (cache/cache-file (io/file root "cache") 'mutacio.fixtures.other))
+            (run targets {})
+            (let [[cached ran] (read-reports)]
+              (is (nat-int? (:baseline-ms cached)))
+              (is (= (:baseline-ms cached) (:baseline-ms ran)))
+              (is (not-any? #(contains? % :ms) (:mutants cached)))
+              (is (every? #(nat-int? (:ms %)) (:mutants ran))))))))))

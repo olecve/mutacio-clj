@@ -95,10 +95,11 @@
         baseline-start (System/nanoTime)
         {:keys [ms retry-note]
          :as baseline} (run/baseline targets test-nss timeout)
+        baseline-ms (/ (- (System/nanoTime) baseline-start) 1e6)
         _ (when retry-note (println retry-note))
         _ (when ms
             (println (String/format Locale/ROOT "Baseline passed in %.1f s."
-                                    (to-array [(/ (- (System/nanoTime) baseline-start) 1e9)]))))
+                                    (to-array [(/ baseline-ms 1000.0)]))))
         _ (report/print-test-times (run/test-namespace-ms (get-in baseline [:covered :test-ms])) ms)
         git-ignored (when before-baseline (git/ignored-paths guard-root))
         _ (when (and before-baseline (nil? git-ignored)) (println guard/no-git-note))
@@ -106,7 +107,7 @@
                      (let [skipped (guard/with-ignored never-entered git-ignored)]
                        (guard/start guard-root skipped before-baseline (guard/snapshot guard-root skipped)
                                     (some? git-ignored))))]
-    (assoc baseline :guard file-guard)))
+    (assoc baseline :guard file-guard :baseline-ms (Math/round baseline-ms))))
 
 (defn mutate-source
   "Mutate `target` from the text `source` against `test-nss`, print the report, and return it.
@@ -198,7 +199,10 @@
                                      :plans report-plans})
                   store
                   places)
-        summary (-> (cond-> summary stop-reason (assoc :stop-reason stop-reason))
+        summary (-> (cond-> summary
+                      stop-reason (assoc :stop-reason stop-reason)
+                      ; a target whose outcomes all come from the cache still ran beside the shared baseline
+                      (or baseline baseline-result) (assoc :baseline-ms (:baseline-ms (or baseline baseline-result))))
                     (assoc :target target :tests test-nss :since since :exit (report/exit-code summary)
                            :test-namespace-ms (run/test-namespace-ms (:test-ms covered)))
                     (report/with-duration started))]

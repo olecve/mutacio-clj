@@ -278,33 +278,34 @@
            :style (width no-coverage)}]]]))
 
 (def ^:private function-columns
-  [:colgroup [:col {:style "width:40%"}] [:col {:style "width:11%"}] [:col {:style "width:11%"}]
-   [:col {:style "width:10%"}] [:col {:style "width:28%"}]])
+  [:colgroup [:col {:style "width:30%"}] [:col {:style "width:10%"}] [:col {:style "width:10%"}]
+   [:col {:style "width:10%"}] [:col {:style "width:12%"}] [:col {:style "width:28%"}]])
 
-(defn- function-row [anchors {function :def
-                              :keys [mutants killed survived no-coverage]
-                              :as counts}]
+(defn- function-row [anchors by-def {function :def
+                                     :keys [mutants killed survived no-coverage]
+                                     :as counts}]
   [:tr
    [:td (if-let [anchor (get anchors function)] [:a {:href (str "#" anchor)} [:code function]] [:code function])]
    [:td {:class "num"} mutants]
    [:td {:class "num"} killed]
    [:td {:class "num"} (+ survived no-coverage)]
+   [:td {:class "num"} (when-let [times (seq (keep :ms (get by-def function)))] (reduce + times))]
    [:td (bar counts)]])
 
-(defn- function-table [definitions anchors]
+(defn- function-table [definitions anchors by-def]
   (let [with-gaps? #(pos? (+ (:survived %) (:no-coverage %)))
         [gapped clean] ((juxt filter remove) with-gaps? definitions)]
     [:div {:class "table-wrap"}
      [:table
       function-columns
       [:thead [:tr [:th "Function"] [:th {:class "num"} "Planted"] [:th {:class "num"} "Caught"]
-               [:th {:class "num"} "Gaps"] [:th "Caught share"]]]
-      [:tbody (map #(function-row anchors %) (sort-by #(- (+ (:survived %) (:no-coverage %))) gapped))]]
+               [:th {:class "num"} "Gaps"] [:th {:class "num"} "Time (ms)"] [:th "Caught share"]]]
+      [:tbody (map #(function-row anchors by-def %) (sort-by #(- (+ (:survived %) (:no-coverage %))) gapped))]]
      (when (seq clean)
        [:details {:class "more"}
         [:summary (str (plural (count clean) "more function" "more functions") " with no gaps, "
                        (plural (reduce + (map :mutants clean)) "planted bug" "planted bugs") " in all")]
-        [:table function-columns [:tbody (map #(function-row anchors %) clean)]]])]))
+        [:table function-columns [:tbody (map #(function-row anchors by-def %) clean)]]])]))
 
 (def ^:private test-columns
   [:colgroup [:col {:style "width:60%"}] [:col {:style "width:20%"}] [:col {:style "width:20%"}]])
@@ -602,12 +603,17 @@
                                       ["u" "Never run" (:no-coverage (:totals summary))]]
                      :when (pos? n)]
                  [:span [:i {:class (str "sw " class)}] label])]
-              (function-table definitions (into {} (map (juxt :function :anchor)) cards))]
+              (function-table definitions (into {} (map (juxt :function :anchor)) cards) by-def)]
              [:section
               [:h2 "By test"]
               [:p {:class "note"} "A test reaches a planted bug when it runs for the changed function. Tests that"
                " reach a gap and still pass are the ones to sharpen."]
-              (test-table mutants tests-of)]
+              (test-table mutants tests-of)
+              (when (seq (:test-namespace-ms summary))
+                [:div
+                 [:h3 "Test namespace times"]
+                 [:ul (for [[ns-sym ms] (sort-by (fn [[ns-sym ms]] [(- ms) (str ns-sym)]) (:test-namespace-ms summary))]
+                        [:li [:code (str ns-sym)] (str ": " (Math/round (double ms)) " ms")])]])]
              (far-kills-table target mutants)
              (ignored-table (:ignored summary))
              (source-view lines mutants (:ignored summary))

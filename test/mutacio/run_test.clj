@@ -1643,3 +1643,20 @@
         (is (= [[:timeout true]] (map (juxt :outcome :stuck?) results)))
         (is (= :stuck stop-reason))
         (is (empty? unreached))))))
+
+(deftest mutant-time-includes-loading-and-restoring
+  (fixtures/with-project "labels"
+    (fn []
+      (let [load-text run/load-text
+            results (with-redefs [run/load-text (fn [& args]
+                                                  (Thread/sleep 25)
+                                                  (apply load-text args))]
+                      (:results (run/run-all {:target 'mutacio.fixtures.target
+                                              :file "target.clj"
+                                              :test-nss '[mutacio.fixtures.target-test]
+                                              :timeout-ms 10000
+                                              :plans (atom {})}
+                                             (:selected (forms/scope fixtures/target-source {})))))]
+        (is (seq results))
+        (is (every? #(nat-int? (:ms %)) results))
+        (is (every? #(and (nat-int? (:ms %)) (<= 50 (:ms %))) results))))))
