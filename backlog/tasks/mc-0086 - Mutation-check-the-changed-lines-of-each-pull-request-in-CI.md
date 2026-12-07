@@ -1,11 +1,12 @@
 ---
 id: MC-0086
 title: "Mutation-check the changed lines of each pull request in CI"
-status: Review
+status: Done
 labels: ["ci"]
 created_date: "2026-12-07"
 updated_date: "2026-12-07"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/39
 dependencies: ["MC-0024"]
 ---
 
