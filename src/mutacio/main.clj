@@ -708,8 +708,9 @@
   outcome of applied code is cached. -h and --help print the usage and options and return 0
   before any other argument is checked."
   [args kept cache-dir]
-  (let [help? (some #{"-h" "--help"} args)
-        {:keys [options arguments errors summary]} (cli/parse-opts args cli-options)
+  (let [{:keys [options arguments errors summary]} (cli/parse-opts args cli-options)
+        ;; The raw arguments also count, so help wins over an option that takes "--help" as its value.
+        help? (or (:help options) (some #{"-h" "--help"} args))
         targets (mapv symbol arguments)
         errors (when-not help? (into (vec errors) (usage-errors options targets)))]
     (if (or help? (seq errors))

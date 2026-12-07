@@ -383,6 +383,9 @@
 (deftest run-cli-help-wins-over-a-missing-option-value
   (check-help ["--timeout" "--help"]))
 
+(deftest run-cli-help-counts-in-grouped-short-options
+  (check-help ["app.core" "-ah"]))
+
 (deftest usage-errors-keep-apply-and-restore-apart-from-runs
   (is (= [] (mutate/usage-errors {:test ['a-test]} ['a])))
   (is (= [] (mutate/usage-errors {:apply "3:8:>"} ['a])))
