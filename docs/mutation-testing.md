@@ -297,6 +297,11 @@ rewrote with the same bytes may still be rewritten by each target. After a plain
 command keeps its original guard. It checks before the first new JVM, after each new JVM ends, and before the next
 target starts. A change stops the whole run with exit 2.
 
+Only the command's JVM writes your reports and pages, once from each target's final result. Children write EDN reports
+in the cache folder and get no `--html`. A plain JVM that hands off writes no report or page. After a handoff, your
+files appear when the run ends. A file-change stop found after a child ends also appears on the page. Without a handoff,
+the command writes each target's files as soon as it finishes, as before.
+
 To keep the targets apart, give `--jvm-per-target`. Each target then runs in a JVM of its own, with the classpath and
 JVM options of the command. A stuck bug starts a new JVM for the same target, up to the limit above. Other early stops
 end only that target, and the run goes on with the next one, with exit 2 at the end. A stuck last bug of a child

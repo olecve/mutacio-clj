@@ -45,18 +45,18 @@ library, `-Xrunjdwp` and `-Xdebug`) or JMX (`-Dcom.sun.management.…`, such as 
 sets it), since the parent JVM holds their port. The options of `JAVA_TOOL_OPTIONS`, `JDK_JAVA_OPTIONS` and
 `_JAVA_OPTIONS` are among them, so the child does not get these variables, and gets each option once. Each child prints
 its output as it runs, in UTF-8, so a process that a child starts, and a message that the JVM writes itself, such as
-`-Xlog` output, must be UTF-8 too or show wrong characters, and writes its EDN report, to `-r` or else to
-`.mutate-cache/reports/<target>.edn`, and the run ends with the totals. With several targets and `-r run.edn`, the
-parent builds the one file from the final child reports. When a child stops at a stuck mutant, the parent starts a new
-child for that target, up to 5 times per target. The cache reuses the finished outcomes, including the stuck timeout,
-even with `--fresh`. After the limit, the target stops with exit 2. Other early stops end only that target, and the next
-target runs, but the exit code is 2. A child counts as stopped early when it ends without a report, such as when it
-crashes, when its exit code does not match its report, or when it still runs 30 s after it wrote its report, and the run
-ends it. When a process that a child started still holds the child's output 30 s after the child ended, the run goes on
-without the rest of that output. A target that stops because a test changed a file stops the whole run, since every
-child works in the same folder. Each child starts the JVM, loads the namespaces and runs a baseline, so this mode takes
-longer. The same command with `--fresh` in the two modes gives the same outcomes, unless one target changes the state of
-a later one.
+`-Xlog` output, must be UTF-8 too or show wrong characters. Each child writes its EDN report to `reports/<target>.edn`
+in the cache folder and gets no `--html`. The parent writes the user reports and pages from the final summaries. The run
+ends with the totals. With several targets and `-r run.edn`, the parent builds the one file from the final child
+reports. When a child stops at a stuck mutant, the parent starts a new child for that target, up to 5 times per target.
+The cache reuses the finished outcomes, including the stuck timeout, even with `--fresh`. After the limit, the target
+stops with exit 2. Other early stops end only that target, and the next target runs, but the exit code is 2. A child
+counts as stopped early when it ends without a report, such as when it crashes, when its exit code does not match its
+report, or when it still runs 30 s after it wrote its report, and the run ends it. When a process that a child started
+still holds the child's output 30 s after the child ended, the run goes on without the rest of that output. A target
+that stops because a test changed a file stops the whole run, since every child works in the same folder. Each child
+starts the JVM, loads the namespaces and runs a baseline, so this mode takes longer. The same command with `--fresh` in
+the two modes gives the same outcomes, unless one target changes the state of a later one.
 
 The run knows only the test namespaces it loads. With no `-t`, it loads every namespace under `--test-dir` whose name
 matches `--test-regex`: by default every namespace under `test/` whose name ends in `-test`. The name comes from the
@@ -314,9 +314,13 @@ the reason in words. A target that stopped during mutation also has `:stop-reaso
 mutant, or the restore failed. A stuck stop also has `:stuck-mutant`, the id where it stopped. A failed restore has
 `:restore-error` on the mutant and the target summary. Each target report has `:restarts`, a vector of the mutant ids
 that made the runner start a new JVM. The console prints one short line per restarted target with the count and these
-ids. The final target report comes from its last JVM and includes the reused outcomes. Each mutant has an `:id` in the
-EDN report and the cache, such as `holds-focus?/490:43/remove->filter`: its definition, line, column and swap. It also
-has a place: the hash of its top-level definition's text, its line and column inside that definition, and its swap.
+ids. The final target report comes from its last JVM and includes the reused outcomes. Only the command's JVM writes
+user reports and pages, once from each final summary. Children write EDN reports under `reports/` in the cache folder
+and get no `--html`. A plain JVM that hands off writes no report or page. After a handoff, the command writes the user
+files when the run ends. The page includes a file-change stop found after a child ends. Without a handoff, files keep
+their usual per-target write timing. Each mutant has an `:id` in the EDN report and the cache, such as
+`holds-focus?/490:43/remove->filter`: its definition, line, column and swap. It also has a place: the hash of its
+top-level definition's text, its line and column inside that definition, and its swap.
 
 `--html FILE` writes a page that leads with the test gaps: each one's line before and after the change, a likely reason
 no test caught it, and the tests that run for it. Then come tables by function and by test, and the source. The function

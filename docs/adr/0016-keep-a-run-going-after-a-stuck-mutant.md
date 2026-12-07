@@ -32,7 +32,7 @@ The parts:
   the work in new JVMs, one for each target, as `--jvm-per-target` does, and waits for them.
 - **The file guard.** A plain run keeps the guard reference from its own baseline. It checks before the first new JVM,
   after each new JVM ends, and before the next target starts. A changed file stops the run with exit code 2 and the
-  usual message. The guard skips the configured report paths. In `--jvm-per-target`, the stuck thread ends with its JVM
+  usual message. Report and page paths stay in the guard. In `--jvm-per-target`, the stuck thread ends with its JVM
   before the next JVM starts, so the parent needs no guard.
 - **No progress.** If two JVMs in a row stop on the same stuck mutant id, stop the target with exit code 2. Name the
   mutant and say the run made no progress, such as when the cache could not be written.
@@ -44,6 +44,10 @@ The parts:
 - **The report.** Each target report has `:restarts`, the ids of the stuck mutants that started a new JVM. The console
   prints one line for each target that started one. The final outcomes and the exit code come from the last JVM of each
   target.
+- **Report files.** Only the command's JVM writes the user's EDN reports and pages, once from each final summary.
+  Children write their EDN reports in the cache folder and get no `--html`. A plain JVM that hands off writes no report
+  or page. After a handoff, the command waits until the run ends to write the files. A file-change stop also appears on
+  the page. A plain run without a handoff keeps its usual per-target writes.
 - **`--fresh`.** It applies to the first JVM only. A new JVM reuses what the run before it cached.
 
 A plain run with one target, where a mutant in the middle gets stuck:

@@ -61,12 +61,17 @@ Report from a run of v0.1.5 on a consumer project, 2026-12-07.
 - A stuck plan starts no new JVM: its tests loop with no mutation, so they would loop in the new JVM too, and the cache
   has no outcome for it.
 - Keep the plain run's guard reference from its own baseline. Check it before the first new JVM, after each new JVM
-  ends, and before the next target starts. A change stops the run with `:files-changed` and exit 2. Skip the configured
-  report paths. Resolve path aliases before choosing which paths to skip. In `--jvm-per-target`, the stuck thread ends
-  with its JVM before the next starts, so no parent guard is needed.
+  ends, and before the next target starts. A change stops the run with `:files-changed` and exit 2. Keep report and page
+  paths in the guard. Skip only the cache folder and the paths skipped before this task. In `--jvm-per-target`, the
+  stuck thread ends with its JVM before the next starts, so no parent guard is needed.
 - Keep a stuck mutant's restore error in its result and summary. Start no new JVM after that error and exit with 2.
 - Stop the target when two JVMs in a row get stuck on the same mutant id. Name it and say the run made no progress, such
   as when the cache could not be written. Exit with 2.
+- Only the command's JVM writes user reports and pages, once from each final summary. Children write EDN reports in the
+  cache folder and get no `--html`. After a plain handoff, defer user files until the run ends. Use the final summary
+  for the page too, including a file-change stop after a child ends. Carry the source and page context in the internal
+  child report. Keep it out of user reports. A plain run without a handoff keeps its per-target write timing.
+- Revert the guard path canonicalization. The report exclusions no longer need it.
 - Update the guide and reference. Accepted ADR 0010 states the old stop behavior as a decision; leave it unchanged.
 
 ## Verification
@@ -97,4 +102,4 @@ Report from a run of v0.1.5 on a consumer project, 2026-12-07.
   pass used `--fresh`. None survived or timed out.
 - Only `handoff-stop` needed the all-tests pass. Its two survivors remained with all tests. Added assertions for the
   stuck-thread message and the target report's exit code; the final own-test pass killed all 3 mutants. No new skips.
-- No open work remains for this task. Changes stay uncommitted in the worktree.
+- Round 2 verification is in progress. Changes stay uncommitted in the worktree.
