@@ -1,5 +1,5 @@
-;; Print the EDN report of a nightly run as Markdown for the GitHub job summary.
-;; Usage: clojure -M .github/scripts/nightly_summary.clj nightly/run.edn
+;; Print the EDN report of a mutation run as Markdown for the GitHub job summary.
+;; Usage: clojure -M .github/scripts/mutation_summary.clj REPORT.edn [TITLE]
 
 (require '[clojure.edn :as edn]
          '[clojure.string :as str])
@@ -17,7 +17,7 @@
       targets (or (:targets report) [report])
       totals (:totals report)
       gaps #{:survived :no-coverage}]
-  (println "## Nightly mutation check\n")
+  (println (str "## " (or (second *command-line-args*) "Mutation check") "\n"))
   (println (str "Exit code " (:exit report) ", in " (seconds (:duration-ms report)) ". "
                 (:mutants totals 0) " mutants: " (:killed totals 0) " killed, " (:survived totals 0) " survived, "
                 (:no-coverage totals 0) " no coverage, " (:timeout totals 0) " timed out, "
@@ -37,6 +37,15 @@
       (doseq [[target {:keys [id outcome]}] survivors]
         (println (str "- `" target "` `" id "`: " (name outcome))))
       (println "None.")))
+  (let [far (for [{:keys [target mutants]} targets
+                  m mutants
+                  :when (and (= :killed (:outcome m)) (:own-tests-passed? m))]
+              [target m])]
+    (when (seq far)
+      (println "\n### Killed only by the tests of other namespaces\n")
+      (println "Give each one a test in the namespace's own test file, or a reason.\n")
+      (doseq [[target {:keys [id]}] far]
+        (println (str "- `" target "` `" id "`")))))
   (println "\n### Where the time went\n")
   (println (row ["Target" "Total" "Plan checks" "Mutants" "Other" "Prepare" "Load"]))
   (println (row (repeat 7 "---")))

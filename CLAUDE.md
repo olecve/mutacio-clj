@@ -43,8 +43,10 @@ The test projects follow the same formatting and lint as our own code. They shar
 ## Mutation testing new code
 
 Every branch a change adds needs a test that fails when the branch breaks. The runner checks this in CI, not on the
-laptop: the nightly workflow below checks all of `src/` on `main`, and MC-0086 adds a check of the changed lines of each
-pull request. A local run is slow and loads a machine that other sessions share, so do not run it by default.
+laptop: the workflow "Mutation check of the changed lines" (`.github/workflows/pr-mutation.yml`) checks the lines each
+pull request changes under `src/`, and the nightly workflow below checks all of `src/` on `main`. The job summary of
+each lists the survivors and the mutants that only another namespace kills. A local run is slow and loads a machine that
+other sessions share, so do not run it by default.
 
 Run it on the laptop only to close a survivor that CI found, on the new code only, in two steps:
 
