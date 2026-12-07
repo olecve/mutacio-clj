@@ -24,8 +24,10 @@ every `--html` path name a folder with one file for each target, as before.
 
 The parts:
 
-- The one file holds `:targets`, a map from each target to its report in run order, `:totals`, the sum of the counts,
-  `:exit`, the exit code of the run, and `:duration-ms`, the time of the run.
+- The one file holds `:targets`, a vector of the target reports in run order, `:totals`, the sum of the counts, `:exit`,
+  the exit code of the run, and `:duration-ms`, the time of the run.
+- `:targets` is a vector, not a map. The EDN reader gives a hash map for more than eight entries, so a map loses the run
+  order. Each report has `:target`, and a target given twice has two reports.
 - Each target report is the report of a run of one target. It also has `:exit` and `:duration-ms` for that target. A
   report of one target, and each file in a report folder, gets the same two keys. No other key changes.
 - `--jvm-per-target` writes the same one file. The parent builds it from the reports of the child JVMs.

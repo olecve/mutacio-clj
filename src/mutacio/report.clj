@@ -299,9 +299,12 @@
   (assoc summary :duration-ms (.toMillis (Duration/between started (Instant/now)))))
 
 (defn run-summary
-  "Combine the ordered [target report] pairs in `summaries` into one report for the run."
+  "Combine the ordered [target report] pairs in `summaries` into one report for the run.
+
+  `:targets` is a vector in run order, since an EDN map of more than eight entries loses its order
+  when it is read, and a target given twice runs twice."
   [summaries started]
-  (with-duration {:targets (apply array-map (mapcat identity summaries))
+  (with-duration {:targets (mapv (fn [[target summary]] (assoc summary :target target)) summaries)
                   :totals (apply merge-with + (map (comp :totals second) summaries))
                   :exit (apply max (map (comp exit-code second) summaries))}
     started))

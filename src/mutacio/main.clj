@@ -254,6 +254,7 @@
     (when (.isDirectory (io/file path))
       (throw (error/setup-error (str path " is a folder, from a run of an earlier version. With several targets, a path"
                                      " that ends in .edn is one file now. Remove the folder or give another path."))))
+    (io/make-parents path)
     path))
 
 (defn- finish-run

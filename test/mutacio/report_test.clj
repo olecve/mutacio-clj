@@ -1,5 +1,6 @@
 (ns mutacio.report-test
   (:require
+   [clojure.edn :as edn]
    [clojure.string :as str]
    [clojure.test :refer [deftest is]]
    [mutacio.report :as report])
@@ -35,9 +36,7 @@
                        :exit 2}
         result (report/run-summary [['z first-report] ['a second-report]] (Instant/now))]
     (is (= #{:targets :totals :exit :duration-ms} (set (keys result))))
-    (is (= '[z a] (vec (keys (:targets result)))))
-    (is (= first-report (get-in result [:targets 'z])))
-    (is (= second-report (get-in result [:targets 'a])))
+    (is (= [(assoc first-report :target 'z) (assoc second-report :target 'a)] (:targets result)))
     (is (= {:mutants 7
             :killed 3
             :survived 1
@@ -49,6 +48,19 @@
     (is (= 1 (:exit (report/run-summary [['z first-report]] (Instant/now)))))
     (is (= 0 (:exit (report/run-summary [['a {:totals {:mutants 1
                                                        :killed 1}}]] (Instant/now)))))))
+
+(deftest a-run-report-keeps-the-order-of-many-targets-when-it-is-read
+  (let [targets (mapv #(symbol (str "t" %)) (range 9))
+        result (report/run-summary (mapv #(vector % {:totals {:mutants 1}}) targets) (Instant/now))]
+    (is (= targets (mapv :target (:targets (edn/read-string (pr-str result))))))))
+
+(deftest a-run-report-keeps-each-run-of-a-target-given-twice
+  (let [result (report/run-summary [['a {:totals {:mutants 1}}]
+                                    ['b {:totals {:mutants 2}}]
+                                    ['a {:totals {:mutants 4}}]]
+                                   (Instant/now))]
+    (is (= '[a b a] (mapv :target (:targets result))))
+    (is (= 7 (get-in result [:totals :mutants])))))
 
 (deftest summary-counts-each-definition-and-names-the-rest
   (let [summary (report/summarize {:defs-in-scope ["a" "b" "c" "e"]

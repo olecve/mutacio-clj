@@ -246,13 +246,14 @@ and `-r` for them, or to the files the run writes.
 `:definitions`, `:mutants`, `:totals` and the other counts and gaps. It also has `:exit`, that target's exit code, and
 `:duration-ms`, its time in milliseconds. One target with `-r run.edn` keeps this report at the top level.
 
-With several targets, a path that ends in `.edn` writes one file for the whole run. `:targets` maps target symbols to
-their reports in run order. `:totals` sums their counts. `:exit` is the run's exit code. `:duration-ms` is the run's
-time in milliseconds, including setup and baselines. For example, with each target report shortened:
+With several targets, a path that ends in `.edn` writes one file for the whole run. `:targets` is a vector of the target
+reports in run order, each with its `:target`. A target given twice has two reports. `:totals` sums their counts.
+`:exit` is the run's exit code. `:duration-ms` is the run's time in milliseconds, including setup and baselines. For
+example, with each target report shortened:
 
 ```clojure
-{:targets {app.core {:target app.core :exit 0 :duration-ms 120 :totals {:mutants 2 :killed 2}}
-           app.util {:target app.util :exit 1 :duration-ms 80 :totals {:mutants 1 :survived 1}}}
+{:targets [{:target app.core :exit 0 :duration-ms 120 :totals {:mutants 2 :killed 2}}
+           {:target app.util :exit 1 :duration-ms 80 :totals {:mutants 1 :survived 1}}]
  :totals {:mutants 3 :killed 2 :survived 1 :no-coverage 0 :unviable 0 :timeout 0}
  :exit 1
  :duration-ms 250}

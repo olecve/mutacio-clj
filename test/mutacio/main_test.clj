@@ -721,13 +721,12 @@
                                       result (edn/read-string (slurp file))
                                       targets (:targets result)]
                                   (is (= 1 code) output)
-                                  (is (= '[mutacio.fixtures.other mutacio.fixtures.target] (vec (keys targets))))
-                                  (is (= (:totals result) (apply merge-with + (map :totals (vals targets)))))
+                                  (is (= '[mutacio.fixtures.other mutacio.fixtures.target] (mapv :target targets)))
+                                  (is (= (:totals result) (apply merge-with + (map :totals targets))))
                                   (is (= 4 (get-in result [:totals :mutants])))
                                   (is (= code (:exit result)))
                                   (is (nat-int? (:duration-ms result)))
-                                  (doseq [[target summary] targets]
-                                    (is (= target (:target summary)))
+                                  (doseq [summary targets]
                                     (is (= '[mutacio.fixtures.other-test mutacio.fixtures.target-test] (:tests summary)))
                                     (is (contains? summary :since))
                                     (is (= (report/exit-code summary) (:exit summary)))
@@ -744,6 +743,16 @@
                                   (is (str/includes? output (str folder " is a folder")) output)
                                   (is (not (str/includes? output "Baseline")) output)))))))
 
+(deftest an-edn-report-in-a-new-folder-gets-its-folder
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (run-cli-on-two-targets dir
+                              (fn [run]
+                                (let [file (io/file dir "artifacts" "run.edn")
+                                      [code output] (run "mutacio.fixtures.target" "mutacio.fixtures.other" "-r" (str file))]
+                                  (is (= 1 code) output)
+                                  (is (= 2 (count (:targets (edn/read-string (slurp file))))))))))))
+
 (deftest a-report-folder-keeps-one-file-per-target
   (fixtures/with-temp-dir
     (fn [dir]
@@ -756,7 +765,6 @@
                                          (set (.list folder))))
                                   (doseq [target '[mutacio.fixtures.target mutacio.fixtures.other]
                                           :let [summary (edn/read-string (slurp (io/file folder (str target ".edn"))))]]
-                                    (is (= target (:target summary)))
                                     (is (= (report/exit-code summary) (:exit summary)))
                                     (is (nat-int? (:duration-ms summary))))))))))
 
@@ -1192,13 +1200,12 @@
                                           result (edn/read-string (slurp file))
                                           targets (:targets result)]
                                       (is (= 1 code) output)
-                                      (is (= '[mutacio.fixtures.other mutacio.fixtures.target] (vec (keys targets))))
-                                      (is (= (:totals result) (apply merge-with + (map :totals (vals targets)))))
+                                      (is (= '[mutacio.fixtures.other mutacio.fixtures.target] (mapv :target targets)))
+                                      (is (= (:totals result) (apply merge-with + (map :totals targets))))
                                       (is (= 4 (get-in result [:totals :mutants])))
                                       (is (= code (:exit result)))
                                       (is (nat-int? (:duration-ms result)))
-                                      (doseq [[target summary] targets]
-                                        (is (= target (:target summary)))
+                                      (doseq [summary targets]
                                         (is (= '[mutacio.fixtures.other-test mutacio.fixtures.target-test] (:tests summary)))
                                         (is (= (report/exit-code summary) (:exit summary)))
                                         (is (nat-int? (:duration-ms summary))))))))))))
@@ -1212,8 +1219,8 @@
             (with-out-str
               (is (= 2 (mutate/mutate-in-children {} '[a b] '[a-test] {:report (str file)}))))
             (let [result (edn/read-string (slurp file))
-                  stopped (get-in result [:targets 'b])]
-              (is (= '[a b] (vec (keys (:targets result)))))
+                  stopped (get-in result [:targets 1])]
+              (is (= '[a b] (mapv :target (:targets result))))
               (is (= 2 (:exit result)))
               (is (= 2 (:exit stopped)))
               (is (nat-int? (:duration-ms stopped)))
@@ -2003,10 +2010,9 @@
                                    {:all-tests true
                                     :report (str file)})
                 result (edn/read-string (slurp file))
-                finished (get-in result [:targets 'mutacio.fixtures.other])
-                stopped (get-in result [:targets 'mutacio.fixtures.target])]
+                [finished stopped] (:targets result)]
             (is (= 2 code) output)
-            (is (= '[mutacio.fixtures.other mutacio.fixtures.target] (vec (keys (:targets result)))))
+            (is (= '[mutacio.fixtures.other mutacio.fixtures.target] (mapv :target (:targets result))))
             (is (= 0 (:exit finished)))
             (is (nil? (:stopped finished)))
             (is (= 2 (:exit stopped)))
