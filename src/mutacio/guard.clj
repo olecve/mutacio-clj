@@ -51,8 +51,8 @@
   They are the `.git` folder of `root`, and `cache-dir`, the folder of the run's cache, when it
   is under `root`."
   [root cache-dir]
-  (let [base (.normalize (root-path root))
-        cache-path (some-> cache-dir root-path .normalize)]
+  (let [base (-> root io/file .getCanonicalFile .toPath)
+        cache-path (some-> cache-dir io/file .getCanonicalFile .toPath)]
     (cond-> #{".git"}
       (and cache-path (.startsWith cache-path base) (not= cache-path base))
       (conj (str (.relativize base cache-path))))))

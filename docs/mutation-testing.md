@@ -142,7 +142,9 @@ run finishes with exit 0 when there are no gaps, or 1 when there are gaps. Its t
 JVM exits. When other bugs are left, a stuck bug costs a new JVM, which reuses the caught timeout and the other finished
 outcomes from the cache. Each target may start at most 5 new JVMs after stuck bugs. Tests that loop with no planted bug
 start no new JVM. If it still stops after that limit, its exit code is 2. The console says how many new JVMs each target
-started and names the bugs. The target report keeps their ids in `:restarts`.
+started and names the bugs. The target report keeps their ids in `:restarts`. A failed restore starts no new JVM. If two
+JVMs get stuck on the same bug, the target stops with exit 2 and says the run made no progress, such as when the cache
+could not be written.
 
 With no `-t`, the run loads every test namespace under `test/`; `-t` names them instead. The run exits 1 when there is a
 test gap; the [reference](reference.md#exit-codes) lists every exit code. Every option, what is not mutated, and when
@@ -281,17 +283,19 @@ Totals of 2 targets:
 ```
 
 The exit code is the worst of the final target reports: here 1, for the survivor in `my.app.util`. After a planted bug
-leaves a stuck thread, the original JVM becomes the parent. It loads and mutates no more code. It runs the remaining
-work in child JVMs, one per target, with the same limit of 5 new JVMs per target. Other early stops still stop the run
-with exit 2. The cache keeps what finished. With more than one target, `-r run.edn` writes one file for the run. Other
-`-r` paths and `--html` name a folder with a file for each target, such as `pages/my.app.core.html`. `--apply` takes one
+leaves a stuck thread, the command's JVM loads and mutates no more code. It runs the remaining work in new JVMs, one per
+target, and waits for them, with the same limit of 5 new JVMs per target. Other early stops still stop the run with
+exit 2. The cache keeps what finished. With more than one target, `-r run.edn` writes one file for the run. Other `-r`
+paths and `--html` name a folder with a file for each target, such as `pages/my.app.core.html`. `--apply` takes one
 namespace.
 
 The targets share one baseline. It records which tests call each function of every target and how long each test takes.
 The console names the targets it covers. If every target reuses all its outcomes under the same cache key, no baseline
 runs. After a source change, `--iterate` still runs the baseline, even when it reuses all outcomes. Each target starts
 its file guard from a new snapshot, so the reports of earlier targets do not stop the run. Files that the baseline
-rewrote with the same bytes may still be rewritten by each target.
+rewrote with the same bytes may still be rewritten by each target. After a plain run hands the work to new JVMs, the
+command keeps its original guard. It checks before the first new JVM, after each new JVM ends, and before the next
+target starts. A change stops the whole run with exit 2.
 
 To keep the targets apart, give `--jvm-per-target`. Each target then runs in a JVM of its own, with the classpath and
 JVM options of the command. A stuck bug starts a new JVM for the same target, up to the limit above. Other early stops

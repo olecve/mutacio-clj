@@ -81,9 +81,10 @@
 
 (defn- shared-baseline
   "Run one baseline for `targets`, and keep its coverage and file guard for each target."
-  [targets test-nss {:keys [timeout guard-root cache cache-dir]}]
+  [targets test-nss {:keys [timeout guard-root cache cache-dir report html]}]
   (let [cache-root (or cache-dir (some-> cache :file io/file .getParentFile))
-        never-entered (when guard-root (guard/skipped-dirs guard-root cache-root))
+        never-entered (when guard-root
+                        (into #{} (mapcat #(guard/skipped-dirs guard-root %)) [cache-root report html]))
         before-baseline (when guard-root
                           (guard/snapshot guard-root (into never-entered (:folders guard/editor-files))))
         _ (println (str "Baseline: " (counted (count (run/test-vars-of test-nss)) "test") " in "
@@ -144,7 +145,9 @@
           (or baseline-result
               (shared-baseline {target def-names} test-nss {:timeout timeout
                                                             :guard-root guard-root
-                                                            :cache cache})))
+                                                            :cache cache
+                                                            :report report
+                                                            :html html})))
         covered (when covered (run/target-coverage covered target))
         file-guard (some-> (:guard baseline) guard/reference)
         timeout-ms (when ms (or timeout (run/default-timeout-ms ms)))
@@ -173,7 +176,7 @@
                               (cache/record! store result @plans note)
                               (progress/record! progress result))
                  :on-forget #(cache/forget! store %)}
-        {:keys [results unreached stopped stop-reason stuck-mutant]} (run/run-all context to-run)
+        {:keys [results unreached stopped stop-reason stuck-mutant restore-error]} (run/run-all context to-run)
         _ (progress/finish! progress)
         fresh-results (into {} (map (juxt :id identity)) results)
         reported (keep #(or (get fresh-results (:id %))
@@ -201,6 +204,7 @@
                   places)
         summary (-> (cond-> summary
                       stop-reason (assoc :stop-reason stop-reason :stuck-mutant stuck-mutant)
+                      restore-error (assoc :restore-error restore-error)
                       ; a target whose outcomes all come from the cache still ran beside the shared baseline
                       (or baseline baseline-result) (assoc :baseline-ms (:baseline-ms (or baseline baseline-result))))
                     (assoc :target target :tests test-nss :since since :exit (report/exit-code summary) :restarts []
@@ -327,13 +331,16 @@
               summaries (loop [[{:keys [target file source prepared]
                                  job-options :options} & later] jobs
                                done []
-                               in-children? false]
+                               handoff-mutant nil]
                           (if-not target
                             done
-                            (let [child-options (assoc options
+                            (let [in-children? (some? handoff-mutant)
+                                  child-options (assoc options
                                                        :defs (:defs job-options)
                                                        :report (:report job-options)
-                                                       :html (:html job-options))
+                                                       :html (:html job-options)
+                                                       :handoff-guard (:guard baseline-result)
+                                                       :handoff-mutant handoff-mutant)
                                   summary (if in-children?
                                             (resume-target (this-jvm) target test-nss child-options true nil)
                                             (mutate-source target file source test-nss
@@ -342,15 +349,17 @@
                                                                   :baseline-result baseline-result
                                                                   :more-mutants? (some (comp seq :to-run :prepared) later))))
                                   handoff? (and (not in-children?) (not (:in-child? options)) (stuck-stop? summary))
+                                  handoff-mutant (or handoff-mutant (when handoff? (:stuck-mutant summary)))
                                   summary (if handoff?
-                                            (resume-target (this-jvm) target test-nss child-options true summary)
+                                            (resume-target (this-jvm) target test-nss
+                                                           (assoc child-options :handoff-mutant handoff-mutant)
+                                                           true summary)
                                             summary)
-                                  done (conj done [target summary])
-                                  in-children? (or in-children? handoff?)]
+                                  done (conj done [target summary])]
                               (if (and (= 2 (report/exit-code summary))
-                                       (or (not in-children?) (= :files-changed (:stop-reason summary))))
+                                       (or (not handoff-mutant) (= :files-changed (:stop-reason summary))))
                                 done
-                                (recur later done in-children?)))))]
+                                (recur later done handoff-mutant)))))]
           (finish-run summaries combined-report started one-target?))))))
 
 ;; One JVM for each target
@@ -556,7 +565,16 @@
 
   Not a stuck plan: its tests loop with no mutation, so they loop again in a new JVM."
   [summary]
-  (and (:stuck-mutant summary) (= :stuck (:stop-reason summary))))
+  (and (:stuck-mutant summary) (= :stuck (:stop-reason summary)) (not (:restore-error summary))))
+
+(defn- handoff-stop
+  "Return a file-change stop against the command's own baseline, or nil when no file changed."
+  [summary {:keys [handoff-guard handoff-mutant]}]
+  (when-let [changed (some-> handoff-guard guard/look)]
+    (let [stop (run/files-changed-stop handoff-guard {:id handoff-mutant
+                                                      :stuck? true} changed)]
+      (println (str "\nStopped early: " (:stopped stop)))
+      (merge summary stop {:exit 2}))))
 
 (defn- resume-target
   "Run `target` in children until it finishes, stops for another reason, or reaches [[max-target-restarts]].
@@ -564,18 +582,27 @@
   Start from `summary` when this JVM already ran the target. Each replacement reuses the cache,
   also after --fresh. Only the last child's report supplies the final outcomes."
   [jvm target test-nss options one-target? summary]
-  (loop [summary (or summary (mutate-in-child jvm target test-nss options one-target?))
+  (loop [summary (or summary
+                     (handoff-stop {:totals no-totals} options)
+                     (mutate-in-child jvm target test-nss options one-target?))
          restarts []]
-    (if (and (stuck-stop? summary) (< (count restarts) max-target-restarts))
-      (recur (mutate-in-child jvm target test-nss (dissoc options :fresh) one-target?)
-             (conj restarts (:stuck-mutant summary)))
-      (let [summary (assoc summary :restarts restarts)
-            file (or (output-file (:report options) target ".edn" one-target?)
-                     (some-> (:cache-dir options) (io/file "reports" (str target ".edn"))))]
-        (when file
-          (io/make-parents file)
-          (spit file (with-out-str (pprint/pprint summary))))
-        summary))))
+    (let [summary (or (handoff-stop summary options) summary)
+          no-progress? (and (stuck-stop? summary) (= (:stuck-mutant summary) (peek restarts)))]
+      (if (and (stuck-stop? summary) (not no-progress?) (< (count restarts) max-target-restarts))
+        (recur (mutate-in-child jvm target test-nss (dissoc options :fresh) one-target?)
+               (conj restarts (:stuck-mutant summary)))
+        (let [summary (cond-> (assoc summary :restarts restarts)
+                        no-progress? (assoc :exit 2
+                                            :stopped (str "the run made no progress: two JVMs in a row stopped at stuck"
+                                                          " mutant " (:stuck-mutant summary) ". The cache could not be"
+                                                          " written, or its outcomes could not be reused.")))
+              file (or (output-file (:report options) target ".edn" one-target?)
+                       (some-> (:cache-dir options) (io/file "reports" (str target ".edn"))))]
+          (when no-progress? (println (str "\nStopped early: " (:stopped summary))))
+          (when file
+            (io/make-parents file)
+            (spit file (with-out-str (pprint/pprint summary))))
+          summary)))))
 
 (defn mutate-in-children
   "Mutate each of `targets` against `test-nss` in a JVM of its own, one after the other, and return the exit code.

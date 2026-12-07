@@ -805,7 +805,7 @@
            (throw (error/setup-error (str "The tests fail before any mutation; fix them first.\n"
                                           (:output plain-run))))))))))
 
-(defn- files-changed-stop
+(defn files-changed-stop
   "Return how the run stops after the mutant `result`, whose tests changed the `changed` files in the guard's root.
 
   A mutant that failed while it loaded ran no test, so the stop names its loading instead. The
@@ -879,13 +879,18 @@
                :unreached more
                :stop-reason :stuck
                :stuck-mutant (:id result)
+               :restore-error restore-error
                :stopped (str "the tests of the mutant at " (:row result) ":" (:col result) " " (:from result)
                              " still run after the timeout, and would disturb every later run."
                              " An endless loop in a mutant is expected and counts as caught."
-                             " Raise --timeout only if the tests are slow.")}
+                             " Raise --timeout only if the tests are slow."
+                             (when restore-error
+                               (str "\nAlso, restoring " (:def result) " failed, so the namespace stays mutated: "
+                                    restore-error)))}
               restore-error {:results results
                              :unreached more
                              :stop-reason :restore-error
+                             :restore-error restore-error
                              :stopped (str "restoring " (:def result) " failed, so the namespace stays mutated: "
                                            restore-error)}
               :else (recur more results))))))))
