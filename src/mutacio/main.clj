@@ -99,6 +99,7 @@
         _ (when ms
             (println (String/format Locale/ROOT "Baseline passed in %.1f s."
                                     (to-array [(/ (- (System/nanoTime) baseline-start) 1e9)]))))
+        _ (report/print-test-times (run/test-namespace-ms (get-in baseline [:covered :test-ms])) ms)
         git-ignored (when before-baseline (git/ignored-paths guard-root))
         _ (when (and before-baseline (nil? git-ignored)) (println guard/no-git-note))
         file-guard (when before-baseline
@@ -198,7 +199,8 @@
                   store
                   places)
         summary (-> (cond-> summary stop-reason (assoc :stop-reason stop-reason))
-                    (assoc :target target :tests test-nss :since since :exit (report/exit-code summary))
+                    (assoc :target target :tests test-nss :since since :exit (report/exit-code summary)
+                           :test-namespace-ms (run/test-namespace-ms (:test-ms covered)))
                     (report/with-duration started))]
     (report/print-report summary {:html html
                                   :report report

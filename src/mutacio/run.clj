@@ -421,6 +421,26 @@
         :when (:test (meta v))]
     v))
 
+(defn test-namespace-ms
+  "Sum the recorded test times in `test-ms` by namespace."
+  [test-ms]
+  (reduce (fn [totals [test-sym ms]]
+            (update totals (symbol (namespace test-sym)) (fnil + 0) ms))
+          (sorted-map)
+          (sort-by key test-ms)))
+
+(defn- ordered-tests
+  "Order namespace groups by their selected tests' total time, and tests within each group by time.
+
+  Break ties by name. A test with no recorded time goes last within its namespace and adds
+  nothing to the namespace's total. Keep groups together for clojure.test's once-fixtures."
+  [tests test-ms]
+  (let [groups (group-by namespace tests)
+        totals (test-namespace-ms (select-keys test-ms tests))]
+    (vec (mapcat (fn [[_ tests]]
+                   (sort-by #(vector (get test-ms % ##Inf) (str %)) tests))
+                 (sort-by (fn [[ns-name _]] [(get totals (symbol ns-name) 0) ns-name]) groups)))))
+
 (defn target-coverage
   "Return the part of the shared `covered` record that the plans of `target` need.
 
@@ -527,7 +547,7 @@
 (defn test-plan
   "Decide which tests the mutants of `def-name` run, and their timeout, before any of them is loaded.
 
-  Return {:kind :subset :tests … :timeout-ms …} for the tests that called it, as sorted symbols, {:kind
+  Return {:kind :subset :tests … :timeout-ms …} for the tests that called it, as symbols ordered by baseline time, {:kind
   :uncovered} when the coverage pass saw no call of it, in a test or outside one, {:kind
   :every} when every test must run, and {:kind :stuck} when the tests that call it keep running
   past the timeout without any mutation. Every test runs when selection is off, when the
@@ -538,7 +558,7 @@
   the sum of the selected tests' baseline times sets the timeout unless one was given."
   [{:keys [target test-nss timeout-ms fixed-timeout? select? covered plans]} def-name]
   (let [{:keys [tests recorded reached-outside hooked? test-count]} covered
-        def-tests (vec (sort (get tests def-name)))
+        def-tests (ordered-tests (get tests def-name) (:test-ms covered))
         ; the tests can run slower now than in this check, as tests that start JVMs do
         baseline-ms (reduce + 0 (keep #(get-in covered [:test-ms %]) def-tests))
         decide (fn []
@@ -649,6 +669,10 @@
         mutated-text (in-wrapper (forms/mutated-text mutant))
         {:keys [kind tests]
          :as plan} (test-plan context (:def mutant))
+        tests (or tests
+                  (when (and (seq (get-in context [:covered :test-ms]))
+                             (not-any? #(contains? (ns-interns %) 'test-ns-hook) test-nss))
+                    (ordered-tests (map symbol (test-vars-of test-nss)) (get-in context [:covered :test-ms]))))
         v (ns-resolve target (symbol (:def mutant)))
         load! (let [instrumented (instrumented? v)]
                 (fn [text]

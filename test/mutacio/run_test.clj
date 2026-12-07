@@ -412,6 +412,107 @@
         (is (= {:kind :every} (run/test-plan (context (assoc covered :hooked? true)) "label"))
             "test-ns-hook runs every test")))))
 
+(def ^:private speed-test-nss
+  '[mutacio.fixtures.a-slow-test mutacio.fixtures.b-fast-test
+    mutacio.fixtures.c-fast-test mutacio.fixtures.target-test])
+
+(def ^:private speed-test-ms
+  '{mutacio.fixtures.a-slow-test/a-slow 8
+    mutacio.fixtures.a-slow-test/z-fast 1
+    mutacio.fixtures.b-fast-test/a-slow 2
+    mutacio.fixtures.b-fast-test/z-fast 2
+    mutacio.fixtures.c-fast-test/a-slow 2
+    mutacio.fixtures.c-fast-test/z-fast 2
+    mutacio.fixtures.target-test/a-slow 30
+    mutacio.fixtures.target-test/z-fast 0})
+
+(defn- with-speed-project
+  "Call `f` with real coverage and fixed test times, so clock noise cannot change the expected order."
+  [f]
+  (fixtures/with-namespaces "fast-tests-first" (cons 'mutacio.fixtures.target speed-test-nss)
+    (fn []
+      (let [{:keys [covered]} (run/baseline 'mutacio.fixtures.target ["width"] speed-test-nss 10000)]
+        (f {:target 'mutacio.fixtures.target
+            :test-nss speed-test-nss
+            :timeout-ms 10000
+            :select? true
+            :covered (assoc covered :test-ms speed-test-ms)
+            :plans (atom {})})))))
+
+(deftest fast-test-kills-a-mutant-before-a-slow-test-runs
+  (with-speed-project
+    (fn [context]
+      (let [context (-> context
+                        (update :test-nss #(vec (butlast %)))
+                        (update-in [:covered :tests "width"]
+                                   #(set (remove (fn [test] (= "mutacio.fixtures.target-test" (namespace test))) %))))
+            ran @(resolve 'mutacio.fixtures.target/ran)
+            _ (run/test-plan context "width")
+            _ (reset! ran [])
+            mutant (first (:selected (forms/scope (fixtures/target-of "fast-tests-first") {:defs ["width"]})))
+            {:keys [results]} (run/run-all context [mutant])]
+        (is (= [:failed] (map :outcome results)))
+        (is (= 'mutacio.fixtures.b-fast-test/a-slow (:killed-by (first results))))
+        (is (= '[:b-fast-fixture mutacio.fixtures.b-fast-test/a-slow] @ran)
+            "both namespaces kill the mutant; only the faster one runs")))))
+
+(deftest selected-tests-run-by-namespace-total-then-test-time-with-name-ties
+  (with-speed-project
+    (fn [context]
+      (let [expected '[mutacio.fixtures.b-fast-test/a-slow mutacio.fixtures.b-fast-test/z-fast
+                       mutacio.fixtures.c-fast-test/a-slow mutacio.fixtures.c-fast-test/z-fast
+                       mutacio.fixtures.a-slow-test/z-fast mutacio.fixtures.a-slow-test/a-slow
+                       mutacio.fixtures.target-test/z-fast mutacio.fixtures.target-test/a-slow]
+            ran @(resolve 'mutacio.fixtures.target/ran)
+            calls (atom [])
+            run-tests run/run-tests]
+        (with-redefs [run/run-tests (fn [& args]
+                                      (when (= 4 (count args))
+                                        (swap! calls conj (nth args 2)))
+                                      (apply run-tests args))]
+          (doseq [tests [expected (reverse expected)]]
+            (reset! ran [])
+            (let [plan (run/test-plan (-> context
+                                          (assoc :plans (atom {}))
+                                          (assoc-in [:covered :tests "width"] (set tests))) "width")]
+              (is (= :subset (:kind plan)))
+              (is (= expected (:tests plan)))
+              (is (= expected (filter symbol? @ran)))
+              (is (= [:b-fast-fixture :c-fast-fixture :a-slow-fixture :target-fixture]
+                     (filter keyword? @ran))))))
+        (is (= [expected expected] @calls)
+            "the check without a mutation receives the same order")))))
+
+(deftest test-with-no-baseline-time-runs-last-in-its-namespace
+  (with-speed-project
+    (fn [context]
+      (let [plan (run/test-plan (update-in context [:covered :test-ms]
+                                           dissoc 'mutacio.fixtures.b-fast-test/a-slow) "width")
+            tests (:tests plan)]
+        (is (= '[mutacio.fixtures.b-fast-test/z-fast mutacio.fixtures.b-fast-test/a-slow]
+               (filter #(= "mutacio.fixtures.b-fast-test" (namespace %)) tests)))))))
+
+(deftest all-tests-use-the-same-time-order
+  (with-speed-project
+    (fn [context]
+      (let [ran @(resolve 'mutacio.fixtures.target/ran)
+            mutant (first (:selected (forms/scope (fixtures/target-of "fast-tests-first") {:defs ["width"]})))
+            run-tests run/run-tests
+            calls (atom [])]
+        (reset! ran [])
+        (with-redefs [run/run-tests (fn [& args]
+                                      (when (= 4 (count args))
+                                        (swap! calls conj (nth args 2)))
+                                      (apply run-tests args))]
+          (run/run-all (assoc context :select? false) [mutant]))
+        (is (= '[mutacio.fixtures.b-fast-test/a-slow mutacio.fixtures.b-fast-test/z-fast
+                 mutacio.fixtures.c-fast-test/a-slow mutacio.fixtures.c-fast-test/z-fast
+                 mutacio.fixtures.a-slow-test/z-fast mutacio.fixtures.a-slow-test/a-slow
+                 mutacio.fixtures.target-test/z-fast mutacio.fixtures.target-test/a-slow
+                 mutacio.fixtures.target-test/unselected]
+               (first @calls)))
+        (is (not-any? #{:a-slow-fixture :c-fast-fixture} @ran))))))
+
 (deftest selected-timeout-uses-the-sum-of-larger-baseline-times
   (fixtures/with-project "state-between-tests"
     (fn []

@@ -120,6 +120,13 @@ A first run of the tests, the baseline, records which tests call each function o
 test. All targets in one JVM share this baseline. Then, for each mutant, the runner evaluates the mutated form over the
 namespace, runs the tests that call that function until the first failure, and evaluates the original back.
 
+The selected tests run from fastest to slowest by their baseline times. `clojure.test/test-vars` groups tests by
+namespace, with once-fixtures around each group. So the runner orders namespaces by the sum of their selected tests'
+times, then tests within each namespace by time. Ties use namespace or test names. A test with no recorded time runs
+last in its namespace, by name, and adds nothing to its namespace's total. A fast failure avoids running slower tests.
+The check of a selected plan without a mutation uses this same order. `-a` uses the same order for all tests. A
+`test-ns-hook` keeps control of the test order. Selection and timeouts do not change.
+
 Evaluating a form replaces the function that `clojure.spec.test.alpha/instrument` wrapped. So when the function was
 instrumented before the mutant, the runner instruments it again after the mutant loads, and again after the original is
 back. Its spec checks then run on the mutant, and stay on after the run. The baseline does the same when a test or
@@ -230,13 +237,16 @@ first run still writes straight to the console. If other code later replaces a p
 replacement in place.
 
 While a run goes, the console prints the number of tests and namespaces of the baseline and how long it took. With
-several targets, it also names the targets that share the baseline. Then it prints one line for each definition: its
-name, a mark for each mutant that runs (`.` killed, `S` survived, `N` no coverage, `T` timed out, `U` did not compile),
-its counts when it ends, and `[done/total]` for the run. A legend follows the last line. A definition whose mutants do
-not run one after the other, such as a stuck mutant that runs last, gets a new line each time, and the counts of its
-later line cover all of its mutants so far. The counts follow the report: in a definition that the tests reach, a mutant
-with no coverage counts as survived, though its mark stays `N`. The output is plain text, so CI logs read the same as a
-terminal.
+several targets, it also names the targets that share the baseline. After the baseline, it lists up to five slowest test
+namespaces, with their summed test times and shares of the successful baseline attempt's full time. These sums exclude
+fixture time and setup outside tests, so the shares need not add up to 100%. Each target's EDN report has all recorded
+namespace times in milliseconds under `:test-namespace-ms`, a map from namespace symbols to times. This map is empty
+when no baseline ran. Then it prints one line for each definition: its name, a mark for each mutant that runs (`.`
+killed, `S` survived, `N` no coverage, `T` timed out, `U` did not compile), its counts when it ends, and `[done/total]`
+for the run. A legend follows the last line. A definition whose mutants do not run one after the other, such as a stuck
+mutant that runs last, gets a new line each time, and the counts of its later line cover all of its mutants so far. The
+counts follow the report: in a definition that the tests reach, a mutant with no coverage counts as survived, though its
+mark stays `N`. The output is plain text, so CI logs read the same as a terminal.
 
 The console report has a row per definition with its counts and the two scores. It names what was not mutated or has no
 coverage and why, and lists every survivor, unviable and timed-out mutant with its source line.

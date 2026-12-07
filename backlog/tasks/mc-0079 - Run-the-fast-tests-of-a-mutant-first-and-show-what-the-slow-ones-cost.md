@@ -1,10 +1,10 @@
 ---
 id: MC-0079
 title: "Run the fast tests of a mutant first, and show what the slow ones cost"
-status: Idea
+status: Review
 labels: ["run", "report"]
 created_date: "2026-12-04"
-updated_date: "2026-12-04"
+updated_date: "2026-12-07"
 references: []
 ---
 
@@ -42,9 +42,37 @@ order decides whether a mutant that a fast test kills still pays for it.
 
 ### Questions
 
-- Whether the order can change a result: a test that only passes after another test wrote state. `-a` exists for that
-  case today; the order must not break a run that passed with name order.
+- Agreed: order namespaces by the sum of their selected tests' baseline times, then tests within each namespace by time.
+  Break ties by name. A test with no time goes last within its namespace and adds nothing to its total.
+- The unmutated plan check uses this same order and keeps the existing fallback to all tests when a selected plan fails.
+  `-a` uses the same time order. Test selection, `test-ns-hook` behavior and timeout rules stay the same.
 - Skipping a test that starts a JVM is not safe: its in-process part can kill a mutant. Only run it later.
 - A short-lived child process can end before the check after the test sees it, so detection by children can miss it.
 
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation
+
+- Parts 1 and 2: order mutant tests by baseline time, with namespace groups kept together for once-fixtures.
+- After the baseline, print up to five slowest test namespaces and their shares of the full baseline time. Write all
+  namespace test times in milliseconds to the EDN report under `:test-namespace-ms`. Fixture time and setup outside
+  tests are excluded. A run with no baseline has an empty map.
+- Document the order, the reason and where to find slow namespaces. Cache keys already hash the runner's sources; stored
+  test lists need no format change.
+- Part 3 stays open as later work: detect tests that start a process, or add a project marker. Such tests still run.
+
+## Verification
+
+- Six new tests cover early kills, namespace totals, test times, name ties, once-fixtures, missing times, `-a`, the
+  unmutated plan check, and console and EDN timing output. Fixed timing records keep the tests short and stable.
+- All six fail against main's source: 17 assertion failures, no errors. The changed source passes them.
+- On main, the early-kill and `-a` tests run the slow namespace first. The plan order uses names instead of times, and
+  the untimed test precedes the timed one. The console and EDN have no namespace times, and the timing printer is
+  absent. The proof uses main's three source files in a temporary classpath overlay, without changing branches.
+- `clojure -M:test`: 480 tests, 1,770 assertions, zero failures or errors.
+- `clojure -M:cljfmt check src test test-projects`: passed. `clojure -M:clj-kondo --lint src test test-projects`: zero
+  errors and zero warnings. Prettier 3.9.9: all Markdown files pass.
+- Fresh mutation checks with each namespace's own tests killed all 36 mutants: `main/shared-baseline` 15/15,
+  `main/mutate-source` 17/17 and `report/print-test-times` 4/4. Zero survivors, unviable mutants or timeouts. No
+  all-tests mutation run was needed. `run` has `:mutate/skip`. The commands used `nice`; the sandbox rejected its
+  priority change for the main run, which still completed. Deleted `.mutate-cache/` after the checks.

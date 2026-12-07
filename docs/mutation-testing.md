@@ -98,6 +98,10 @@ each function gets a line with a mark for each planted bug as it runs, and its c
 the whole run is. The legend explains the marks. A planted bug that the cache already holds does not run, so it gets no
 mark.
 
+Tests run fastest first by baseline time: namespaces by their selected tests' total, then tests within each namespace,
+with ties by name; a `test-ns-hook` keeps its own order. After the baseline, the console lists up to five slowest test
+namespaces and their shares of the baseline time; the EDN report has all their times under `:test-namespace-ms`.
+
 The tests' output stays out of the console: `*out*`, `*err*`, `System.out` and `System.err`, including writes to the
 process streams from threads the tests start. A failing baseline shows its kept output. A failed recording's note shows
 its first 20 lines. The runner's progress and report still print as usual. To see what the tests write as they run, add

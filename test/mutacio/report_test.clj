@@ -7,6 +7,26 @@
   (:import
    (java.time Instant)))
 
+(deftest test-times-show-only-five-slowest-namespaces-with-name-ties
+  (let [print-times (ns-resolve 'mutacio.report 'print-test-times)]
+    (is (some? print-times))
+    (when print-times
+      (is (= (str "Slowest test namespaces (test time, share of baseline):\n"
+                  "  b-test: 3.0 s (30%)\n"
+                  "  c-test: 3.0 s (30%)\n"
+                  "  d-test: 1.0 s (10%)\n"
+                  "  e-test: 0.5 s (5%)\n"
+                  "  f-test: 0.1 s (1%)\n")
+             (with-out-str
+               (print-times '{a-test 0
+                              b-test 3000
+                              c-test 3000
+                              d-test 1000
+                              e-test 500
+                              f-test 100} 10000))))
+      (is (= "" (with-out-str (print-times {} nil))))
+      (is (= "" (with-out-str (print-times nil nil)))))))
+
 (deftest duration-keeps-the-report-and-adds-elapsed-milliseconds
   (let [summary {:totals {:mutants 2}
                  :exit 1}

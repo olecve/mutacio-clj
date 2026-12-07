@@ -4,7 +4,8 @@
    [clojure.pprint :as pprint]
    [clojure.string :as str])
   (:import
-   (java.time Duration Instant)))
+   (java.time Duration Instant)
+   (java.util Locale)))
 
 (defn apply-command
   "Return the command that writes `mutant` of `target` into its file, as the reports show it, quoted for a shell."
@@ -15,6 +16,15 @@
   "Name a test var as the reports do: namespace/name."
   [test-var]
   (str (symbol test-var)))
+
+(defn print-test-times
+  "Print up to five slowest test namespaces and their shares of the full baseline time."
+  [namespace-ms baseline-ms]
+  (when (seq namespace-ms)
+    (println "Slowest test namespaces (test time, share of baseline):")
+    (doseq [[ns-sym ms] (take 5 (sort-by (fn [[ns-sym ms]] [(- ms) (str ns-sym)]) namespace-ms))]
+      (println (String/format Locale/ROOT "  %s: %.1f s (%.0f%%)"
+                              (to-array [ns-sym (/ ms 1000.0) (* 100.0 (/ ms baseline-ms))]))))))
 
 (defn- outcome-key [outcome]
   (case outcome
