@@ -70,7 +70,8 @@ Report from a run of v0.1.5 on a consumer project, 2026-12-07.
 - Only the command's JVM writes user reports and pages, once from each final summary. Children write EDN reports in the
   cache folder and get no `--html`. After a plain handoff, defer user files until the run ends. Use the final summary
   for the page too, including a file-change stop after a child ends. Carry the source and page context in the internal
-  child report. Keep it out of user reports. A plain run without a handoff keeps its per-target write timing.
+  child report. Keep it out of user reports. The command's JVM writes every target's files when the whole run ends
+  (review round 3), so an earlier target's page cannot change a later target's cache key.
 - Revert the guard path canonicalization. The report exclusions no longer need it.
 - Update the guide and reference. Accepted ADR 0010 states the old stop behavior as a decision; leave it unchanged.
 

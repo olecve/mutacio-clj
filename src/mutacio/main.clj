@@ -374,7 +374,6 @@
                                   summary (with-meta summary
                                             (assoc (meta summary)
                                                    :output-options job-options
-                                                   :deferred? (some? handoff-mutant)
                                                    :page-context (or (:page-context (meta summary))
                                                                      {:target target
                                                                       :file (apply/relative-path file)
@@ -383,14 +382,14 @@
                                                                       :test-names (map report/test-name
                                                                                        (run/test-vars-of test-nss))
                                                                       :since (:since options)})))
-                                  _ (when-not handoff-mutant (write-target-report summary job-options))
                                   done (conj done [target summary])]
                               (if (and (= 2 (report/exit-code summary))
                                        (or (not handoff-mutant) (= :files-changed (:stop-reason summary))))
                                 done
                                 (recur later done handoff-mutant)))))]
-          (doseq [[_ summary] summaries
-                  :when (:deferred? (meta summary))]
+          ;; Each file is written once the whole run ends, so no file the run writes changes the cache key or
+          ;; the file guard of a later target that goes on in a new JVM.
+          (doseq [[_ summary] summaries]
             (write-target-report summary (:output-options (meta summary))))
           (finish-run summaries combined-report started one-target?))))))
 
@@ -607,7 +606,12 @@
   also after --fresh. Only the last child's report supplies the final outcomes."
   [jvm target test-nss options one-target? summary]
   (loop [summary (or summary
-                     (handoff-stop {:totals no-totals} options)
+                     (some-> (handoff-stop {:totals no-totals
+                                            :target target
+                                            :tests test-nss
+                                            :since (:since options)}
+                                           options)
+                             (report/with-duration (Instant/now)))
                      (mutate-in-child jvm target test-nss options one-target?))
          restarts []]
     (let [summary (or (handoff-stop summary options) summary)

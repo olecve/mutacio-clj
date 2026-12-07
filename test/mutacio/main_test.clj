@@ -2856,9 +2856,10 @@
                                                       :mutants []
                                                       :exit 0})]
                 (let [output (with-out-str
-                               (mutate/mutate (if (:two-targets? (options dir))
-                                                '[mutacio.fixtures.target mutacio.fixtures.other]
-                                                '[mutacio.fixtures.target])
+                               (mutate/mutate (cond
+                                                (:targets (options dir)) (:targets (options dir))
+                                                (:two-targets? (options dir)) '[mutacio.fixtures.target mutacio.fixtures.other]
+                                                :else '[mutacio.fixtures.target])
                                               '[mutacio.fixtures.target-test]
                                               (merge {:defs-by-target {'mutacio.fixtures.target ["done?" "after"]}
                                                       :timeout 300
@@ -2873,6 +2874,38 @@
                 (reset! @(ns-resolve 'mutacio.fixtures.target-test 'release) true)
                 (when-let [thread @@(ns-resolve 'mutacio.fixtures.target-test 'thread)]
                   (.join ^Thread thread 5000))))))))))
+
+;; A page written when an earlier target ends could change the cache key of a later target before its new JVM.
+(deftest an-earlier-target-writes-no-file-before-a-later-handoff
+  (with-report-handoff
+    (fn [dir]
+      {:targets '[mutacio.fixtures.other mutacio.fixtures.target]
+       :report (str (io/file dir "reports"))
+       :html (str (io/file dir "pages"))})
+    (fn [dir _ _]
+      (is (not (.exists (io/file dir "pages" "mutacio.fixtures.other.html"))))
+      (is (not (.exists (io/file dir "reports" "mutacio.fixtures.other.edn")))))
+    (fn [dir _ _ output]
+      (is (.isFile (io/file dir "pages" "mutacio.fixtures.other.html")) output)
+      (is (.isFile (io/file dir "reports" "mutacio.fixtures.other.edn")) output))))
+
+(deftest a-target-stopped-before-its-new-jvm-keeps-its-report-fields
+  (with-redefs [guard/look (constantly ["changed.txt"])
+                run/files-changed-stop (fn [_ _ changed] {:stopped (str "changed " changed)
+                                                          :stop-reason :files-changed})
+                mutate/mutate-in-child (fn [& _] (throw (ex-info "No new JVM should start." {})))]
+    (let [summary (binding [*out* (java.io.StringWriter.)]
+                    (@#'mutate/resume-target {} 'a '[a-test]
+                                             {:since "main"
+                                              :handoff-guard :guard
+                                              :handoff-mutant "a/1:1/if->if-not"}
+                                             false nil))]
+      (is (= :files-changed (:stop-reason summary)))
+      (is (= 2 (:exit summary)))
+      (is (= 'a (:target summary)))
+      (is (= '[a-test] (:tests summary)))
+      (is (= "main" (:since summary)))
+      (is (nat-int? (:duration-ms summary))))))
 
 (deftest root-report-folders-do-not-stop-a-handoff
   (fixtures/with-temp-dir

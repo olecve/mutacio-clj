@@ -46,8 +46,8 @@ The parts:
   target.
 - **Report files.** Only the command's JVM writes the user's EDN reports and pages, once from each final summary.
   Children write their EDN reports in the cache folder and get no `--html`. A plain JVM that hands off writes no report
-  or page. After a handoff, the command waits until the run ends to write the files. A file-change stop also appears on
-  the page. A plain run without a handoff keeps its usual per-target writes.
+  or page. The command's JVM writes them when the whole run ends, for every target, so no file the run writes changes
+  the cache key or the file guard of a later target. A file-change stop also appears on the page.
 - **`--fresh`.** It applies to the first JVM only. A new JVM reuses what the run before it cached.
 
 A plain run with one target, where a mutant in the middle gets stuck:
@@ -126,6 +126,8 @@ When the worker JVMs ship, they take over this decision, with the same limit and
 - A stuck mutant costs more time than before, but less than a second command by hand.
 - A plain run after a stuck mutant behaves like `--jvm-per-target`: each later target gets its own JVM and baseline.
 - Each new JVM gets the cache folder of the command's JVM, so all JVMs of a run share one cache.
+- With several targets, the `-r` and `--html` files of each target appear when the whole run ends, not when that target
+  ends. The cache keeps each outcome as it finishes, so a run stopped early loses no work, only its files.
 
 ## Confirmation
 

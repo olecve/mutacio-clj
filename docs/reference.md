@@ -316,9 +316,9 @@ mutant, or the restore failed. A stuck stop also has `:stuck-mutant`, the id whe
 that made the runner start a new JVM. The console prints one short line per restarted target with the count and these
 ids. The final target report comes from its last JVM and includes the reused outcomes. Only the command's JVM writes
 user reports and pages, once from each final summary. Children write EDN reports under `reports/` in the cache folder
-and get no `--html`. A plain JVM that hands off writes no report or page. After a handoff, the command writes the user
-files when the run ends. The page includes a file-change stop found after a child ends. Without a handoff, files keep
-their usual per-target write timing. Each mutant has an `:id` in the EDN report and the cache, such as
+and get no `--html`. A plain JVM that hands off writes no report or page. It writes them when the whole run ends, for
+every target, so no file of the run changes the cache key or the file guard while it runs. The page includes a
+file-change stop found after a child ends. Each mutant has an `:id` in the EDN report and the cache, such as
 `holds-focus?/490:43/remove->filter`: its definition, line, column and swap. It also has a place: the hash of its
 top-level definition's text, its line and column inside that definition, and its swap.
 
