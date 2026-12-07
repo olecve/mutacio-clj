@@ -1,11 +1,12 @@
 ---
 id: MC-0024
 title: "Run the full mutation check every night on main"
-status: Review
+status: Done
 labels: ["ci"]
 created_date: "2026-11-28"
 updated_date: "2026-12-07"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/37
 ---
 
 ## Description
