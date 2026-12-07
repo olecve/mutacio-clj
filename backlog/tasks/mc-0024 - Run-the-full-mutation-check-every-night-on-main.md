@@ -1,10 +1,10 @@
 ---
 id: MC-0024
 title: "Run the full mutation check every night on main"
-status: Next
+status: Review
 labels: ["ci"]
 created_date: "2026-11-28"
-updated_date: "2026-12-05"
+updated_date: "2026-12-07"
 references: []
 ---
 
@@ -44,3 +44,24 @@ The runner already checks its own code: `clojure -M:test:mutate --fresh` runs ev
   (milestone m-0) run the copy under test apart from the runner.
 
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation
+
+- `.github/workflows/nightly.yml`: a schedule at 03:17 UTC and a manual start, on `main` only. A night is skipped when
+  the last successful nightly run had the same commit. The run is
+  `clojure -M:test:mutate --fresh -r nightly/run.edn --html nightly/pages`, with one EDN file for all targets (MC-0069)
+  and a page for each target.
+- `.github/scripts/nightly_summary.clj` writes the job summary from the EDN file: the totals, a table of targets with
+  counts, score, time and stop reason, the survivors with their ids, and the 10 slowest definitions by the times of
+  MC-0082.
+- The artifact `nightly-reports` keeps `nightly/` for 30 days. The last step fails the job when the run exits with 1 or
+  2, so GitHub sends a mail. The job has a limit of 240 minutes.
+- `CLAUDE.md` says where the results are and how to turn the schedule on again.
+
+## Verification
+
+- GitHub's docs (2026-12-07): standard runners are free and unlimited on public repositories, a job may run 6 hours, and
+  a schedule turns off after 60 days with no activity in a public repository.
+- The summary script ran on a sample combined report and on a report of one target. cljfmt passes on it.
+- The workflow itself runs only on GitHub: start it by hand once after the merge, and check the summary and the
+  artifact.
