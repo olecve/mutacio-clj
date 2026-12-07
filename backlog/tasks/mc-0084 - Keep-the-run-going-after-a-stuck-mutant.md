@@ -1,12 +1,13 @@
 ---
 id: MC-0084
 title: "Keep the run going after a stuck mutant"
-status: Review
+status: Done
 labels: ["run", "bug"]
 priority: high
 created_date: "2026-12-07"
 updated_date: "2026-12-07"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/36
 ---
 
 ## Description
