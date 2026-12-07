@@ -344,7 +344,8 @@
               summaries (loop [[{:keys [target file source prepared]
                                  job-options :options} & later] jobs
                                done []
-                               handoff-mutant nil]
+                               handoff-mutant nil
+                               handoff-target nil]
                           (if-not target
                             done
                             (let [_ (when-not handoff-mutant
@@ -355,7 +356,8 @@
                                                        :report (:report job-options)
                                                        :html (:html job-options)
                                                        :handoff-guard @handoff-guard
-                                                       :handoff-mutant handoff-mutant)
+                                                       :handoff-mutant handoff-mutant
+                                                       :handoff-target handoff-target)
                                   summary (if in-children?
                                             (resume-target (this-jvm) target test-nss child-options true nil)
                                             (mutate-source target file source test-nss
@@ -366,9 +368,12 @@
                                                                   :more-mutants? (some (comp seq :to-run :prepared) later))))
                                   handoff? (and (not in-children?) (not (:in-child? options)) (stuck-stop? summary))
                                   handoff-mutant (or handoff-mutant (when handoff? (:stuck-mutant summary)))
+                                  handoff-target (or handoff-target (when handoff? target))
                                   summary (if handoff?
                                             (resume-target (this-jvm) target test-nss
-                                                           (assoc child-options :handoff-mutant handoff-mutant)
+                                                           (assoc child-options
+                                                                  :handoff-mutant handoff-mutant
+                                                                  :handoff-target handoff-target)
                                                            true summary)
                                             summary)
                                   summary (with-meta summary
@@ -386,7 +391,7 @@
                               (if (and (= 2 (report/exit-code summary))
                                        (or (not handoff-mutant) (= :files-changed (:stop-reason summary))))
                                 done
-                                (recur later done handoff-mutant)))))]
+                                (recur later done handoff-mutant handoff-target)))))]
           ;; Each file is written once the whole run ends, so no file the run writes changes the cache key or
           ;; the file guard of a later target that goes on in a new JVM.
           (doseq [[_ summary] summaries]
@@ -598,17 +603,18 @@
   "Return a file-change stop against the command's own baseline, or nil when no file changed.
 
   The stuck mutant of the handoff, whose thread still runs, changed the files, so its cached
-  outcome goes, as a stop in one JVM drops it, and the next run tries it again."
-  [summary target {:keys [handoff-guard handoff-mutant cache-dir]}]
+  outcome goes from the cache of its own target, as a stop in one JVM drops it, and the next run
+  tries it again. The stop is marked in its metadata, so it is not checked a second time."
+  [summary target {:keys [handoff-guard handoff-mutant handoff-target cache-dir]}]
   (when-let [changed (some-> handoff-guard guard/look)]
     (let [stop (run/files-changed-stop handoff-guard {:id handoff-mutant
                                                       :stuck? true} changed)]
       (when cache-dir
         (cache/forget! {:entry (atom {})
-                        :file (atom (cache/cache-file cache-dir target))}
+                        :file (atom (cache/cache-file cache-dir (or handoff-target target)))}
                        {:id handoff-mutant}))
       (println (str "\nStopped early: " (:stopped stop)))
-      (merge summary stop {:exit 2}))))
+      (vary-meta (merge summary stop {:exit 2}) assoc ::guard-stop true))))
 
 (defn- resume-target
   "Run `target` in children until it finishes, stops for another reason, or reaches [[max-target-restarts]].
@@ -626,7 +632,7 @@
                              (report/with-duration (Instant/now)))
                      (mutate-in-child jvm target test-nss options one-target?))
          restarts []]
-    (let [summary (if (= :files-changed (:stop-reason summary))
+    (let [summary (if (::guard-stop (meta summary))
                     summary
                     (or (handoff-stop summary target options) summary))
           no-progress? (and (stuck-stop? summary) (= (:stuck-mutant summary) (peek restarts)))]

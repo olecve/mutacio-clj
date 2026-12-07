@@ -2921,6 +2921,42 @@
                                  false nil))
       (is (= [[(io/file "cache" "a.edn") {:id "a/1:1/if->if-not"}]] @forgotten)))))
 
+(deftest a-guard-stop-drops-the-stuck-mutant-from-its-own-target
+  (let [forgotten (atom [])]
+    (with-redefs [guard/look (constantly ["changed.txt"])
+                  run/files-changed-stop (fn [_ _ changed] {:stopped (str "changed " changed)
+                                                            :stop-reason :files-changed})
+                  cache/forget! (fn [store mutant] (swap! forgotten conj [@(:file store) mutant]))
+                  mutate/mutate-in-child (fn [& _] (throw (ex-info "No new JVM should start." {})))]
+      (binding [*out* (java.io.StringWriter.)]
+        (@#'mutate/resume-target {} 'b '[a-test] {:cache-dir "cache"
+                                                  :handoff-guard :guard
+                                                  :handoff-mutant "f/1:1/if->if-not"
+                                                  :handoff-target 'a}
+                                 false nil))
+      (is (= [[(io/file "cache" "a.edn") {:id "f/1:1/if->if-not"}]] @forgotten)))))
+
+;; The child's guard can see a file that the stuck thread of the command's JVM wrote.
+(deftest a-child-file-change-stop-still-checks-the-command-guard
+  (let [forgotten (atom [])
+        looks (atom 0)]
+    (with-redefs [guard/look (fn [_] (when (< 1 (swap! looks inc)) ["changed.txt"]))
+                  run/files-changed-stop (fn [_ _ changed] {:stopped (str "changed " changed)
+                                                            :stop-reason :files-changed})
+                  cache/forget! (fn [store mutant] (swap! forgotten conj [@(:file store) mutant]))
+                  mutate/mutate-in-child (fn [& _] {:target 'a
+                                                    :totals (totals-of 0 0 0)
+                                                    :stopped "a child saw changed.txt"
+                                                    :stop-reason :files-changed
+                                                    :exit 2})]
+      (binding [*out* (java.io.StringWriter.)]
+        (@#'mutate/resume-target {} 'a '[a-test] {:cache-dir "cache"
+                                                  :handoff-guard :guard
+                                                  :handoff-mutant "f/1:1/if->if-not"
+                                                  :handoff-target 'a}
+                                 false nil))
+      (is (= [[(io/file "cache" "a.edn") {:id "f/1:1/if->if-not"}]] @forgotten)))))
+
 (deftest a-child-reports-when-the-cache-folder-cannot-be-written
   (fixtures/with-temp-dir
     (fn [dir]
