@@ -8,10 +8,24 @@ The examples come from [cljs-patrol](https://github.com/olecve/cljs-patrol), the
 ## Command
 
 ```bash
-clojure -M:test:mutate [TARGET-NS …] [options]
+clojure -M:test:mutate [TARGET …] [options]
 clojure -M:test:mutate TARGET-NS --apply 'ROW:COL:OPERATOR'
 clojure -M:test:mutate --restore
 ```
+
+A target is a namespace or a qualified name, such as `my.app.core/parse-line`. The qualified name selects only that
+definition, as `my.app.core -d parse-line` does. Names of one namespace make one target. Each namespace runs in the
+order it first appears, with only its own names:
+
+```bash
+clojure -M:test:mutate my.a/f my.a/g my.b/h -s HEAD
+# my.a with -d f -d g, then my.b with -d h
+```
+
+A plain namespace selects the whole namespace, even beside a qualified name of that namespace. `-d` adds names when
+there is exactly one target namespace. With several namespaces, use qualified names instead of `-d`. An unknown name
+stops the run, as an unknown `-d` name does. `--apply` takes one namespace and rejects qualified names. Reports name the
+namespace, and each target keeps its own scope, cache and reports in both JVM modes.
 
 With no target, the run finds every namespace under `--src-dir`, by default `src/`, as it finds test namespaces, and
 leaves out each one whose `ns` form has `:mutate/skip` (see [Skip markers](#skip-markers)). The targets run one after
@@ -56,7 +70,7 @@ search finds, the console says how many. A gap may be one that a left-out test c
 | `--test-dir DIR`             | With no `-t`, a folder that holds test namespaces. Give it once per folder. Default `test`.        |
 | `--test-regex REGEX`         | With no `-t`, run only the test namespaces whose names match. Default `-test$`.                    |
 | `--src-dir DIR`              | With no target, a folder that holds the target namespaces. Give it once per folder. Default `src`. |
-| `-d`, `--def NAME`           | Mutate only inside this top-level definition of the one named target. Give it once per name.       |
+| `-d`, `--def NAME`           | Mutate only this definition of the one target namespace. With several, use `ns/name` targets.      |
 | `-s`, `--since REF`          | Mutate only the lines the branch changed since it left this git ref, such as `main`.               |
 | `--timeout MS`               | The time limit of one test run. See [Timeouts](#timeouts) for the defaults.                        |
 | `-r PATH`, `--report PATH`   | Write EDN. With several targets: one file if the path ends in `.edn`, else a folder of reports.    |

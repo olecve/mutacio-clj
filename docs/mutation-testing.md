@@ -46,6 +46,15 @@ clojure -M:test:mutate cljs-patrol.groups.reagent -t cljs-patrol.groups.reagent-
 clojure -M:test:mutate
 ```
 
+To name one definition directly, use a qualified name:
+
+```bash
+clojure -M:test:mutate my.app.core/parse-line
+# the same as my.app.core -d parse-line
+```
+
+`-d` adds names when there is one target namespace. `--apply` takes a namespace.
+
 With `-t`, only the named test namespaces run. The console warns how many namespaces `-t` leaves out of the default test
 search. A gap may be one that a left-out test closes. Omit `-t` to search `--test-dir` (by default `test/`) for names
 that match `--test-regex` (by default `-test$`).
@@ -243,7 +252,15 @@ Give no target to check every namespace under `src/`, or name several:
 clojure -M:test:mutate                               # every namespace under src/
 clojure -M:test:mutate --src-dir lib --html pages     # every namespace under lib/, a page for each
 clojure -M:test:mutate my.app.core my.app.util -s main
+
+# definitions of several namespaces
+clojure -M:test:mutate my.a/f my.a/g my.b/h -s HEAD
+# my.a with -d f -d g, then my.b with -d h
 ```
+
+Qualified names of one namespace make one target, in the order each namespace first appears. Each target runs only its
+own names, also with `--jvm-per-target`. A plain namespace selects the whole namespace, even beside a qualified name.
+With several namespaces, use qualified names instead of `-d`.
 
 The targets run one after the other in one JVM. One first run of the tests serves them all, and each target keeps its
 own cache file and its own report. A run of more than one target ends with the totals of each and of all of them:
@@ -257,9 +274,9 @@ Totals of 2 targets:
 
 The exit code is the worst of the targets: here 1, for the survivor in `my.app.util`. A target that stops early, such as
 at a planted bug whose tests keep running, stops the whole run with exit 2, since what it left running would disturb the
-targets after it. The cache keeps what finished, so the next run goes on from there. With more than one target, `-r` and
-`--html` name a folder, and each target gets a file in it, such as `pages/my.app.core.html`. `-d` and `--apply` still
-take one target.
+targets after it. The cache keeps what finished, so the next run goes on from there. With more than one target,
+`-r run.edn` writes one file for the run. Other `-r` paths and `--html` name a folder with a file for each target, such
+as `pages/my.app.core.html`. `--apply` takes one namespace.
 
 The targets share one baseline. It records which tests call each function of every target and how long each test takes.
 The console names the targets it covers. If every target reuses all its outcomes under the same cache key, no baseline
