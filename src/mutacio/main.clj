@@ -52,7 +52,8 @@
 (defn- prepare-source
   "Read the scope and cache of `source`, and decide whether its target needs a baseline."
   [file source {:keys [defs since cache fresh iterate]}]
-  (let [lines (when since (git/lines-since file since))
+  (let [started (System/nanoTime)
+        lines (when since (git/lines-since file since))
         {:keys [selected ignored unused-markers]
          top-forms :forms
          :as scope}
@@ -73,7 +74,8 @@
         to-run (:to-run plan)
         def-names (distinct (map :def selected))
         baseline? (and (seq selected) (or (seq to-run) (= :iterate (:mode store))))]
-    (merge scope plan {:selected selected
+    (merge scope plan {:prepare-ms (Math/round (/ (- (System/nanoTime) started) 1e6))
+                       :selected selected
                        :ignored ignored
                        :store store
                        :def-names def-names
@@ -145,11 +147,11 @@
   targets, and `more-mutants?` says whether a later target has mutants left to run. A direct
   call prepares its own scope and runs a baseline when needed."
   [target file source test-nss {:keys [defs since timeout report html all-tests cache fresh iterate guard-root prepared
-                                       baseline-result more-mutants? defer-output?]
+                                       baseline-result more-mutants? defer-output? load-ms]
                                 :as options}]
   (let [started (Instant/now)
         {:keys [defs-in-scope loaded-once const-defs other-forms selected ignored store def-names baseline?
-                reused to-run message]}
+                reused to-run message prepare-ms]}
         (or prepared (prepare-source file source {:defs defs
                                                   :since since
                                                   :cache cache
@@ -176,6 +178,7 @@
                              timeout-ms (str ", timeout " timeout-ms " ms for every test, less for selected tests")
                              :else "")))
         plans (atom {})
+        plan-ms (atom {})
         progress (progress/start to-run (keep #(some->> (get reused (:id %)) (merge %)) selected))
         context {:target target
                  :file (str file)
@@ -185,6 +188,7 @@
                  :select? (not all-tests)
                  :covered covered
                  :plans plans
+                 :plan-ms plan-ms
                  :guard file-guard
                  :more-mutants? more-mutants?
                  :on-result (fn [result]
@@ -220,10 +224,13 @@
         summary (-> (cond-> summary
                       stop-reason (assoc :stop-reason stop-reason :stuck-mutant stuck-mutant)
                       restore-error (assoc :restore-error restore-error)
+                      (seq @plan-ms) (assoc :plan-ms @plan-ms)
+                      (some? load-ms) (assoc :load-ms load-ms)
                       ; a target whose outcomes all come from the cache still ran beside the shared baseline
                       (or baseline baseline-result) (assoc :baseline-ms (:baseline-ms (or baseline baseline-result))))
                     (assoc :target target :tests test-nss :since since :exit (report/exit-code summary) :restarts []
-                           :test-namespace-ms (run/test-namespace-ms (:test-ms covered)))
+                           :test-namespace-ms (run/test-namespace-ms (:test-ms covered))
+                           :prepare-ms prepare-ms)
                     (report/with-duration started))
         summary (with-meta summary {:page-context {:target target
                                                    :file (apply/relative-path file)
@@ -244,11 +251,17 @@
     summary))
 
 (defn load-namespaces
-  "Load `targets`, then `test-nss`. A namespace that does not load stops the run with a setup error."
+  "Load `targets`, then `test-nss`, and return each target's load time in whole milliseconds.
+
+  A namespace that does not load stops the run with a setup error."
   [targets test-nss]
   (try
-    (run! require targets)
-    (run! require test-nss)
+    (let [load-ms (into {} (map (fn [target]
+                                  (let [started (System/nanoTime)]
+                                    (require target)
+                                    [target (Math/round (/ (- (System/nanoTime) started) 1e6))])) targets))]
+      (run! require test-nss)
+      load-ms)
     (catch Exception e
       (throw (error/setup-error (str "Could not load the namespaces: " (ex-message e)))))))
 
@@ -320,20 +333,22 @@
         guard-root (get options :guard-root ".")]
     (run/with-instrument-recording
       (fn []
-        (load-namespaces targets test-nss)
-        (let [jobs (mapv (fn [target file]
+        (let [load-ms (load-namespaces targets test-nss)
+              jobs (mapv (fn [target file]
                            (let [source (slurp file)
                                  options (assoc options
                                                 :defs (concat (:defs options) (get (:defs-by-target options) target))
+                                                :load-ms (get load-ms target)
                                                 :report (when-not combined-report (output-file report target ".edn" one-target?))
                                                 :html (output-file html target ".html" one-target?)
                                                 :cache (cache/project-cache cache-dir "." target test-nss options)
-                                                :guard-root guard-root)]
+                                                :guard-root guard-root)
+                                 prepared (prepare-source file source options)]
                              {:target target
                               :file file
                               :source source
                               :options options
-                              :prepared (prepare-source file source options)}))
+                              :prepared prepared}))
                          targets files)
               _ (doseq [job jobs] (some-> job :prepared :message println))
               baseline-result (when (some (comp :baseline? :prepared) jobs)

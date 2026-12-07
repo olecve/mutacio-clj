@@ -287,8 +287,12 @@ and `-r` for them, or to the files the run writes.
 `:definitions`, `:mutants`, `:totals` and the other counts and gaps. It also has `:exit`, that target's exit code, and
 `:duration-ms`, its time in milliseconds. Each mutant that ran has `:ms`, from loading it through putting the original
 back, rounded to whole milliseconds. A cached mutant has no `:ms`. When a baseline ran, each target report has
-`:baseline-ms`, its full time in whole milliseconds, including retries. With no baseline, this key is absent. The cache
-stores neither time. One target with `-r run.edn` keeps this report at the top level.
+`:baseline-ms`, its full time in whole milliseconds, including retries. With no baseline, this key is absent. Each
+target report has `:prepare-ms` for reading its source and building its scope and cache data, and `:load-ms` for loading
+its namespace when the runner loads it, both in whole milliseconds. Its `:plan-ms` map gives each definition's name and
+the whole milliseconds of its selected tests' check without a mutation; definitions with no check in this run have no
+entry, and the key is absent when no check ran. The cache stores none of these times. One target with `-r run.edn` keeps
+this report at the top level.
 
 With several targets, a path that ends in `.edn` writes one file for the whole run. `:targets` is a vector of the target
 reports in run order, each with its `:target`. A target given twice has two reports. `:totals` sums their counts.
