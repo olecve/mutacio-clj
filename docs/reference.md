@@ -124,8 +124,9 @@ The selected tests run from fastest to slowest by their baseline times. `clojure
 namespace, with once-fixtures around each group. So the runner orders namespaces by the sum of their selected tests'
 times, then tests within each namespace by time. Ties use namespace or test names. A test with no recorded time runs
 last in its namespace, by name, and adds nothing to its namespace's total. A fast failure avoids running slower tests.
-The check of a selected plan without a mutation uses this same order. `-a` uses the same order for all tests. A
-`test-ns-hook` keeps control of the test order. Selection and timeouts do not change.
+The check of a selected plan without a mutation uses this same order. `-a`, and a plan that runs every test, run each
+test namespace as `clojure.test/run-tests` does, in the order of the test namespaces. Selection and timeouts do not
+change.
 
 Evaluating a form replaces the function that `clojure.spec.test.alpha/instrument` wrapped. So when the function was
 instrumented before the mutant, the runner instruments it again after the mutant loads, and again after the original is

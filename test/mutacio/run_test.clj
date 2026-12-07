@@ -492,26 +492,39 @@
         (is (= '[mutacio.fixtures.b-fast-test/z-fast mutacio.fixtures.b-fast-test/a-slow]
                (filter #(= "mutacio.fixtures.b-fast-test" (namespace %)) tests)))))))
 
-(deftest all-tests-use-the-same-time-order
+;; Every test runs through clojure.test/run-tests, as without time order, so namespaces with
+;; fixtures and no tests, and the counters of each namespace, stay as they were.
+(deftest every-test-runs-each-namespace-as-before
   (with-speed-project
     (fn [context]
-      (let [ran @(resolve 'mutacio.fixtures.target/ran)
-            mutant (first (:selected (forms/scope (fixtures/target-of "fast-tests-first") {:defs ["width"]})))
+      (let [mutant (first (:selected (forms/scope (fixtures/target-of "fast-tests-first") {:defs ["width"]})))
             run-tests run/run-tests
             calls (atom [])]
-        (reset! ran [])
         (with-redefs [run/run-tests (fn [& args]
                                       (when (= 4 (count args))
                                         (swap! calls conj (nth args 2)))
                                       (apply run-tests args))]
           (run/run-all (assoc context :select? false) [mutant]))
-        (is (= '[mutacio.fixtures.b-fast-test/a-slow mutacio.fixtures.b-fast-test/z-fast
-                 mutacio.fixtures.c-fast-test/a-slow mutacio.fixtures.c-fast-test/z-fast
-                 mutacio.fixtures.a-slow-test/z-fast mutacio.fixtures.a-slow-test/a-slow
-                 mutacio.fixtures.target-test/z-fast mutacio.fixtures.target-test/a-slow
-                 mutacio.fixtures.target-test/unselected]
-               (first @calls)))
-        (is (not-any? #{:a-slow-fixture :c-fast-fixture} @ran))))))
+        (is (seq @calls))
+        (is (every? nil? @calls))))))
+
+(def ran-namespaces
+  "The namespaces whose test ran, in order, for the test of more than eight namespaces."
+  (atom []))
+
+(deftest run-tests-keeps-the-order-of-more-than-eight-namespaces
+  (let [names (mapv #(symbol (str "mutacio.fixtures.order-" % "-test")) (range 12))]
+    (reset! ran-namespaces [])
+    (try
+      (doseq [ns-name names]
+        (binding [*ns* (create-ns ns-name)]
+          (refer-clojure)
+          (eval `(clojure.test/deftest ~'a-test (swap! ran-namespaces conj '~ns-name)))))
+      (let [order (vec (reverse names))]
+        (is (= :passed (:outcome (run/run-tests names 10000 (mapv #(symbol (str %) "a-test") order)))))
+        (is (= order @ran-namespaces)))
+      (finally
+        (run! remove-ns names)))))
 
 (deftest selected-timeout-uses-the-sum-of-larger-baseline-times
   (fixtures/with-project "state-between-tests"

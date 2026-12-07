@@ -295,7 +295,9 @@
                                                           *err* console-err
                                                           t/report report]
                                                   (if (seq tests)
-                                                    (t/test-vars (mapv test-var tests))
+                                                    ;; test-vars groups by namespace in a hash map, which loses the order of more
+                                                    ;; than eight namespaces, so each namespace group gets a call of its own.
+                                                    (run! t/test-vars (partition-by (comp :ns meta) (mapv test-var tests)))
                                                     (apply t/run-tests test-nss)))
                                                 (if @failed :failed :passed)
                                                 (catch Throwable _ :failed)))))]
@@ -669,10 +671,6 @@
         mutated-text (in-wrapper (forms/mutated-text mutant))
         {:keys [kind tests]
          :as plan} (test-plan context (:def mutant))
-        tests (or tests
-                  (when (and (seq (get-in context [:covered :test-ms]))
-                             (not-any? #(contains? (ns-interns %) 'test-ns-hook) test-nss))
-                    (ordered-tests (map symbol (test-vars-of test-nss)) (get-in context [:covered :test-ms]))))
         v (ns-resolve target (symbol (:def mutant)))
         load! (let [instrumented (instrumented? v)]
                 (fn [text]

@@ -45,7 +45,12 @@ order decides whether a mutant that a fast test kills still pays for it.
 - Agreed: order namespaces by the sum of their selected tests' baseline times, then tests within each namespace by time.
   Break ties by name. A test with no time goes last within its namespace and adds nothing to its total.
 - The unmutated plan check uses this same order and keeps the existing fallback to all tests when a selected plan fails.
-  `-a` uses the same time order. Test selection, `test-ns-hook` behavior and timeout rules stay the same.
+  Test selection, `test-ns-hook` behavior and timeout rules stay the same.
+- `-a`, and a plan that runs every test, run each namespace through `clojure.test/run-tests` as before. Ordering them
+  skipped the plan check, the once-fixtures of namespaces with no tests, and the counters of each namespace (review
+  round 1).
+- `run-tests` calls `test-vars` once for each namespace group, since `test-vars` regroups in a hash map and loses the
+  order of more than eight namespaces.
 - Skipping a test that starts a JVM is not safe: its in-process part can kill a mutant. Only run it later.
 - A short-lived child process can end before the check after the test sees it, so detection by children can miss it.
 
