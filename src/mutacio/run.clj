@@ -640,8 +640,9 @@
     (run-tests [own-ns] timeout-ms nil target test-nss)))
 
 (defn- run-mutant
-  "Apply a mutant, run the tests, restore the namespace, and return the mutant with its :outcome.
+  "Apply a mutant, run the tests, restore the namespace, and return the mutant with its :outcome and :ms.
 
+  The time runs from loading the mutant through restoring the original, rounded to whole milliseconds.
   The mutant runs the tests that called its definition in the coverage pass, when that is safe.
   A definition no test called runs every test, and a mutant of it that they all pass has no
   coverage, so a call the pass could not see cannot hide a test. A form that cannot be read or
@@ -680,7 +681,8 @@
                     (instrument! v))))]
     (if (= :stuck kind)
       (assoc mutant :plan-stuck? true)
-      (let [load-result (load-outcome #(load! mutated-text))
+      (let [started (System/nanoTime)
+            load-result (load-outcome #(load! mutated-text))
             result (if load-result
                      (assoc mutant
                             :outcome load-result
@@ -704,11 +706,12 @@
                          (= :timeout outcome) (assoc :timeout-ms limit)
                          retry? (assoc :retried? true :timeout-ms limit)
                          (= :passed (:outcome own-run)) (assoc :own-tests-passed? true))))]
-        (try
-          (load! (in-wrapper original))
-          result
-          (catch Throwable e
-            (assoc result :restore-error (ex-message e))))))))
+        (assoc (try
+                 (load! (in-wrapper original))
+                 result
+                 (catch Throwable e
+                   (assoc result :restore-error (ex-message e))))
+               :ms (Math/round (/ (- (System/nanoTime) started) 1e6)))))))
 
 (def ^:private baseline-limit-ms 600000)
 

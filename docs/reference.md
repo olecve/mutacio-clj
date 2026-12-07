@@ -238,16 +238,17 @@ first run still writes straight to the console. If other code later replaces a p
 replacement in place.
 
 While a run goes, the console prints the number of tests and namespaces of the baseline and how long it took. With
-several targets, it also names the targets that share the baseline. After the baseline, it lists up to five slowest test
-namespaces, with their summed test times and shares of the successful baseline attempt's full time. These sums exclude
-fixture time and setup outside tests, so the shares need not add up to 100%. Each target's EDN report has all recorded
-namespace times in milliseconds under `:test-namespace-ms`, a map from namespace symbols to times. This map is empty
-when no baseline ran. Then it prints one line for each definition: its name, a mark for each mutant that runs (`.`
-killed, `S` survived, `N` no coverage, `T` timed out, `U` did not compile), its counts when it ends, and `[done/total]`
-for the run. A legend follows the last line. A definition whose mutants do not run one after the other, such as a stuck
-mutant that runs last, gets a new line each time, and the counts of its later line cover all of its mutants so far. The
-counts follow the report: in a definition that the tests reach, a mutant with no coverage counts as survived, though its
-mark stays `N`. The output is plain text, so CI logs read the same as a terminal.
+several targets, it also names the targets that share the baseline. After the baseline, it lists only test namespaces
+that each take at least 20% of the successful baseline attempt's time. It shows at most five, slowest first, with their
+summed test times and shares. If none reaches 20%, it prints no list. These sums exclude fixture time and setup outside
+tests, so the shares need not add up to 100%. Each target's EDN report has all recorded namespace times in milliseconds
+under `:test-namespace-ms`, a map from namespace symbols to times. This map is empty when no baseline ran. Then it
+prints one line for each definition: its name, a mark for each mutant that runs (`.` killed, `S` survived, `N` no
+coverage, `T` timed out, `U` did not compile), its counts when it ends, and `[done/total]` for the run. A legend follows
+the last line. A definition whose mutants do not run one after the other, such as a stuck mutant that runs last, gets a
+new line each time, and the counts of its later line cover all of its mutants so far. The counts follow the report: in a
+definition that the tests reach, a mutant with no coverage counts as survived, though its mark stays `N`. The output is
+plain text, so CI logs read the same as a terminal.
 
 The console report has a row per definition with its counts and the two scores. It names what was not mutated or has no
 coverage and why, and lists every survivor, unviable and timed-out mutant with its source line.
@@ -269,7 +270,10 @@ and `-r` for them, or to the files the run writes.
 
 `-r PATH` writes every mutant and its outcome to EDN. Each target report has `:target`, `:tests`, `:since`,
 `:definitions`, `:mutants`, `:totals` and the other counts and gaps. It also has `:exit`, that target's exit code, and
-`:duration-ms`, its time in milliseconds. One target with `-r run.edn` keeps this report at the top level.
+`:duration-ms`, its time in milliseconds. Each mutant that ran has `:ms`, from loading it through putting the original
+back, rounded to whole milliseconds. A cached mutant has no `:ms`. When a baseline ran, each target report has
+`:baseline-ms`, its full time in whole milliseconds, including retries. With no baseline, this key is absent. The cache
+stores neither time. One target with `-r run.edn` keeps this report at the top level.
 
 With several targets, a path that ends in `.edn` writes one file for the whole run. `:targets` is a vector of the target
 reports in run order, each with its `:target`. A target given twice has two reports. `:totals` sums their counts.
@@ -296,9 +300,10 @@ the reason in words. A target that stopped during mutation also has `:stop-reaso
 top-level definition's text, its line and column inside that definition, and its swap.
 
 `--html FILE` writes a page that leads with the test gaps: each one's line before and after the change, a likely reason
-no test caught it, and the tests that run for it. Then come tables by function and by test, and the source. The page
-needs no network. Its plain words, such as "planted bug" for a mutant, map to the usual ones in
-[the guide](mutation-testing.md#words).
+no test caught it, and the tests that run for it. Then come tables by function and by test, and the source. The function
+table's Time (ms) column sums the times of its mutants that ran. It is blank when none ran. A small list shows the test
+namespace times from `:test-namespace-ms`, rounded to whole milliseconds. The page needs no network. Its plain words,
+such as "planted bug" for a mutant, map to the usual ones in [the guide](mutation-testing.md#words).
 
 ## Skip markers
 

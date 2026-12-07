@@ -17,14 +17,19 @@
   [test-var]
   (str (symbol test-var)))
 
+(def ^:private slow-test-share
+  "The share of baseline time at which a test namespace is worth listing."
+  0.2)
+
 (defn print-test-times
-  "Print up to five slowest test namespaces and their shares of the full baseline time."
+  "Print up to five test namespaces that each take at least 20% of the baseline time, slowest first."
   [namespace-ms baseline-ms]
-  (when (seq namespace-ms)
-    (println "Slowest test namespaces (test time, share of baseline):")
-    (doseq [[ns-sym ms] (take 5 (sort-by (fn [[ns-sym ms]] [(- ms) (str ns-sym)]) namespace-ms))]
-      (println (String/format Locale/ROOT "  %s: %.1f s (%.0f%%)"
-                              (to-array [ns-sym (/ ms 1000.0) (* 100.0 (/ ms baseline-ms))]))))))
+  (let [slow (filter (fn [[_ ms]] (>= ms (* slow-test-share baseline-ms))) namespace-ms)]
+    (when (seq slow)
+      (println "Slowest test namespaces (test time, share of baseline):")
+      (doseq [[ns-sym ms] (take 5 (sort-by (fn [[ns-sym ms]] [(- ms) (str ns-sym)]) slow))]
+        (println (String/format Locale/ROOT "  %s: %.1f s (%.0f%%)"
+                                (to-array [ns-sym (/ ms 1000.0) (* 100.0 (/ ms baseline-ms))])))))))
 
 (defn- outcome-key [outcome]
   (case outcome
@@ -99,7 +104,7 @@
      :covered-score (when (pos? covered) (double (/ (:killed counts) covered)))
      :mutants (mapv #(-> %
                          (select-keys [:id :def :row :col :end-row :end-col :from :swap :at-load? :own-tests-passed?
-                                       :retried? :timeout-ms])
+                                       :retried? :timeout-ms :ms])
                          (assoc :to (pr-str (:to %))
                                 :outcome (outcome-key (:outcome %)))
                          (cond->
