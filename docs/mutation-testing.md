@@ -127,9 +127,9 @@ when the line is long. For more, read the page that `--html FILE` writes.
 The default timeout is 1.5 times the unmutated test time, plus 2 s. For selected tests, it uses the larger of their plan
 check and the sum of their times in the baseline. This gives tests whose time varies, such as tests that start JVMs,
 more room. A mutant that passes that limit gets one more run with three times as long, if its threads end within the
-half-second grace. The second run decides whether it was caught, passed, or still timed out. A stuck mutant stops the
-run only when another mutant is left to run, in this target or a later one. `--timeout MS` sets an exact limit and gives
-a mutant no second run.
+half-second grace. The second run decides whether it was caught, passed, or still timed out. When a stuck mutant leaves
+work in this target or a later one, the run continues in child JVMs. `--timeout MS` sets an exact limit and gives a
+mutant no second run.
 
 The console and the page's source view say which planted bugs ran again. A timeout whose threads ended shows its limit
 and a larger value to try, such as "Its tests ran past 2400 ms. --timeout 7200 gives them more time." Run again with
@@ -139,8 +139,10 @@ flag. Updating the runner invalidates old cached timeouts, also with `--iterate`
 An endless loop in a planted bug is expected and counts as caught. Raise `--timeout` only if the tests are slow. A bug
 whose tests keep running after the timeout is listed under "Timed out". If it is the last bug left in the whole run, the
 run finishes with exit 0 when there are no gaps, or 1 when there are gaps. Its thread stays alive until it ends or the
-JVM exits. When other bugs are left, the run stops with exit 2 to keep the thread from disturbing them. The cache keeps
-the caught bug, so the next run runs the others.
+JVM exits. When other bugs are left, a stuck bug costs a new JVM, which reuses the caught timeout and the other finished
+outcomes from the cache. Each target may start at most 5 new JVMs after stuck bugs. Tests that loop with no planted bug
+start no new JVM. If it still stops after that limit, its exit code is 2. The console says how many new JVMs each target
+started and names the bugs. The target report keeps their ids in `:restarts`.
 
 With no `-t`, the run loads every test namespace under `test/`; `-t` names them instead. The run exits 1 when there is a
 test gap; the [reference](reference.md#exit-codes) lists every exit code. Every option, what is not mutated, and when
@@ -278,11 +280,12 @@ Totals of 2 targets:
 4 mutants: 3 killed, 1 survived, 0 no coverage, 0 unviable, 0 timed out.
 ```
 
-The exit code is the worst of the targets: here 1, for the survivor in `my.app.util`. A target that stops early, such as
-at a planted bug whose tests keep running, stops the whole run with exit 2, since what it left running would disturb the
-targets after it. The cache keeps what finished, so the next run goes on from there. With more than one target,
-`-r run.edn` writes one file for the run. Other `-r` paths and `--html` name a folder with a file for each target, such
-as `pages/my.app.core.html`. `--apply` takes one namespace.
+The exit code is the worst of the final target reports: here 1, for the survivor in `my.app.util`. After a planted bug
+leaves a stuck thread, the original JVM becomes the parent. It loads and mutates no more code. It runs the remaining
+work in child JVMs, one per target, with the same limit of 5 new JVMs per target. Other early stops still stop the run
+with exit 2. The cache keeps what finished. With more than one target, `-r run.edn` writes one file for the run. Other
+`-r` paths and `--html` name a folder with a file for each target, such as `pages/my.app.core.html`. `--apply` takes one
+namespace.
 
 The targets share one baseline. It records which tests call each function of every target and how long each test takes.
 The console names the targets it covers. If every target reuses all its outcomes under the same cache key, no baseline
@@ -291,11 +294,12 @@ its file guard from a new snapshot, so the reports of earlier targets do not sto
 rewrote with the same bytes may still be rewritten by each target.
 
 To keep the targets apart, give `--jvm-per-target`. Each target then runs in a JVM of its own, with the classpath and
-JVM options of the command. A target that stops early ends only its own JVM, and the run goes on with the next one, with
-exit 2 at the end. A stuck last bug of a child finishes that child normally, even when later targets are left. A target
-whose tests changed a file still stops the whole run, since every JVM works in the same folder. It takes longer, since
-each JVM starts and loads the code again. Run the same command with `--fresh` in the two modes to compare them: an
-outcome that differs shows a target that changes a later one.
+JVM options of the command. A stuck bug starts a new JVM for the same target, up to the limit above. Other early stops
+end only that target, and the run goes on with the next one, with exit 2 at the end. A stuck last bug of a child
+finishes that child normally, even when later targets are left. A target whose tests changed a file still stops the
+whole run, since every JVM works in the same folder. It takes longer, since each JVM starts and loads the code again.
+Run the same command with `--fresh` in the two modes to compare them: an outcome that differs shows a target that
+changes a later one.
 
 Some namespaces should not be mutated, such as one that starts a server or that the tests use to run. Put `:mutate/skip`
 with the reason in its `ns` form, and a run with no target leaves it out and says why:

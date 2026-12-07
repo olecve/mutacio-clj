@@ -858,6 +858,7 @@
           {:results results
            :unreached (cons mutant more)
            :stop-reason :plan-stuck
+           :stuck-mutant (:id mutant)
            :stopped (str "the tests that call " (:def mutant) " keep running past the timeout without any mutation,"
                          " and would disturb every later run. Fix them, or raise --timeout.")}
 
@@ -877,6 +878,7 @@
               {:results results
                :unreached more
                :stop-reason :stuck
+               :stuck-mutant (:id result)
                :stopped (str "the tests of the mutant at " (:row result) ":" (:col result) " " (:from result)
                              " still run after the timeout, and would disturb every later run."
                              " An endless loop in a mutant is expected and counts as caught."

@@ -1,7 +1,7 @@
 ---
 id: MC-0084
 title: "Go on in a new JVM after a stuck mutant"
-status: Next
+status: Review
 labels: ["run", "bug"]
 priority: high
 created_date: "2026-12-07"
@@ -47,3 +47,36 @@ Before milestone `m-0` brings worker JVMs (MC-0063 replaces a stuck worker), go 
 Report from a run of v0.1.5 on a consumer project, 2026-12-07.
 
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation
+
+- Resume stuck mutants in child JVMs, with `max-target-restarts` set to 5 per target. A plain run hands all remaining
+  work to children after its first stuck stop. The original JVM runs no more target code.
+- Reuse the same cache and timeout outcome, including after `--fresh`. Pass the cache path to children. Crashes and file
+  changes keep their stop rules. Only the last JVM supplies each target's final outcomes and exit code.
+- Keep restart ids in `:restarts` in each target report, including combined reports. Print one short restart line per
+  affected target. Remove an older report write that the final write made redundant.
+- [ADR 0016](../../docs/adr/0016-go-on-in-a-new-jvm-after-a-stuck-mutant.md) records the decision. It replaces the stop
+  rule of ADR 0010, which is now partially superseded by ADR 0015 and ADR 0016.
+- A stuck plan starts no new JVM: its tests loop with no mutation, so they would loop in the new JVM too, and the cache
+  has no outcome for it.
+- Update the guide and reference. Accepted ADR 0010 states the old stop behavior as a decision; leave it unchanged.
+
+## Verification
+
+- `clojure -M:test`: 503 tests, 1,889 assertions, no failures or errors.
+- Five real-JVM regression scenarios cover both modes, the five-restart limit, file changes and a final loop before a
+  later target. They fail on an exported copy of main's source: 37 failed assertions out of 52, no errors. The four
+  requested scenarios account for 29 failed assertions. Main's file-change behavior already stops correctly; that
+  scenario fails because its report lacks the new empty `:restarts` vector.
+- `clojure -M:cljfmt check src test test-projects`: passed. `clojure -M:clj-kondo --lint src test test-projects`: zero
+  errors and warnings. `npm exec --yes prettier@3.9.9 -- --check "**/*.md"`: passed with the requested Node PATH.
+- Mutation checks against `mutacio.main-test` killed all 96 mutants of the nine changed definitions: 59 in the first
+  fresh pass and 37 in the final fresh pass. The all-tests check ran only `mutate-in-child`, the definition with a
+  survivor. It confirmed the redundant write; after removal, its own tests killed all 9 mutants. The constants have no
+  mutants. Existing skips remain: two timing changes in `run-child`, one equivalent target choice in `run-cli`, and the
+  JVM exit in `-main`. `run`, `cache`, `guard` and `git` remain excluded by their namespace skips.
+- An inverted restart loop initially timed out the self-check. Bound the fake child starts so it now fails promptly. The
+  final mutation pass has no survivor or timeout. Deleted `.mutate-cache/` after the checks. Each mutation command used
+  `nice`, but the sandbox denied the priority change and let Clojure run at its existing priority.
+- No open work remains for this task. Changes stay uncommitted in the worktree.
