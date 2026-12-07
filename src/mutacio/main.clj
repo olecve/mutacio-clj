@@ -22,6 +22,7 @@
    (java.lang ProcessBuilder$Redirect)
    (java.lang.management ManagementFactory)
    (java.nio.file LinkOption)
+   (java.time Instant)
    (java.util Locale)
    (java.util.concurrent TimeUnit))
   (:gen-class))
@@ -126,7 +127,8 @@
   call prepares its own scope and runs a baseline when needed."
   [target file source test-nss {:keys [defs since timeout report html all-tests cache fresh iterate guard-root prepared
                                        baseline-result more-mutants?]}]
-  (let [{:keys [defs-in-scope loaded-once const-defs other-forms selected ignored store def-names baseline?
+  (let [started (Instant/now)
+        {:keys [defs-in-scope loaded-once const-defs other-forms selected ignored store def-names baseline?
                 reused to-run message]}
         (or prepared (prepare-source file source {:defs defs
                                                   :since since
@@ -195,7 +197,9 @@
                                      :plans report-plans})
                   store
                   places)
-        summary (cond-> summary stop-reason (assoc :stop-reason stop-reason))]
+        summary (-> (cond-> summary stop-reason (assoc :stop-reason stop-reason))
+                    (assoc :target target :tests test-nss :since since :exit (report/exit-code summary))
+                    (report/with-duration started))]
     (report/print-report summary {:html html
                                   :report report
                                   :since since
@@ -203,10 +207,7 @@
                                   :target target})
     (cache/finish! store (into {} (map (juxt (comp places :id) :outcome)) (:mutants summary)) report-plans)
     (when report
-      (spit report (with-out-str (pprint/pprint (assoc summary
-                                                       :target target
-                                                       :tests test-nss
-                                                       :since since))))
+      (spit report (with-out-str (pprint/pprint summary)))
       (println (str "Report written to " report)))
     (when html
       (spit html ((requiring-resolve 'mutacio.html/page) summary {:target target
@@ -243,14 +244,38 @@
     (println (str "  " target ": " (report/totals-sentence totals) (when stopped " Stopped early."))))
   (println (report/totals-sentence (apply merge-with + (map (comp :totals second) summaries)))))
 
+(defn- combined-report-path
+  "Return `path` when several targets share one EDN file.
+
+  An earlier version wrote a folder there, so a folder at `path` stops the run before it starts,
+  not after the targets ran."
+  [path one-target?]
+  (when (and path (not one-target?) (str/ends-with? path ".edn"))
+    (when (.isDirectory (io/file path))
+      (throw (error/setup-error (str path " is a folder, from a run of an earlier version. With several targets, a path"
+                                     " that ends in .edn is one file now. Remove the folder or give another path."))))
+    path))
+
+(defn- finish-run
+  "Write the combined report when requested, print the totals, and return the run's exit code."
+  [summaries report started one-target?]
+  (let [summary (report/run-summary summaries started)]
+    (when report
+      (spit report (with-out-str (pprint/pprint summary)))
+      (println (str "Report written to " report)))
+    (when-not one-target?
+      (print-totals summaries))
+    (:exit summary)))
+
 (defn mutate
   "Mutate each of `targets`, found on the classpath, against `test-nss`, as [[mutate-source]] does, and return the exit code.
 
   The targets and the tests load once, and the targets run one after the other in this JVM, each
   cached in `cache-dir` under its own name. One baseline records the calls of all targets. A
   target that stops early stops the run, since what it left running or mutated would change the
-  later ones. With more than one target, `report` and `html` name a folder that gets a file for
-  each target, and the run ends with the totals.
+  later ones. With more than one target, a `report` path ending in `.edn` gets one file for the
+  run. Other report paths and `html` name folders with a file for each target. The run ends
+  with the totals.
 
   The cache key hashes the files of `cache/source-roots` and the classpath directories under the
   directory the command runs from, and the runner's own sources. The run stops
@@ -259,8 +284,10 @@
   [[run/with-instrument-recording]] does."
   [targets test-nss {:keys [cache-dir report html]
                      :as options}]
-  (let [files (mapv source-file targets)
+  (let [started (Instant/now)
+        files (mapv source-file targets)
         one-target? (= 1 (count targets))
+        combined-report (combined-report-path report one-target?)
         guard-root (get options :guard-root ".")]
     (run/with-instrument-recording
       (fn []
@@ -268,7 +295,7 @@
         (let [jobs (mapv (fn [target file]
                            (let [source (slurp file)
                                  options (assoc options
-                                                :report (output-file report target ".edn" one-target?)
+                                                :report (when-not combined-report (output-file report target ".edn" one-target?))
                                                 :html (output-file html target ".html" one-target?)
                                                 :cache (cache/project-cache cache-dir "." target test-nss options)
                                                 :guard-root guard-root)]
@@ -297,9 +324,7 @@
                                       done)))
                                 []
                                 (take-while seq (iterate rest jobs)))]
-          (when-not one-target?
-            (print-totals summaries))
-          (apply max (map (comp report/exit-code second) summaries)))))))
+          (finish-run summaries combined-report started one-target?))))))
 
 ;; One JVM for each target
 
@@ -468,7 +493,8 @@
   exit code does not match its report, and one the run had to end get a summary that stopped early."
   [jvm target test-nss {:keys [report html cache-dir]
                         :as options} one-target?]
-  (let [kept-report (or (output-file report target ".edn" one-target?)
+  (let [started (Instant/now)
+        kept-report (or (output-file report target ".edn" one-target?)
                         (some-> cache-dir (io/file "reports" (str target ".edn")) (doto io/make-parents) str))
         report-file (if kept-report (io/file kept-report) (File/createTempFile "mutacio-" ".edn"))]
     (try
@@ -485,7 +511,12 @@
             summary (read-report report-file)]
         (if-let [stopped (child-stop exit ended? summary)]
           (do (println (str "The run of " target " stopped: " stopped "."))
-              (update (or summary {:totals no-totals}) :stopped #(or % stopped)))
+              (let [summary (-> (update (or summary {:totals no-totals}) :stopped #(or % stopped))
+                                (assoc :target target :tests test-nss :since (:since options) :exit 2)
+                                (report/with-duration started))]
+                (when kept-report
+                  (spit report-file (with-out-str (pprint/pprint summary))))
+                summary))
           summary))
       (finally
         (when-not kept-report
@@ -499,7 +530,10 @@
   JVM, and the next target runs. A target that stops because a test changed a file stops the run,
   since every child works in the same folder."
   [jvm targets test-nss options]
-  (let [one-target? (= 1 (count targets))
+  (let [started (Instant/now)
+        one-target? (= 1 (count targets))
+        combined-report (combined-report-path (:report options) one-target?)
+        options (cond-> options combined-report (dissoc :report))
         summaries (reduce (fn [done target]
                             (let [summary (mutate-in-child jvm target test-nss options one-target?)
                                   done (conj done [target summary])]
@@ -508,9 +542,7 @@
                                 done)))
                           []
                           targets)]
-    (when-not one-target?
-      (print-totals summaries))
-    (apply max (map (comp report/exit-code second) summaries))))
+    (finish-run summaries combined-report started one-target?)))
 
 (def ^:private default-test-dirs ["test"])
 
@@ -610,7 +642,7 @@
    [nil "--timeout MS" "Milliseconds one test run may take; by default 1.5 times the first run plus 2 s"
     :parse-fn parse-long
     :validate [pos-int? "Must be a positive whole number of milliseconds"]]
-   ["-r" "--report FILE" "Write every mutant and its outcome to this EDN file"]
+   ["-r" "--report PATH" "Write EDN; with several targets, one file for a path ending in .edn, else a folder"]
    [nil "--html FILE" "Write the report as an HTML page that leads with the test gaps and how to close them"]
    ["-a" "--all-tests" "Run every test for each mutant, as for a test that only reads state another test wrote"]
    [nil "--show-test-output" "Print what the tests write to the console as they run, not only when the baseline fails"]
@@ -624,7 +656,7 @@
   (str "Usage: clojure -M:test:mutate [TARGET-NS … | --src-dir DIR …] [-t TEST-NS … | --test-dir DIR … --test-regex REGEX]"
        " [-d DEF …]"
        " [-s REF] [--timeout MS]"
-       " [-r FILE] [--html FILE] [-a] [--show-test-output] [--jvm-per-target] [--fresh | --iterate] [-h]\n"
+       " [-r PATH] [--html FILE] [-a] [--show-test-output] [--jvm-per-target] [--fresh | --iterate] [-h]\n"
        "       clojure -M:test:mutate TARGET-NS --apply 'ROW:COL:OPERATOR'\n"
        "       clojure -M:test:mutate --restore"))
 

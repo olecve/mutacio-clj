@@ -2,7 +2,53 @@
   (:require
    [clojure.string :as str]
    [clojure.test :refer [deftest is]]
-   [mutacio.report :as report]))
+   [mutacio.report :as report])
+  (:import
+   (java.time Instant)))
+
+(deftest duration-keeps-the-report-and-adds-elapsed-milliseconds
+  (let [summary {:totals {:mutants 2}
+                 :exit 1}
+        result (report/with-duration summary (.minusMillis (Instant/now) 1000))]
+    (is (= summary (dissoc result :duration-ms)))
+    (is (<= 1000 (:duration-ms result) 10000))))
+
+(deftest a-run-report-keeps-target-reports-and-sums-every-count
+  (let [first-report {:totals {:mutants 4
+                               :killed 1
+                               :survived 1
+                               :no-coverage 0
+                               :timeout 1
+                               :unviable 1}
+                      :mutants [{:id "f/1:1/body->nil"
+                                 :outcome :survived}]
+                      :duration-ms 40
+                      :exit 1}
+        second-report {:totals {:mutants 3
+                                :killed 2
+                                :survived 0
+                                :no-coverage 1
+                                :timeout 0
+                                :unviable 0}
+                       :stopped "files changed"
+                       :duration-ms 20
+                       :exit 2}
+        result (report/run-summary [['z first-report] ['a second-report]] (Instant/now))]
+    (is (= #{:targets :totals :exit :duration-ms} (set (keys result))))
+    (is (= '[z a] (vec (keys (:targets result)))))
+    (is (= first-report (get-in result [:targets 'z])))
+    (is (= second-report (get-in result [:targets 'a])))
+    (is (= {:mutants 7
+            :killed 3
+            :survived 1
+            :no-coverage 1
+            :timeout 1
+            :unviable 1} (:totals result)))
+    (is (= 2 (:exit result)))
+    (is (nat-int? (:duration-ms result)))
+    (is (= 1 (:exit (report/run-summary [['z first-report]] (Instant/now)))))
+    (is (= 0 (:exit (report/run-summary [['a {:totals {:mutants 1
+                                                       :killed 1}}]] (Instant/now)))))))
 
 (deftest summary-counts-each-definition-and-names-the-rest
   (let [summary (report/summarize {:defs-in-scope ["a" "b" "c" "e"]

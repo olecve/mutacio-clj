@@ -2,7 +2,9 @@
   "Summarize a run, print its report to the console, and turn it into an exit code."
   (:require
    [clojure.pprint :as pprint]
-   [clojure.string :as str]))
+   [clojure.string :as str])
+  (:import
+   (java.time Duration Instant)))
 
 (defn apply-command
   "Return the command that writes `mutant` of `target` into its file, as the reports show it, quoted for a shell."
@@ -290,3 +292,16 @@
     stopped 2
     (pos? (+ (:survived totals 0) (:no-coverage totals 0))) 1
     :else 0))
+
+(defn with-duration
+  "Add the elapsed milliseconds since `started` to `summary`."
+  [summary started]
+  (assoc summary :duration-ms (.toMillis (Duration/between started (Instant/now)))))
+
+(defn run-summary
+  "Combine the ordered [target report] pairs in `summaries` into one report for the run."
+  [summaries started]
+  (with-duration {:targets (apply array-map (mapcat identity summaries))
+                  :totals (apply merge-with + (map (comp :totals second) summaries))
+                  :exit (apply max (map (comp exit-code second) summaries))}
+    started))
