@@ -1,11 +1,12 @@
 ---
 id: MC-0007
 title: "Accept --help"
-status: Review
+status: Done
 labels: ["cli"]
 created_date: "2026-11-28"
 updated_date: "2026-12-05"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/31
 ---
 
 ## Description
