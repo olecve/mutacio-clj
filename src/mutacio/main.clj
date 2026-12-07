@@ -562,7 +562,11 @@
                         :as options} _one-target?]
   (let [started (Instant/now)
         cache-dir (or cache-dir cache/default-dir)
-        report-file (doto (io/file cache-dir "reports" (str target ".edn")) io/make-parents)]
+        in-cache (io/file cache-dir "reports" (str target ".edn"))
+        ; a cache folder that cannot be written only turns the cache off, so the report goes elsewhere then
+        report-file (if (try (io/make-parents in-cache) (.canWrite (.getParentFile in-cache)) (catch Exception _ false))
+                      in-cache
+                      (doto (File/createTempFile "mutacio-" ".edn") .deleteOnExit))]
     ; a report left from an earlier run would hide a child that wrote none
     (when (and (.exists report-file) (not (.delete report-file)))
       (throw (error/setup-error (str "Could not delete the report of an earlier run, " report-file "."))))
@@ -591,11 +595,18 @@
   (and (:stuck-mutant summary) (= :stuck (:stop-reason summary)) (not (:restore-error summary))))
 
 (defn- handoff-stop
-  "Return a file-change stop against the command's own baseline, or nil when no file changed."
-  [summary {:keys [handoff-guard handoff-mutant]}]
+  "Return a file-change stop against the command's own baseline, or nil when no file changed.
+
+  The stuck mutant of the handoff, whose thread still runs, changed the files, so its cached
+  outcome goes, as a stop in one JVM drops it, and the next run tries it again."
+  [summary target {:keys [handoff-guard handoff-mutant cache-dir]}]
   (when-let [changed (some-> handoff-guard guard/look)]
     (let [stop (run/files-changed-stop handoff-guard {:id handoff-mutant
                                                       :stuck? true} changed)]
+      (when cache-dir
+        (cache/forget! {:entry (atom {})
+                        :file (atom (cache/cache-file cache-dir target))}
+                       {:id handoff-mutant}))
       (println (str "\nStopped early: " (:stopped stop)))
       (merge summary stop {:exit 2}))))
 
@@ -610,11 +621,14 @@
                                             :target target
                                             :tests test-nss
                                             :since (:since options)}
+                                           target
                                            options)
                              (report/with-duration (Instant/now)))
                      (mutate-in-child jvm target test-nss options one-target?))
          restarts []]
-    (let [summary (or (handoff-stop summary options) summary)
+    (let [summary (if (= :files-changed (:stop-reason summary))
+                    summary
+                    (or (handoff-stop summary target options) summary))
           no-progress? (and (stuck-stop? summary) (= (:stuck-mutant summary) (peek restarts)))]
       (if (and (stuck-stop? summary) (not no-progress?) (< (count restarts) max-target-restarts))
         (recur (mutate-in-child jvm target test-nss (dissoc options :fresh) one-target?)
@@ -644,18 +658,17 @@
                                                          (assoc options :defs (concat (:defs options)
                                                                                       (get (:defs-by-target options) target)))
                                                          one-target? nil)
-                                  _ (write-target-report summary
-                                                         (assoc options
-                                                                :report (output-file (:report options) target ".edn"
-                                                                                     one-target?)
-                                                                :html (output-file (:html options) target ".html"
-                                                                                   one-target?)))
                                   done (conj done [target summary])]
                               (if (= :files-changed (:stop-reason summary))
                                 (reduced done)
                                 done)))
                           []
                           targets)]
+    ; as in [[mutate]], the files wait for the end of the run, so none changes a later child's cache key
+    (doseq [[target summary] summaries]
+      (write-target-report summary (assoc options
+                                          :report (output-file (:report options) target ".edn" one-target?)
+                                          :html (output-file (:html options) target ".html" one-target?))))
     (finish-run summaries combined-report started one-target?)))
 
 (def ^:private default-test-dirs ["test"])

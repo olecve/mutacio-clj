@@ -2907,6 +2907,51 @@
       (is (= "main" (:since summary)))
       (is (nat-int? (:duration-ms summary))))))
 
+(deftest a-guard-stop-after-a-handoff-drops-the-cached-stuck-mutant
+  (let [forgotten (atom [])]
+    (with-redefs [guard/look (constantly ["changed.txt"])
+                  run/files-changed-stop (fn [_ _ changed] {:stopped (str "changed " changed)
+                                                            :stop-reason :files-changed})
+                  cache/forget! (fn [store mutant] (swap! forgotten conj [@(:file store) mutant]))
+                  mutate/mutate-in-child (fn [& _] (throw (ex-info "No new JVM should start." {})))]
+      (binding [*out* (java.io.StringWriter.)]
+        (@#'mutate/resume-target {} 'a '[a-test] {:cache-dir "cache"
+                                                  :handoff-guard :guard
+                                                  :handoff-mutant "a/1:1/if->if-not"}
+                                 false nil))
+      (is (= [[(io/file "cache" "a.edn") {:id "a/1:1/if->if-not"}]] @forgotten)))))
+
+(deftest a-child-reports-when-the-cache-folder-cannot-be-written
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [not-a-folder (doto (io/file dir "cache") (spit "a file"))]
+        (with-children {'a {:totals (totals-of 1 1 0)
+                            :mutants []}}
+          (fn [_]
+            (with-out-str
+              (is (= 0 (mutate/mutate-in-children {} '[a] '[a-test] {:cache-dir (str not-a-folder)}))))))))))
+
+(deftest per-target-jvms-write-no-file-before-the-run-ends
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [pages (io/file dir "pages")
+            seen (atom nil)]
+        (with-children {'a {:totals (totals-of 1 1 0)
+                            :mutants []}
+                        'b {:totals (totals-of 1 1 0)
+                            :mutants []}}
+          (fn [_]
+            (let [run-child @#'mutate/run-child]
+              (with-redefs [mutate/run-child (fn [jvm args report]
+                                               (when (= "b" (first args))
+                                                 (reset! seen (.exists (io/file pages "a.html"))))
+                                               (run-child jvm args report))]
+                (with-out-str
+                  (mutate/mutate-in-children {} '[a b] '[a-test] {:cache-dir (str (io/file dir "cache"))
+                                                                  :html (str pages)}))))))
+        (is (false? @seen))
+        (is (.isFile (io/file pages "a.html")))))))
+
 (deftest root-report-folders-do-not-stop-a-handoff
   (fixtures/with-temp-dir
     (fn [dir]
