@@ -44,7 +44,9 @@ worker and replaces it under the rules below.
   that stays stuck makes the mutants of its definition not reached, as `run/run-all` lists them now, and they do not go
   back on the queue. A failed restore ends the worker, and keeps the outcome that the worker sent. A crash leaves the
   mutant that ran with no outcome: it goes back on the queue once, and after a second crash it gets the outcome
-  `:crashed`. Each of these stops gives exit code 2 at the end.
+  `:crashed`. A stuck plan, a failed restore and a crash give exit code 2 at the end. A stuck mutant counts as caught,
+  as [ADR 0016](0016-keep-a-run-going-after-a-stuck-mutant.md) sets for a run without workers, and its id goes in
+  `:restarts`.
 - **Limits of new workers.** A worker that fails before `:ready` stops the run at once, since a broken setup fails in
   the same way each time. After that, the main JVM starts no new worker after a set number of new workers in a row with
   no mutant done, as the restart intensity of an OTP supervisor does.

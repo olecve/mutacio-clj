@@ -1,6 +1,6 @@
 ---
 id: MC-0084
-title: "Go on in a new JVM after a stuck mutant"
+title: "Keep the run going after a stuck mutant"
 status: Review
 labels: ["run", "bug"]
 priority: high
@@ -56,27 +56,45 @@ Report from a run of v0.1.5 on a consumer project, 2026-12-07.
   changes keep their stop rules. Only the last JVM supplies each target's final outcomes and exit code.
 - Keep restart ids in `:restarts` in each target report, including combined reports. Print one short restart line per
   affected target. Remove an older report write that the final write made redundant.
-- [ADR 0016](../../docs/adr/0016-go-on-in-a-new-jvm-after-a-stuck-mutant.md) records the decision. It replaces the stop
+- [ADR 0016](../../docs/adr/0016-keep-a-run-going-after-a-stuck-mutant.md) records the decision. It replaces the stop
   rule of ADR 0010, which is now partially superseded by ADR 0015 and ADR 0016.
 - A stuck plan starts no new JVM: its tests loop with no mutation, so they would loop in the new JVM too, and the cache
   has no outcome for it.
+- Keep the plain run's guard reference from its own baseline. Check it before the first new JVM, after each new JVM
+  ends, and before the next target starts. A change stops the run with `:files-changed` and exit 2. Skip the configured
+  report paths. Resolve path aliases before choosing which paths to skip. In `--jvm-per-target`, the stuck thread ends
+  with its JVM before the next starts, so no parent guard is needed.
+- Keep a stuck mutant's restore error in its result and summary. Start no new JVM after that error and exit with 2.
+- Stop the target when two JVMs in a row get stuck on the same mutant id. Name it and say the run made no progress, such
+  as when the cache could not be written. Exit with 2.
 - Update the guide and reference. Accepted ADR 0010 states the old stop behavior as a decision; leave it unchanged.
 
 ## Verification
 
-- `clojure -M:test`: 503 tests, 1,889 assertions, no failures or errors.
-- Five real-JVM regression scenarios cover both modes, the five-restart limit, file changes and a final loop before a
-  later target. They fail on an exported copy of main's source: 37 failed assertions out of 52, no errors. The four
-  requested scenarios account for 29 failed assertions. Main's file-change behavior already stops correctly; that
+- `clojure -M:test`: 506 tests, 1,972 assertions, no failures or errors.
+- The initial five real-JVM regression scenarios cover both modes, the five-restart limit, file changes and a final loop
+  before a later target. They fail on an exported copy of main's source: 37 failed assertions out of 52, no errors. The
+  four requested scenarios account for 29 failed assertions. Main's file-change behavior already stops correctly; that
   scenario fails because its report lacks the new empty `:restarts` vector.
 - `clojure -M:cljfmt check src test test-projects`: passed. `clojure -M:clj-kondo --lint src test test-projects`: zero
   errors and warnings. `npm exec --yes prettier@3.9.9 -- --check "**/*.md"`: passed with the requested Node PATH.
-- Mutation checks against `mutacio.main-test` killed all 96 mutants of the nine changed definitions: 59 in the first
-  fresh pass and 37 in the final fresh pass. The all-tests check ran only `mutate-in-child`, the definition with a
-  survivor. It confirmed the redundant write; after removal, its own tests killed all 9 mutants. The constants have no
-  mutants. Existing skips remain: two timing changes in `run-child`, one equivalent target choice in `run-cli`, and the
-  JVM exit in `-main`. `run`, `cache`, `guard` and `git` remain excluded by their namespace skips.
+- Before round 1, mutation checks against `mutacio.main-test` killed all 96 mutants of the nine changed definitions: 59
+  in the first fresh pass and 37 in the final fresh pass. The all-tests check ran only `mutate-in-child`, the definition
+  with a survivor. It confirmed the redundant write; after removal, its own tests killed all 9 mutants. The constants
+  have no mutants. Existing skips remain: two timing changes in `run-child`, one equivalent target choice in `run-cli`,
+  and the JVM exit in `-main`. `run`, `cache`, `guard` and `git` remain excluded by their namespace skips.
 - An inverted restart loop initially timed out the self-check. Bound the fake child starts so it now fails promptly. The
   final mutation pass has no survivor or timeout. Deleted `.mutate-cache/` after the checks. Each mutation command used
   `nice`, but the sandbox denied the priority change and let Clojure run at its existing priority.
+- Round 1 adds one `deftest` for each behavior: file writes during the plain handoff, a stuck mutant with a failed
+  restore, and a cache that cannot be written. They fail against exported source from HEAD `8b1eff1`: 59 failed
+  assertions out of 91, no errors. The guard test has 38 failures, the restore test has 8, and the cache test has 13.
+- The guard test covers writes before the first child, during a child, after a child finishes, and before a later
+  target. The cache test runs both modes with a blocked cache file. Direct child returns also cover repeated ids and the
+  five-restart limit.
+- Round 1 mutation checks killed all 75 mutants of the six changed definitions in `main`: `stuck-stop?` 3,
+  `handoff-stop` 3, `resume-target` 12, `shared-baseline` 15, `mutate-source` 19, and `mutate` 23. Each final own-test
+  pass used `--fresh`. None survived or timed out.
+- Only `handoff-stop` needed the all-tests pass. Its two survivors remained with all tests. Added assertions for the
+  stuck-thread message and the target report's exit code; the final own-test pass killed all 3 mutants. No new skips.
 - No open work remains for this task. Changes stay uncommitted in the worktree.
