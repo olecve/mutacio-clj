@@ -137,10 +137,10 @@ a test that passes only after another test can fail without the mutant, and the 
 that runs tests in a random order finds such tests. Until a suite is isolated, `-a` runs every test for each mutant in
 the usual order, without stages.
 
-A selected plan has a fast first stage and, when needed, a second stage. The first stage takes the first namespace
-groups whose baseline times fit the larger of 1 second and 10% of the full plan's time. It takes at least one group.
-Namespace groups stay whole for once-fixtures, even when the first group exceeds the budget. A plan with missing test
-times stays in one stage.
+A selected plan has a fast first stage and, when needed, a second stage. The first stage takes the first tests in their
+selected order whose baseline times fit the larger of 1 second and 10% of the full plan's time, with at least one test.
+Only namespaces with `:once` fixtures stay whole, even when the first group exceeds the budget; namespaces without them
+can split between stages, including those with `:each` fixtures. A plan with missing test times stays in one stage.
 
 The runner checks the first stage once without a mutation. A failure falls back to every test. A check whose threads
 stay stuck stops the target with `:plan-stuck`. Each mutant then runs the first stage. A failure kills it. Only a mutant

@@ -540,8 +540,10 @@
                                :test-ms {'mutacio.fixtures.target-test/labels 20000
                                          'mutacio.fixtures.target-test/needs-state 30000
                                          'mutacio.fixtures.target-test/unselected 900000}}
-                     :plans (atom {})}]
-        (is (= 77000 (:timeout-ms (run/test-plan context "label"))))
+                     :plans (atom {})}
+            plan (run/test-plan context "label")]
+        (is (= 32000 (:timeout-ms plan)))
+        (is (= 77000 (:timeout-ms (@#'run/full-test-plan context "label" plan))))
         (is (= 100000 (:timeout-ms (run/test-plan (assoc context :fixed-timeout? true :plans (atom {})) "label"))))))))
 
 (defn- retry-context [options]
@@ -1687,6 +1689,82 @@
 (defn- quietly-run [context mutants]
   (binding [*out* (java.io.StringWriter.)]
     (run/run-all context mutants)))
+
+(defn- with-split-staged-project
+  [f]
+  (fixtures/with-namespaces "staged-plan" '[mutacio.fixtures.target mutacio.fixtures.split-test mutacio.fixtures.target-test]
+    (fn []
+      (let [test-nss '[mutacio.fixtures.split-test mutacio.fixtures.target-test]
+            {:keys [covered]} (run/baseline 'mutacio.fixtures.target ["width"] test-nss 10000)
+            context {:target 'mutacio.fixtures.target
+                     :file "target.clj"
+                     :test-nss test-nss
+                     :timeout-ms 10000
+                     :select? true
+                     :covered (assoc covered :test-ms '{mutacio.fixtures.split-test/a-fast 200
+                                                        mutacio.fixtures.split-test/b-fast 300
+                                                        mutacio.fixtures.split-test/c-slow 3000})
+                     :plans (atom {})
+                     :plan-stages (atom {})}
+            mutants (:selected (forms/scope (fixtures/target-of "staged-plan") {:defs ["width"]}))]
+        (reset! @(resolve 'mutacio.fixtures.target/events) [])
+        (f context mutants)))))
+
+(deftest a-namespace-without-once-fixtures-splits-at-the-fast-tests
+  (with-split-staged-project
+    (fn [context _]
+      (let [plan (run/test-plan context "width")]
+        (is (= '[mutacio.fixtures.split-test/a-fast mutacio.fixtures.split-test/b-fast]
+               (get-in plan [:first-stage :tests])))
+        (is (= '[mutacio.fixtures.split-test/a-fast mutacio.fixtures.split-test/b-fast mutacio.fixtures.split-test/c-slow]
+               (:tests plan)))
+        (is (= [[:a-fast 80] [:b-fast 80]] @@(resolve 'mutacio.fixtures.target/events)))))))
+
+(deftest each-fixtures-run-per-test-in-a-split-namespace
+  (with-split-staged-project
+    (fn [context _]
+      (let [events @(resolve 'mutacio.fixtures.target/events)]
+        (alter-meta! (find-ns 'mutacio.fixtures.split-test) assoc :clojure.test/once-fixtures [] :clojure.test/each-fixtures
+                     [(fn [f] (swap! events conj :each) (f))])
+        (let [plan (run/test-plan context "width")]
+          (is (= '[mutacio.fixtures.split-test/a-fast mutacio.fixtures.split-test/b-fast]
+                 (get-in plan [:first-stage :tests])))
+          (is (= [:each [:a-fast 80] :each [:b-fast 80]] @events)))))))
+
+(deftest a-namespace-with-once-fixtures-stays-whole-in-the-first-stage
+  (with-split-staged-project
+    (fn [context _]
+      (let [events @(resolve 'mutacio.fixtures.target/events)]
+        (alter-meta! (find-ns 'mutacio.fixtures.split-test) assoc :clojure.test/once-fixtures
+                     [(fn [f] (swap! events conj :once) (f))])
+        (let [plan (run/test-plan context "width")]
+          (is (nil? (:first-stage plan)))
+          (is (= '[mutacio.fixtures.split-test/a-fast mutacio.fixtures.split-test/b-fast mutacio.fixtures.split-test/c-slow]
+                 (:tests plan)))
+          (is (= [:once [:a-fast 80] [:b-fast 80] [:c-slow 80]] @events)))))))
+
+(deftest a-split-namespace-has-the-same-outcomes-as-all-tests
+  (let [run-project (fn [all-tests?]
+                      (with-split-staged-project
+                        (fn [context mutants]
+                          (let [result (quietly-run (assoc context :select? (not all-tests?))
+                                                    (concat mutants (filter #(= :number (:swap %)) mutants)))]
+                            {:outcomes (mapv #(select-keys % [:def :swap :outcome :stuck? :own-tests-passed?]) (:results result))
+                             :stages (get @(:plan-stages context) "width")
+                             :events @@(resolve 'mutacio.fixtures.target/events)}))))
+        staged (run-project false)
+        every (run-project true)]
+    (is (= (:outcomes every) (:outcomes staged)))
+    (is (= [:failed :failed :failed] (mapv :outcome (:outcomes staged))))
+    (is (= [2 3] (mapv (comp count :tests) (:stages staged))))
+    (is (= [[:a-fast 80] [:b-fast 80]
+            [:a-fast nil]
+            [:a-fast 81] [:b-fast 81]
+            [:a-fast 80] [:b-fast 80] [:c-slow 80]
+            [:a-fast 81] [:b-fast 81] [:c-slow 81]
+            [:a-fast 81] [:b-fast 81] [:c-slow 81]]
+           (:events staged)))
+    (is (empty? (:stages every)))))
 
 (deftest staged-plans-check-only-the-fast-prefix-for-fast-kills
   (with-staged-project
