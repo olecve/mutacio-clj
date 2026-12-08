@@ -1124,35 +1124,37 @@
        (f ran)))))
 
 (deftest mutate-in-children-goes-on-after-a-stop-but-not-after-a-file-change
-  (with-children {'a {:totals (totals-of 2 1 1)}
-                  'b {:totals (totals-of 1 0 0)
-                      :stopped "stuck"
-                      :stop-reason :restore-error}
-                  'd {:totals (totals-of 1 1 0)
-                      :stopped "changed files"
-                      :stop-reason :files-changed}
-                  'e "{:totals"
-                  'f {:totals (totals-of 1 1 0)}}
-    (fn [ran]
-      (let [output (with-out-str
-                     (is (= 2 (mutate/mutate-in-children {} '[a b c e d f] '[a-test] {}))))]
-        (is (= '[a b c e d] (map (comp symbol first) @ran))
-            "f does not run after the file change of d")
-        (is (= (str "a ran\nb ran\nc ran\n"
-                    "The run of c stopped: its JVM ended with exit code 3 and wrote no report.\n"
-                    "e ran\nThe run of e stopped: its JVM ended with exit code 0 and wrote no report.\nd ran\n"
-                    "\nTotals of 5 targets:\n"
-                    "  a: 2 mutants: 1 killed, 1 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
-                    "  b: 1 mutants: 0 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out. Stopped early.\n"
-                    "  c: 0 mutants: 0 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out. Stopped early.\n"
-                    "  e: 0 mutants: 0 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out. Stopped early.\n"
-                    "  d: 1 mutants: 1 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out. Stopped early.\n"
-                    "4 mutants: 2 killed, 1 survived, 0 no coverage, 0 unviable, 0 timed out.\n")
-               output))
-        (doseq [args @ran
-                :let [report (io/file (second (drop-while #(not= "-r" %) args)))]]
-          (is (.isAbsolute report))
-          (is (= "reports" (.getName (.getParentFile report)))))))))
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (with-children {'a {:totals (totals-of 2 1 1)}
+                      'b {:totals (totals-of 1 0 0)
+                          :stopped "stuck"
+                          :stop-reason :restore-error}
+                      'd {:totals (totals-of 1 1 0)
+                          :stopped "changed files"
+                          :stop-reason :files-changed}
+                      'e "{:totals"
+                      'f {:totals (totals-of 1 1 0)}}
+        (fn [ran]
+          (let [output (with-out-str
+                         (is (= 2 (mutate/mutate-in-children {} '[a b c e d f] '[a-test] {:cache-dir (str (io/file dir "cache"))}))))]
+            (is (= '[a b c e d] (map (comp symbol first) @ran))
+                "f does not run after the file change of d")
+            (is (= (str "a ran\nb ran\nc ran\n"
+                        "The run of c stopped: its JVM ended with exit code 3 and wrote no report.\n"
+                        "e ran\nThe run of e stopped: its JVM ended with exit code 0 and wrote no report.\nd ran\n"
+                        "\nTotals of 5 targets:\n"
+                        "  a: 2 mutants: 1 killed, 1 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
+                        "  b: 1 mutants: 0 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out. Stopped early.\n"
+                        "  c: 0 mutants: 0 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out. Stopped early.\n"
+                        "  e: 0 mutants: 0 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out. Stopped early.\n"
+                        "  d: 1 mutants: 1 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out. Stopped early.\n"
+                        "4 mutants: 2 killed, 1 survived, 0 no coverage, 0 unviable, 0 timed out.\n")
+                   output))
+            (doseq [args @ran
+                    :let [report (io/file (second (drop-while #(not= "-r" %) args)))]]
+              (is (.isAbsolute report))
+              (is (= "reports" (.getName (.getParentFile report)))))))))))
 
 (deftest mutate-in-children-does-not-read-a-report-of-an-earlier-run
   (fixtures/with-temp-dir
@@ -1163,7 +1165,8 @@
         (with-children {}
           (fn [_]
             (let [output (with-out-str
-                           (is (= 2 (mutate/mutate-in-children {} '[a] '[a-test] {:report (str report)
+                           (is (= 2 (mutate/mutate-in-children {} '[a] '[a-test] {:cache-dir (str (io/file dir "cache"))
+                                                                                  :report (str report)
                                                                                   :html page}))))]
               (is (str/includes? output "The run of a stopped: its JVM ended with exit code 3 and wrote no report.")
                   output)
@@ -1174,12 +1177,14 @@
                 (is (= "its JVM ended with exit code 3 and wrote no report" (:stopped summary)))))))))))
 
 (deftest mutate-in-children-stops-a-child-whose-exit-code-does-not-match-its-report
-  (with-children {'a {:totals (totals-of 1 1 0)}}
-    {'a 2}
-    (fn [_]
-      (let [output (with-out-str
-                     (is (= 2 (mutate/mutate-in-children {} '[a] '[a-test] {}))))]
-        (is (= "a ran\nThe run of a stopped: its JVM ended with exit code 2 after it wrote its report.\n" output))))))
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (with-children {'a {:totals (totals-of 1 1 0)}}
+        {'a 2}
+        (fn [_]
+          (let [output (with-out-str
+                         (is (= 2 (mutate/mutate-in-children {} '[a] '[a-test] {:cache-dir (str (io/file dir "cache"))}))))]
+            (is (= "a ran\nThe run of a stopped: its JVM ended with exit code 2 after it wrote its report.\n" output))))))))
 
 (deftest mutate-in-children-stops-when-it-cannot-delete-an-earlier-report
   (fixtures/with-temp-dir
@@ -1207,12 +1212,14 @@
               "the report that the child names is there after the run"))))))
 
 (deftest mutate-in-children-gives-the-exit-code-of-the-worst-target
-  (with-children {'a {:totals (totals-of 2 1 1)}
-                  'b {:totals (totals-of 1 1 0)}}
-    (fn [_]
-      (with-out-str
-        (is (= 1 (mutate/mutate-in-children {} '[a b] '[a-test] {})))
-        (is (= 0 (mutate/mutate-in-children {} '[b] '[a-test] {})))))))
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (with-children {'a {:totals (totals-of 2 1 1)}
+                      'b {:totals (totals-of 1 1 0)}}
+        (fn [_]
+          (with-out-str
+            (is (= 1 (mutate/mutate-in-children {} '[a b] '[a-test] {:cache-dir (str (io/file dir "cache"))})))
+            (is (= 0 (mutate/mutate-in-children {} '[b] '[a-test] {:cache-dir (str (io/file dir "cache"))})))))))))
 
 (deftest mutate-in-children-writes-the-reports-it-is-asked-for
   (fixtures/with-temp-dir
@@ -1221,10 +1228,12 @@
                       'b {:totals (totals-of 1 1 0)}}
         (fn [ran]
           (let [output (with-out-str
-                         (mutate/mutate-in-children {} '[a] '[a-test] {:report (str (io/file dir "one.edn"))
+                         (mutate/mutate-in-children {} '[a] '[a-test] {:cache-dir (str (io/file dir "cache"))
+                                                                       :report (str (io/file dir "one.edn"))
                                                                        :html (str (io/file dir "one.html"))}))]
             (with-out-str
-              (mutate/mutate-in-children {} '[a b] '[a-test] {:report (str (io/file dir "reports"))
+              (mutate/mutate-in-children {} '[a b] '[a-test] {:cache-dir (str (io/file dir "cache"))
+                                                              :report (str (io/file dir "reports"))
                                                               :html (str (io/file dir "pages"))}))
             (doseq [args @ran]
               (is (not-any? #{"--html"} args))
@@ -1238,19 +1247,23 @@
               (is (.isFile (io/file dir file)) file))))))))
 
 (deftest mutate-in-children-goes-on-after-a-jvm-that-crashes
-  (let [jvm (assoc (@#'mutate/this-jvm) :jvm-options ["-Xmx1k"])
-        output (with-out-str
-                 (is (= 2 (mutate/mutate-in-children jvm '[a b] '[a-test] {}))))]
-    (is (str/starts-with? output "Error occurred during initialization of VM")
-        "the parent copies what the child writes, from its first character")
-    (is (str/includes? output "The run of a stopped: its JVM ended with exit code 1 and wrote no report.") output)
-    (is (str/includes? output "The run of b stopped: its JVM ended with exit code 1 and wrote no report.") output)))
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [jvm (assoc (@#'mutate/this-jvm) :jvm-options ["-Xmx1k"])
+            output (with-out-str
+                     (is (= 2 (mutate/mutate-in-children jvm '[a b] '[a-test] {:cache-dir (str (io/file dir "cache"))}))))]
+        (is (str/starts-with? output "Error occurred during initialization of VM")
+            "the parent copies what the child writes, from its first character")
+        (is (str/includes? output "The run of a stopped: its JVM ended with exit code 1 and wrote no report.") output)
+        (is (str/includes? output "The run of b stopped: its JVM ended with exit code 1 and wrote no report.") output)))))
 
 (deftest mutate-in-children-copies-the-error-stream-of-the-child
-  (let [output (with-out-str
-                 (mutate/mutate-in-children (assoc (@#'mutate/this-jvm) :jvm-options ["-version"]) '[a] '[a-test] {}))]
-    (is (re-find #"(?m)^\S+ version \"" output)
-        output)))
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [output (with-out-str
+                     (mutate/mutate-in-children (assoc (@#'mutate/this-jvm) :jvm-options ["-version"]) '[a] '[a-test] {:cache-dir (str (io/file dir "cache"))}))]
+        (is (re-find #"(?m)^\S+ version \"" output)
+            output)))))
 
 (defn- fake-child-jvm
   "Return a JVM like this one whose `mutacio.main`, written under `dir`, writes a report of one killed mutant and prints `wrote`.
@@ -1275,7 +1288,7 @@
     (fn [dir]
       (let [output (with-redefs [mutate/exit-wait-ms 500]
                      (with-out-str
-                       (is (= 2 (mutate/mutate-in-children (fake-child-jvm dir) '[slow stays] '[a-test] {})))))]
+                       (is (= 2 (mutate/mutate-in-children (fake-child-jvm dir) '[slow stays] '[a-test] {:cache-dir (str (io/file dir "cache"))})))))]
         (is (= (str "wrote\n"
                     "wrote\nThe run of stays stopped: its JVM still ran 0.5 s after it wrote its report, so the run ended it.\n"
                     "\nTotals of 2 targets:\n"
@@ -1310,7 +1323,7 @@
                                              (finally
                                                (deliver copied true))))]
           (binding [*out* output]
-            (is (= 0 (mutate/mutate-in-children jvm '[holds] '[a-test] {}))
+            (is (= 0 (mutate/mutate-in-children jvm '[holds] '[a-test] {:cache-dir (str (io/file dir "cache"))}))
                 "the run goes on while the process still waits to print"))
           (spit (io/file dir "release.txt") "")
           (is (deref copied 30000 false) "the copy ends once the process ends")
@@ -1325,7 +1338,7 @@
       (let [jvm (update (fake-child-jvm dir) :jvm-options conj "-Dfile.encoding=ISO-8859-1" "-Dstdout.encoding=ISO-8859-1"
                         "-Dstderr.encoding=ISO-8859-1")]
         (is (= #{"caf\u00e9" "na\u00efve" "r\u00e9sum\u00e9" "fa\u00e7ade" "wrote"}
-               (set (str/split-lines (with-out-str (mutate/mutate-in-children jvm '[accent] '[a-test] {})))))
+               (set (str/split-lines (with-out-str (mutate/mutate-in-children jvm '[accent] '[a-test] {:cache-dir (str (io/file dir "cache"))})))))
             "the output and the error, from Java and from Clojure, in any order")))))
 
 (deftest mutate-in-children-stops-when-no-jvm-starts
@@ -1334,7 +1347,7 @@
       (let [java (str (io/file dir "no-java"))]
         (is (= (str "Could not start a JVM with " java ": ")
                (try
-                 (with-out-str (mutate/mutate-in-children (assoc (@#'mutate/this-jvm) :java java) '[a] '[a-test] {}))
+                 (with-out-str (mutate/mutate-in-children (assoc (@#'mutate/this-jvm) :java java) '[a] '[a-test] {:cache-dir (str (io/file dir "cache"))}))
                  nil
                  (catch Exception e
                    (is (:mutacio.error/setup (ex-data e)))
@@ -1404,7 +1417,8 @@
         (fn [_]
           (let [file (io/file dir "run.edn")]
             (with-out-str
-              (is (= 2 (mutate/mutate-in-children {} '[a b] '[a-test] {:report (str file)}))))
+              (is (= 2 (mutate/mutate-in-children {} '[a b] '[a-test] {:cache-dir (str (io/file dir "cache"))
+                                                                       :report (str file)}))))
             (let [result (edn/read-string (slurp file))
                   stopped (get-in result [:targets 1])]
               (is (= '[a b] (mapv :target (:targets result))))
@@ -2350,7 +2364,7 @@
                  :dir (str dir)}
             output (with-out-str
                      (is (= 1 (mutate/mutate-in-children jvm '[mutacio.fixtures.target mutacio.fixtures.other]
-                                                         '[mutacio.fixtures.target-test] {}))))]
+                                                         '[mutacio.fixtures.target-test] {:cache-dir (str (io/file dir "cache"))}))))]
         (is (not (str/includes? output "Warning: -t leaves out")))))))
 
 (deftest each-child-finishes-on-its-own-stuck-last-mutant
@@ -2369,7 +2383,8 @@
                      (reset! code (mutate/mutate-in-children jvm
                                                              '[mutacio.fixtures.target mutacio.fixtures.other]
                                                              '[mutacio.fixtures.target-test mutacio.fixtures.other-test]
-                                                             {:timeout 1000
+                                                             {:cache-dir (str (io/file dir "cache"))
+                                                              :timeout 1000
                                                               :report (str reports)})))
             first-run (edn/read-string (slurp (io/file reports "mutacio.fixtures.target.edn")))
             last-run (edn/read-string (slurp (io/file reports "mutacio.fixtures.other.edn")))]
@@ -2639,7 +2654,8 @@
                       :mutants [:last-jvm]}
             reports (atom [stuck stuck-again finished])
             calls (atom [])
-            options {:fresh true
+            options {:cache-dir (str (io/file dir "cache"))
+                     :fresh true
                      :iterate true
                      :timeout 42
                      :defs ["f"]
@@ -2682,15 +2698,17 @@
             (is (= 2 (report/exit-code summary)))))))))
 
 (deftest a-crashed-child-with-a-stuck-report-is-not-restarted
-  (with-children {'a {:totals (totals-of 1 1 0)
-                      :stopped "stuck"
-                      :stop-reason :stuck
-                      :stuck-mutant "a"}}
-    {'a 137}
-    (fn [ran]
-      (with-out-str
-        (is (= 2 (mutate/mutate-in-children {} '[a] [] {}))))
-      (is (= 1 (count @ran))))))
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (with-children {'a {:totals (totals-of 1 1 0)
+                          :stopped "stuck"
+                          :stop-reason :stuck
+                          :stuck-mutant "a"}}
+        {'a 137}
+        (fn [ran]
+          (with-out-str
+            (is (= 2 (mutate/mutate-in-children {} '[a] [] {:cache-dir (str (io/file dir "cache"))}))))
+          (is (= 1 (count @ran))))))))
 
 (deftest plain-handoff-never-runs-another-target-in-the-parent
   (fixtures/with-temp-dir
@@ -2704,7 +2722,7 @@
             later-stop (atom stuck)
             parent-calls (atom [])
             child-calls (atom [])
-            options {:cache-dir "cache"
+            options {:cache-dir (str (io/file dir "cache"))
                      :fresh true
                      :timeout 42
                      :report (str (io/file dir "run.edn"))
@@ -2745,14 +2763,16 @@
           (is (empty? @child-calls)))))))
 
 (deftest a-crashed-child-that-changed-files-still-stops-the-run
-  (with-children {'a {:totals (totals-of 0 0 0)
-                      :stopped "changed"
-                      :stop-reason :files-changed}}
-    {'a 137}
-    (fn [ran]
-      (with-out-str
-        (is (= 2 (mutate/mutate-in-children {} '[a b] [] {}))))
-      (is (= 1 (count @ran))))))
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (with-children {'a {:totals (totals-of 0 0 0)
+                          :stopped "changed"
+                          :stop-reason :files-changed}}
+        {'a 137}
+        (fn [ran]
+          (with-out-str
+            (is (= 2 (mutate/mutate-in-children {} '[a b] [] {:cache-dir (str (io/file dir "cache"))}))))
+          (is (= 1 (count @ran))))))))
 
 (deftest plain-run-hands-later-targets-to-children-after-a-final-loop
   (fixtures/with-temp-dir
@@ -2896,7 +2916,8 @@
                                                  (throw (ex-info "Too many child starts in this test." {})))
                                                (if (= 'a target) stuck {:totals (totals-of 1 1 0)}))]
           (let [output (with-out-str
-                         (is (= 2 (mutate/mutate-in-children {} '[a b] [] {:report (str report-file)}))))
+                         (is (= 2 (mutate/mutate-in-children {} '[a b] [] {:cache-dir (str (io/file dir "cache"))
+                                                                           :report (str report-file)}))))
                 summary (edn/read-string (slurp report-file))
                 [target other] (:targets summary)]
             (is (= '[a a b] @calls))
@@ -2979,72 +3000,81 @@
       (is (.isFile (io/file dir "reports" "mutacio.fixtures.other.edn")) output))))
 
 (deftest a-target-stopped-before-its-new-jvm-keeps-its-report-fields
-  (with-redefs [guard/look (constantly ["changed.txt"])
-                run/files-changed-stop (fn [_ _ changed] {:stopped (str "changed " changed)
-                                                          :stop-reason :files-changed})
-                mutate/mutate-in-child (fn [& _] (throw (ex-info "No new JVM should start." {})))]
-    (let [summary (binding [*out* (java.io.StringWriter.)]
-                    (@#'mutate/resume-target {} 'a '[a-test]
-                                             {:since "main"
-                                              :handoff-guard :guard
-                                              :handoff-mutant "a/1:1/if->if-not"}
-                                             false nil))]
-      (is (= :files-changed (:stop-reason summary)))
-      (is (= 2 (:exit summary)))
-      (is (= 'a (:target summary)))
-      (is (= '[a-test] (:tests summary)))
-      (is (= "main" (:since summary)))
-      (is (nat-int? (:duration-ms summary))))))
-
-(deftest a-guard-stop-after-a-handoff-drops-the-cached-stuck-mutant
-  (let [forgotten (atom [])]
-    (with-redefs [guard/look (constantly ["changed.txt"])
-                  run/files-changed-stop (fn [_ _ changed] {:stopped (str "changed " changed)
-                                                            :stop-reason :files-changed})
-                  cache/forget! (fn [store mutant] (swap! forgotten conj [@(:file store) mutant]))
-                  mutate/mutate-in-child (fn [& _] (throw (ex-info "No new JVM should start." {})))]
-      (binding [*out* (java.io.StringWriter.)]
-        (@#'mutate/resume-target {} 'a '[a-test] {:cache-dir "cache"
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (with-redefs [guard/look (constantly ["changed.txt"])
+                    run/files-changed-stop (fn [_ _ changed] {:stopped (str "changed " changed)
+                                                              :stop-reason :files-changed})
+                    mutate/mutate-in-child (fn [& _] (throw (ex-info "No new JVM should start." {})))]
+        (let [summary (binding [*out* (java.io.StringWriter.)]
+                        (@#'mutate/resume-target {} 'a '[a-test]
+                                                 {:cache-dir (str (io/file dir "cache"))
+                                                  :since "main"
                                                   :handoff-guard :guard
                                                   :handoff-mutant "a/1:1/if->if-not"}
-                                 false nil))
-      (is (= [[(io/file "cache" "a.edn") {:id "a/1:1/if->if-not"}]] @forgotten)))))
+                                                 false nil))]
+          (is (= :files-changed (:stop-reason summary)))
+          (is (= 2 (:exit summary)))
+          (is (= 'a (:target summary)))
+          (is (= '[a-test] (:tests summary)))
+          (is (= "main" (:since summary)))
+          (is (nat-int? (:duration-ms summary))))))))
+
+(deftest a-guard-stop-after-a-handoff-drops-the-cached-stuck-mutant
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [forgotten (atom [])]
+        (with-redefs [guard/look (constantly ["changed.txt"])
+                      run/files-changed-stop (fn [_ _ changed] {:stopped (str "changed " changed)
+                                                                :stop-reason :files-changed})
+                      cache/forget! (fn [store mutant] (swap! forgotten conj [@(:file store) mutant]))
+                      mutate/mutate-in-child (fn [& _] (throw (ex-info "No new JVM should start." {})))]
+          (binding [*out* (java.io.StringWriter.)]
+            (@#'mutate/resume-target {} 'a '[a-test] {:cache-dir (str (io/file dir "cache"))
+                                                      :handoff-guard :guard
+                                                      :handoff-mutant "a/1:1/if->if-not"}
+                                     false nil))
+          (is (= [[(io/file dir "cache" "a.edn") {:id "a/1:1/if->if-not"}]] @forgotten)))))))
 
 (deftest a-guard-stop-drops-the-stuck-mutant-from-its-own-target
-  (let [forgotten (atom [])]
-    (with-redefs [guard/look (constantly ["changed.txt"])
-                  run/files-changed-stop (fn [_ _ changed] {:stopped (str "changed " changed)
-                                                            :stop-reason :files-changed})
-                  cache/forget! (fn [store mutant] (swap! forgotten conj [@(:file store) mutant]))
-                  mutate/mutate-in-child (fn [& _] (throw (ex-info "No new JVM should start." {})))]
-      (binding [*out* (java.io.StringWriter.)]
-        (@#'mutate/resume-target {} 'b '[a-test] {:cache-dir "cache"
-                                                  :handoff-guard :guard
-                                                  :handoff-mutant "f/1:1/if->if-not"
-                                                  :handoff-target 'a}
-                                 false nil))
-      (is (= [[(io/file "cache" "a.edn") {:id "f/1:1/if->if-not"}]] @forgotten)))))
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [forgotten (atom [])]
+        (with-redefs [guard/look (constantly ["changed.txt"])
+                      run/files-changed-stop (fn [_ _ changed] {:stopped (str "changed " changed)
+                                                                :stop-reason :files-changed})
+                      cache/forget! (fn [store mutant] (swap! forgotten conj [@(:file store) mutant]))
+                      mutate/mutate-in-child (fn [& _] (throw (ex-info "No new JVM should start." {})))]
+          (binding [*out* (java.io.StringWriter.)]
+            (@#'mutate/resume-target {} 'b '[a-test] {:cache-dir (str (io/file dir "cache"))
+                                                      :handoff-guard :guard
+                                                      :handoff-mutant "f/1:1/if->if-not"
+                                                      :handoff-target 'a}
+                                     false nil))
+          (is (= [[(io/file dir "cache" "a.edn") {:id "f/1:1/if->if-not"}]] @forgotten)))))))
 
 ;; The child's guard can see a file that the stuck thread of the command's JVM wrote.
 (deftest a-child-file-change-stop-still-checks-the-command-guard
-  (let [forgotten (atom [])
-        looks (atom 0)]
-    (with-redefs [guard/look (fn [_] (when (< 1 (swap! looks inc)) ["changed.txt"]))
-                  run/files-changed-stop (fn [_ _ changed] {:stopped (str "changed " changed)
-                                                            :stop-reason :files-changed})
-                  cache/forget! (fn [store mutant] (swap! forgotten conj [@(:file store) mutant]))
-                  mutate/mutate-in-child (fn [& _] {:target 'a
-                                                    :totals (totals-of 0 0 0)
-                                                    :stopped "a child saw changed.txt"
-                                                    :stop-reason :files-changed
-                                                    :exit 2})]
-      (binding [*out* (java.io.StringWriter.)]
-        (@#'mutate/resume-target {} 'a '[a-test] {:cache-dir "cache"
-                                                  :handoff-guard :guard
-                                                  :handoff-mutant "f/1:1/if->if-not"
-                                                  :handoff-target 'a}
-                                 false nil))
-      (is (= [[(io/file "cache" "a.edn") {:id "f/1:1/if->if-not"}]] @forgotten)))))
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [forgotten (atom [])
+            looks (atom 0)]
+        (with-redefs [guard/look (fn [_] (when (< 1 (swap! looks inc)) ["changed.txt"]))
+                      run/files-changed-stop (fn [_ _ changed] {:stopped (str "changed " changed)
+                                                                :stop-reason :files-changed})
+                      cache/forget! (fn [store mutant] (swap! forgotten conj [@(:file store) mutant]))
+                      mutate/mutate-in-child (fn [& _] {:target 'a
+                                                        :totals (totals-of 0 0 0)
+                                                        :stopped "a child saw changed.txt"
+                                                        :stop-reason :files-changed
+                                                        :exit 2})]
+          (binding [*out* (java.io.StringWriter.)]
+            (@#'mutate/resume-target {} 'a '[a-test] {:cache-dir (str (io/file dir "cache"))
+                                                      :handoff-guard :guard
+                                                      :handoff-mutant "f/1:1/if->if-not"
+                                                      :handoff-target 'a}
+                                     false nil))
+          (is (= [[(io/file dir "cache" "a.edn") {:id "f/1:1/if->if-not"}]] @forgotten)))))))
 
 (deftest a-child-reports-when-the-cache-folder-cannot-be-written
   (fixtures/with-temp-dir
@@ -3142,3 +3172,160 @@
         (is (= 0 (:exit summary)) output)
         (is (= 1 (count (:restarts summary)))))
       (is (.isFile page-file)))))
+
+(deftest a-child-with-no-cache-option-writes-under-the-default-cache
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [cache-dir (str (io/file dir "default-cache"))
+            child-report (io/file cache-dir "reports" "a.edn")
+            make-parents io/make-parents]
+        (with-redefs [cache/default-dir cache-dir
+                      io/make-parents (fn [file]
+                                        ; A mutant must not create reports/ in the project folder.
+                                        (if (= child-report file)
+                                          (make-parents file)
+                                          (throw (ex-info "Report outside the temporary cache." {}))))]
+          (with-children {'a {:totals (totals-of 1 1 0)}}
+            (fn [ran]
+              (with-out-str
+                (is (= (totals-of 1 1 0) (:totals (@#'mutate/mutate-in-child {} 'a '[a-test] {} true)))))
+              (is (= ["-r" (.getAbsolutePath child-report)] (take-last 2 (first @ran))))
+              (is (.isFile child-report)))))))))
+
+(defn- child-cache-property [dir cache-dir]
+  (let [jvm (assoc (@#'mutate/this-jvm) :jvm-options ["-XshowSettings:properties"] :cache-dir cache-dir)
+        output (with-out-str
+                 (is (= {:exit 0
+                         :ended? false}
+                        (@#'mutate/run-child jvm ["--help"] (io/file dir "unused.edn")))))]
+    (second (re-find #"(?m)^\s*mutacio\.cache-dir = (.+)$" output))))
+
+(deftest run-child-passes-the-cache-folder-as-a-property
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [cache-dir (io/file dir "cache")]
+        (is (= (.getCanonicalPath cache-dir) (child-cache-property dir cache-dir)))))))
+
+(deftest run-child-omits-the-cache-property-with-no-folder
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (is (nil? (child-cache-property dir nil))))))
+
+(deftest preparation-with-no-time-starts-at-the-source-read-time
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [file (io/file dir "source.clj")
+            prepared {}
+            read-ms (atom nil)
+            actual-ms (atom nil)
+            update-map update]
+        (spit file "(ns source)")
+        (with-redefs [mutate/source-file (constantly file)
+                      mutate/load-namespaces (fn [& _])
+                      mutate/prepare-source (fn [& _] prepared)
+                      update (fn [m k f & args]
+                               (when (and (identical? prepared m) (= :prepare-ms k))
+                                 (reset! read-ms (first args)))
+                               (apply update-map m k f args))
+                      mutate/mutate-source (fn [_ _ _ _ options]
+                                             (reset! actual-ms (get-in options [:prepared :prepare-ms]))
+                                             {:totals (totals-of 0 0 0)})]
+          (with-out-str
+            (is (= 0 (mutate/mutate '[a] [] {:cache-dir (str (io/file dir "cache"))})))))
+        (is (nat-int? @read-ms))
+        (is (= @read-ms @actual-ms))))))
+
+(defn- with-stuck-second-target [f]
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [file (io/file dir "source.clj")
+            baseline-guard (guard/start dir #{} {} {} false)
+            references (atom [])
+            children (atom [])
+            reference guard/reference
+            caught {:totals (totals-of 1 1 0)}]
+        (spit file "(ns source)")
+        (with-redefs [mutate/source-file (constantly file)
+                      mutate/load-namespaces (fn [& _])
+                      mutate/prepare-source (fn [& _] {:baseline? true
+                                                       :to-run [:mutant]})
+                      mutate/shared-baseline (fn [& _] {:guard baseline-guard})
+                      guard/reference (fn [file-guard]
+                                        (let [ref (reference file-guard)]
+                                          (swap! references conj ref)
+                                          ref))
+                      mutate/mutate-source (fn [target & _]
+                                             (if (= 'b target)
+                                               (assoc caught :stopped "stuck" :stop-reason :stuck :stuck-mutant "b-mutant")
+                                               caught))
+                      mutate/resume-target (fn [_ target _ options & _]
+                                             (swap! children conj [target options])
+                                             caught)]
+          (with-out-str
+            (is (= 0 (mutate/mutate '[a b c d] [] {:cache-dir (str (io/file dir "cache"))})))))
+        (f baseline-guard @references @children)))))
+
+(deftest the-handoff-guard-refreshes-before-each-parent-target-and-stays-after-handoff
+  (with-stuck-second-target
+    (fn [baseline references children]
+      (is (= 2 (count references)))
+      (is (not (identical? (:files baseline) (:files (first references)))))
+      (is (not (identical? (:files (first references)) (:files (second references)))))
+      (is (= '[b c d] (mapv first children)))
+      (doseq [[_ options] children]
+        (is (identical? (second references) (:handoff-guard options)))))))
+
+(deftest later-targets-keep-the-target-that-handed-off
+  (with-stuck-second-target
+    (fn [_ _ children]
+      (is (= '[b c d] (mapv first children)))
+      (is (= '[b b b] (mapv (comp :handoff-target second) children)))
+      (is (= ["b-mutant" "b-mutant" "b-mutant"] (mapv (comp :handoff-mutant second) children))))))
+
+(defn- with-target-page-context [summary f]
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (run-cli-on-two-targets dir
+                              (fn [run]
+                                (let [seen (atom nil)]
+                                  (with-redefs [mutate/mutate-source (fn [& _] summary)
+                                                mutate/write-target-report (fn [summary _]
+                                                                             (reset! seen (:page-context (meta summary))))]
+                                    (let [[code output] (run "mutacio.fixtures.target")]
+                                      (is (= 0 code) output)))
+                                  (f dir @seen)))))))
+
+(deftest a-target-page-keeps-the-summary-context
+  (let [context {:target 'child-target
+                 :source "child source"
+                 :test-names ["child-test"]}]
+    (with-target-page-context (with-meta {:totals (totals-of 0 0 0)} {:page-context context})
+      (fn [_ actual]
+        (is (= context actual))))))
+
+(deftest a-target-page-builds-a-context-when-the-summary-has-none
+  (with-target-page-context {:totals (totals-of 0 0 0)}
+    (fn [dir actual]
+      (is (= {:target 'mutacio.fixtures.target
+              :file (apply/relative-path (io/file dir (fixtures/project-path 'mutacio.fixtures.target)))
+              :source (fixtures/target-of "two-targets")
+              :test-nss '[mutacio.fixtures.other-test mutacio.fixtures.target-test]
+              :test-names (map report/test-name (run/test-vars-of '[mutacio.fixtures.other-test mutacio.fixtures.target-test]))
+              :since nil}
+             actual)))))
+
+(deftest a-child-uses-a-temporary-report-when-creating-the-cache-folder-throws
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [cache-dir (str (io/file dir "cache"))]
+        (with-redefs [io/make-parents (fn [file]
+                                        (is (= (io/file cache-dir "reports" "a.edn") file))
+                                        (throw (IOException. "Cannot create cache folder.")))]
+          (with-children {'a {:totals (totals-of 1 1 0)}}
+            (fn [ran]
+              (with-out-str
+                (is (= 0 (mutate/mutate-in-children {} '[a] '[a-test] {:cache-dir cache-dir}))))
+              (let [report (io/file (last (first @ran)))]
+                (is (.isFile report))
+                (is (not= (io/file cache-dir "reports" "a.edn") report))
+                (.delete report)))))))))
