@@ -99,14 +99,14 @@ the whole run is. The legend explains the marks. A planted bug that the cache al
 mark.
 
 The selected tests of a planted bug run fastest first, by their times in the baseline, so a fast test that catches it
-saves the slow ones. The runner first checks a fast prefix without a mutation. Its budget is the larger of 1 second and
-10% of the selected tests' baseline time, with at least one namespace group. Groups stay whole for once-fixtures. Only a
-planted bug that passes this stage needs the full selected plan checked. A failed check falls back to every test. A
-check that stays stuck stops the target. The first bug that needs the full plan replays the prefix after the check, so
-its later tests see its own state. Later bugs run the remaining tests directly after a passing first stage. A survivor
-passes both stages. Each definition checks its own stages. A retry after expansion runs the whole selected plan so the
-prefix prepares state for the rest. The EDN report keeps the total check time in `:plan-ms` and each stage's tests, time
-and decision in `:plan-stages`.
+saves the slow ones. The runner first checks a fast prefix without a mutation. It holds the fastest tests that fit in 1
+second of baseline time, at least one test. A namespace with once-fixtures stays whole. Only a planted bug that passes
+this stage needs the full selected plan checked. A failed check falls back to every test. A check that stays stuck stops
+the target. The first bug that needs the full plan replays the prefix after the check, so its later tests see its own
+state. Later bugs run the remaining tests directly after a passing first stage. A survivor passes both stages. Each
+definition checks its own stages. A retry after expansion runs the whole selected plan so the prefix prepares state for
+the rest. The EDN report keeps the total check time in `:plan-ms` and each stage's tests, time and decision in
+`:plan-stages`.
 
 The runner assumes that each `deftest` is isolated: it sets up what it needs and does not rely on state that another
 `deftest` changed. A test that passes only after another test can fail without the planted bug, which then counts as

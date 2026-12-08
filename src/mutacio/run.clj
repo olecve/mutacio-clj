@@ -546,13 +546,15 @@
                        (Thread/sleep left))
                      (seq (remove (set busy-before) (busy-threads watched)))))))))
 
-(def ^:private first-stage-min-ms 1000)
+(def ^:private first-stage-min-ms
+  "The most baseline time the first stage takes, so it holds only fast tests, whatever the plan takes in all.
 
-(def ^:private first-stage-fraction 0.1)
+  A share of the plan let a long plan pull slow end-to-end tests into the first stage."
+  1000)
 
 (defn- first-stage-tests
   [tests test-ms]
-  (let [budget (max first-stage-min-ms (* first-stage-fraction (reduce + 0 (keep #(get test-ms %) tests))))
+  (let [budget first-stage-min-ms
         groups (mapcat (fn [group]
                          (if (seq (:clojure.test/once-fixtures (meta (find-ns (symbol (namespace (first group)))))))
                            [group]

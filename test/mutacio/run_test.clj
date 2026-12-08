@@ -1845,15 +1845,16 @@
             (is (= 1 (count (:unreached result)))))
           (finally (reset! @(resolve 'mutacio.fixtures.target/release) true)))))))
 
-(deftest first-stage-budget-uses-the-larger-of-one-second-and-ten-percent
+(deftest first-stage-budget-is-one-second-whatever-the-plan-takes
   (let [split @#'run/first-stage-tests
         tests '[a-test/a b-test/b c-test/c]]
     (is (= '[a-test/a b-test/b] (split tests '{a-test/a 400
                                                b-test/b 500
                                                c-test/c 2000})))
-    (is (= '[a-test/a b-test/b] (split tests '{a-test/a 400
-                                               b-test/b 1500
-                                               c-test/c 18100})))
+    (is (= '[a-test/a] (split tests '{a-test/a 400
+                                      b-test/b 1500
+                                      c-test/c 18100}))
+        "a long plan does not widen the first stage to slow tests")
     (is (= '[a-test/a] (split tests '{a-test/a 3000
                                       b-test/b 4000
                                       c-test/c 5000})))
