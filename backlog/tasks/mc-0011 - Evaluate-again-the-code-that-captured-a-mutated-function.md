@@ -30,6 +30,7 @@ then restore them.
 
 ### Notes
 
-ADR 0001 records this limit. MC-0001 is a related check.
+ADR 0001 records this limit. MC-0001 is a related check. MC-0091 warns about the same effect from a cached value, such
+as a top-level `delay`.
 
 <!-- SECTION:DESCRIPTION:END -->
