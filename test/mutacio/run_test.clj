@@ -2058,3 +2058,14 @@
         (is (= :timeout (:outcome result)))
         (is (:retried? result))
         (is (= 8300 (:timeout-ms result)))))))
+
+(deftest coverage-does-not-wrap-an-imported-class
+  (is (false? (run/wrappable? String)))
+  (is (empty? (run/recordable-definitions {'mutacio.run-test ["String"]}))))
+
+(deftest coverage-does-not-wrap-an-unbound-var
+  (fixtures/with-project "labels"
+    (fn []
+      (let [v (intern (the-ns 'mutacio.fixtures.target) 'not-bound)]
+        (is (false? (run/wrappable? v)))
+        (is (empty? (run/recordable-definitions {'mutacio.fixtures.target ["not-bound"]})))))))

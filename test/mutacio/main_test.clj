@@ -952,7 +952,7 @@
                                   (is (= #{:definitions :not-mutated :loaded-once :const-defs :other-forms :unreached
                                            :not-covered :note :tests-run :totals :score :covered-score :mutants :ignored
                                            :stopped :target :tests :since :exit :duration-ms :baseline-ms :test-namespace-ms
-                                           :restarts :prepare-ms :load-ms :plan-ms :plan-stages}
+                                           :restarts :prepare-ms :load-ms :plan-ms :plan-stages :baseline-tests-run :baseline-tests-reused}
                                          (set (keys summary))))
                                   (is (= 'mutacio.fixtures.target (:target summary)))
                                   (is (= '[mutacio.fixtures.other-test mutacio.fixtures.target-test] (:tests summary)))
@@ -1461,7 +1461,7 @@
 
 (defn- without-times [summary]
   (-> summary
-      (dissoc :duration-ms :baseline-ms :test-namespace-ms :plan-ms :plan-stages :prepare-ms :load-ms)
+      (dissoc :duration-ms :baseline-ms :baseline-tests-run :baseline-tests-reused :test-namespace-ms :plan-ms :plan-stages :prepare-ms :load-ms)
       (update :mutants (partial mapv #(dissoc % :ms)))))
 
 (defn- without-progress [summary]
@@ -2133,6 +2133,319 @@
                                                                  options))))]
                  [@code output]))))))))
 
+(defn- with-incremental-project [f]
+  (fixtures/with-temp-dir
+    (fn [root]
+      (with-shared-project "two-targets" root
+        (fn [run-project]
+          (f root
+             (fn [options]
+               (let [baselines (atom [])
+                     run-tests run/run-tests
+                     [code output] (with-redefs [run/run-tests (fn [& args]
+                                                                 (when (and (= 5 (count args)) (nil? (nth args 3)))
+                                                                   (swap! baselines conj (set (or (nth args 2) (map symbol (run/test-vars-of (first args)))))))
+                                                                 (apply run-tests args))]
+                                     (run-project '[mutacio.fixtures.target mutacio.fixtures.other] options))]
+                 {:code code
+                  :output output
+                  :baselines @baselines
+                  :reports (mapv #(edn/read-string (slurp (io/file root "reports" (str % ".edn"))))
+                                 '[mutacio.fixtures.target mutacio.fixtures.other])}))))))))
+
+(defn- forget-incremental-outcomes! [root]
+  (doseq [target '[mutacio.fixtures.target mutacio.fixtures.other]]
+    (.delete (cache/cache-file (io/file root "cache") target))))
+
+(defn- edit-incremental-file! [root n edit]
+  (let [file (io/file root (fixtures/project-path n))
+        text (edit (slurp file))]
+    (spit file text)
+    (run/load-text n text {:file (str file)})))
+
+(defn- incremental-outcomes [run]
+  (mapv #(mapv (juxt :id :outcome) (:mutants %)) (:reports run)))
+
+(deftest incremental-baseline-reuses-every-test-when-only-outcomes-are-missing
+  (with-incremental-project
+    (fn [root run]
+      (let [first-run (run {})]
+        (forget-incremental-outcomes! root)
+        (let [{:keys [baselines reports output]
+               :as second-run} (run {})]
+          (is (empty? baselines) "no baseline test runs though mutants still need to run")
+          (is (= [[0 2] [0 2]] (mapv (juxt :baseline-tests-run :baseline-tests-reused) reports)))
+          (is (= (incremental-outcomes first-run) (incremental-outcomes second-run)))
+          (is (str/includes? output "Baseline: 0 of 2 tests run again, the rest reused from the last run"))
+          (is (every? #(not (contains? % :covered)) reports))
+          (is (every? nat-int? (map :baseline-ms reports))))))))
+
+(deftest incremental-baseline-records-a-new-uncalled-definition-without-rerunning-tests
+  (with-incremental-project
+    (fn [root run]
+      (edit-incremental-file! root 'mutacio.fixtures.target-test #(-> % (str/replace "(target/label 1)" ":up") (str/replace "(target/label 0)" ":down")))
+      (run {})
+      (edit-incremental-file! root 'mutacio.fixtures.target #(str % "\n(defn never-called [x] (inc x))\n"))
+      (let [{:keys [baselines]
+             :as partial} (run {})
+            record (edn/read-string (slurp (io/file root "cache/.baseline.edn")))
+            fresh (run {:fresh true})]
+        (is (empty? baselines))
+        (is (contains? (get-in record [:covered :recorded]) ['mutacio.fixtures.target 'never-called]))
+        (is (= (incremental-outcomes fresh) (incremental-outcomes partial)))))))
+
+(deftest incremental-baseline-reruns-only-tests-that-call-the-changed-source
+  (with-incremental-project
+    (fn [root run]
+      (run {})
+      (edit-incremental-file! root 'mutacio.fixtures.target #(str % "\n; changed source\n"))
+      (let [{:keys [baselines reports]
+             :as partial} (run {})
+            fresh (run {:fresh true})]
+        (is (= [#{'mutacio.fixtures.target-test/labels}] baselines))
+        (is (= [[1 1] [1 1]] (mapv (juxt :baseline-tests-run :baseline-tests-reused) reports)))
+        (is (= (incremental-outcomes fresh) (incremental-outcomes partial)))))))
+
+(deftest incremental-baseline-reruns-tests-in-a-changed-test-file
+  (with-incremental-project
+    (fn [root run]
+      (run {})
+      (edit-incremental-file! root 'mutacio.fixtures.other-test #(str % "\n; changed test\n"))
+      (let [{:keys [baselines reports]} (run {})]
+        (is (= [#{'mutacio.fixtures.other-test/has-a-width}] baselines))
+        (is (= [[1 1] [1 1]] (mapv (juxt :baseline-tests-run :baseline-tests-reused) reports)))))))
+
+(deftest incremental-baseline-runs-a-new-test
+  (with-incremental-project
+    (fn [root run]
+      (run {})
+      (edit-incremental-file! root 'mutacio.fixtures.other-test #(str % "\n(deftest exact-width (is (= 80 (other/width))))\n"))
+      (let [{:keys [baselines reports]} (run {})]
+        (is (= [#{'mutacio.fixtures.other-test/has-a-width 'mutacio.fixtures.other-test/exact-width}] baselines))
+        (is (= [[2 1] [2 1]] (mapv (juxt :baseline-tests-run :baseline-tests-reused) reports)))
+        (is (zero? (get-in (second reports) [:totals :survived])))))))
+
+(deftest incremental-baseline-drops-a-removed-test
+  (with-incremental-project
+    (fn [root run]
+      (run {})
+      (ns-unmap 'mutacio.fixtures.other-test 'has-a-width)
+      (edit-incremental-file! root 'mutacio.fixtures.other-test #(str/replace % "(deftest has-a-width (is (number? (other/width))))" ""))
+      (let [{:keys [baselines reports]} (run {})
+            record (edn/read-string (slurp (io/file root "cache/.baseline.edn")))]
+        (is (empty? baselines))
+        (is (= [[0 1] [0 1]] (mapv (juxt :baseline-tests-run :baseline-tests-reused) reports)))
+        (is (not (contains? (get-in record [:covered :test-ms]) 'mutacio.fixtures.other-test/has-a-width)))
+        (is (not-any? #(contains? % 'mutacio.fixtures.other-test/has-a-width) (vals (get-in record [:covered :tests]))))))))
+
+(deftest incremental-baseline-fresh-runs-every-test
+  (with-incremental-project
+    (fn [_ run]
+      (run {})
+      (let [{:keys [baselines reports]} (run {:fresh true})]
+        (is (= [#{'mutacio.fixtures.target-test/labels 'mutacio.fixtures.other-test/has-a-width}] baselines))
+        (is (= [[2 0] [2 0]] (mapv (juxt :baseline-tests-run :baseline-tests-reused) reports)))))))
+
+(deftest incremental-baseline-changed-all-tests-option-runs-every-test
+  (with-incremental-project
+    (fn [_ run]
+      (run {})
+      (let [{:keys [baselines reports]} (run {:all-tests true})]
+        (is (= [#{'mutacio.fixtures.target-test/labels 'mutacio.fixtures.other-test/has-a-width}] baselines))
+        (is (= [[2 0] [2 0]] (mapv (juxt :baseline-tests-run :baseline-tests-reused) reports)))))))
+
+(deftest incremental-baseline-changed-test-namespaces-runs-every-selected-test
+  (with-incremental-project
+    (fn [_ run]
+      (run {})
+      (let [{:keys [baselines reports]} (run {:test-nss '[mutacio.fixtures.target-test]})]
+        (is (= [#{'mutacio.fixtures.target-test/labels}] baselines))
+        (is (= [[1 0] [1 0]] (mapv (juxt :baseline-tests-run :baseline-tests-reused) reports)))))))
+
+(deftest incremental-baseline-broken-record-warns-and-runs-every-test
+  (with-incremental-project
+    (fn [root run]
+      (run {})
+      (spit (io/file root "cache/.baseline.edn") "{:broken")
+      (forget-incremental-outcomes! root)
+      (let [{:keys [baselines output]} (run {})]
+        (is (= [#{'mutacio.fixtures.target-test/labels 'mutacio.fixtures.other-test/has-a-width}] baselines))
+        (is (re-find #"Warning: the baseline record .* could not be read" output))))))
+
+(deftest incremental-baseline-failed-partial-run-falls-back-to-every-test
+  (with-incremental-project
+    (fn [root run]
+      (run {})
+      (edit-incremental-file! root 'mutacio.fixtures.target #(str % "\n; changed source\n"))
+      (let [run-tests run/run-tests
+            failed (atom false)
+            {:keys [baselines reports output]} (with-redefs [run/run-tests (fn [& args]
+                                                                             (if (and (= 5 (count args)) (nil? (nth args 3)) (seq (nth args 2)) (compare-and-set! failed false true))
+                                                                               {:outcome :failed}
+                                                                               (apply run-tests args)))]
+                                                 (run {}))]
+        (is (= [#{'mutacio.fixtures.target-test/labels}
+                #{'mutacio.fixtures.target-test/labels 'mutacio.fixtures.other-test/has-a-width}] baselines))
+        (is (= [[2 0] [2 0]] (mapv (juxt :baseline-tests-run :baseline-tests-reused) reports)))
+        (is (str/includes? output "The partial baseline failed; running every test in a full baseline."))))))
+
+(deftest incremental-baseline-timed-out-partial-run-falls-back-to-every-test
+  (with-incremental-project
+    (fn [root run]
+      (run {})
+      (edit-incremental-file! root 'mutacio.fixtures.target #(str % "\n; changed source\n"))
+      (let [run-tests run/run-tests
+            timed-out (atom false)
+            {:keys [baselines reports]} (with-redefs [run/run-tests (fn [& args]
+                                                                      (if (and (= 5 (count args)) (nil? (nth args 3)) (seq (nth args 2)) (compare-and-set! timed-out false true))
+                                                                        {:outcome :timeout}
+                                                                        (apply run-tests args)))]
+                                          (run {}))]
+        (is (= 2 (count baselines)))
+        (is (= [[2 0] [2 0]] (mapv (juxt :baseline-tests-run :baseline-tests-reused) reports)))))))
+
+(deftest incremental-baseline-stuck-partial-run-falls-back-in-new-jvms
+  (with-incremental-project
+    (fn [root run]
+      (run {})
+      (edit-incremental-file! root 'mutacio.fixtures.target #(str % "\n; changed source\n"))
+      (let [run-tests run/run-tests
+            this-jvm @#'mutate/this-jvm
+            stop (atom false)
+            stuck (doto (Thread. ^Runnable #(while (not @stop) (Thread/sleep 10))) (.setDaemon true) (.start))]
+        (try
+          (let [{:keys [code output reports]}
+                (with-redefs [run/run-tests (fn [& args]
+                                              (if (and (= 5 (count args)) (nil? (nth args 3)) (seq (nth args 2)))
+                                                {:outcome :timeout
+                                                 :thread stuck}
+                                                (apply run-tests args)))
+                              mutate/this-jvm #(update (assoc (this-jvm) :dir (str root)) :classpath
+                                                       (fn [cp] (str (io/file root "src") File/pathSeparator (io/file root "test") File/pathSeparator cp)))]
+                  (run {}))]
+            (is (= 1 code) output)
+            (is (str/includes? output "The partial baseline got stuck; running a full baseline in a new JVM for each target."))
+            (is (= 2 (count (re-seq #"Baseline: 2 tests in 2 namespaces" output))))
+            (is (= [[2 0] [2 0]] (mapv (juxt :baseline-tests-run :baseline-tests-reused) reports)))
+            (is (every? #(<= 200 (:baseline-ms %)) reports)))
+          (finally
+            (reset! stop true)
+            (.join stuck 1000)))))))
+
+(deftest incremental-baseline-records-calls-into-a-source-that-is-not-a-target
+  (fixtures/with-temp-dir
+    (fn [root]
+      (with-shared-project "two-targets" root
+        (fn [run]
+          (edit-incremental-file! root 'mutacio.fixtures.target #(str/replace % "(defn label [x]" "(defn label [x] (mutacio.fixtures.other/width)"))
+          (run '[mutacio.fixtures.target] {:report (str (io/file root "target-report.edn"))})
+          (edit-incremental-file! root 'mutacio.fixtures.other #(str % "\n; changed helper\n"))
+          (let [[code output] (run '[mutacio.fixtures.target] {:report (str (io/file root "target-report.edn"))})
+                report (edn/read-string (slurp (io/file root "target-report.edn")))]
+            (is (= 0 code) output)
+            (is (= [2 0] ((juxt :baseline-tests-run :baseline-tests-reused) report)))))))))
+
+(deftest incremental-baseline-added-namespace-runs-every-test
+  (with-incremental-project
+    (fn [root run]
+      (run {})
+      (fixtures/write! root "src/mutacio/fixtures/added.clj" "(ns mutacio.fixtures.added)\n(defn answer [] 42)\n")
+      (fixtures/sample-ns 'mutacio.fixtures.added)
+      (try
+        (run/load-text 'mutacio.fixtures.added (slurp (io/file root "src/mutacio/fixtures/added.clj")))
+        (let [{:keys [baselines reports]} (run {})]
+          (is (= [#{'mutacio.fixtures.target-test/labels 'mutacio.fixtures.other-test/has-a-width}] baselines))
+          (is (= [[2 0] [2 0]] (mapv (juxt :baseline-tests-run :baseline-tests-reused) reports))))
+        (finally (remove-ns 'mutacio.fixtures.added))))))
+
+(deftest incremental-baseline-invalid-record-warns-and-runs-every-test
+  (with-incremental-project
+    (fn [root run]
+      (run {})
+      (let [file (io/file root "cache/.baseline.edn")]
+        (spit file (pr-str (assoc-in (edn/read-string (slurp file)) [:covered :test-ms] {:bad "time"}))))
+      (forget-incremental-outcomes! root)
+      (let [{:keys [baselines output]} (run {})]
+        (is (= 1 (count baselines)))
+        (is (str/includes? output "it holds no baseline record"))))))
+
+(deftest incremental-baseline-changed-fixture-source-reruns-every-test
+  (with-incremental-project
+    (fn [root run]
+      (edit-incremental-file! root 'mutacio.fixtures.target-test #(str % "\n(clojure.test/use-fixtures :once (fn [f] (target/label 1) (f)))\n"))
+      (run {})
+      (edit-incremental-file! root 'mutacio.fixtures.target #(str % "\n; changed fixture dependency\n"))
+      (let [{:keys [baselines reports]} (run {})]
+        (is (= [#{'mutacio.fixtures.target-test/labels 'mutacio.fixtures.other-test/has-a-width}] baselines))
+        (is (= [[2 0] [2 0]] (mapv (juxt :baseline-tests-run :baseline-tests-reused) reports)))))))
+
+(deftest incremental-baseline-changed-source-keeps-test-namespace-hooks
+  (with-incremental-project
+    (fn [root run]
+      (edit-incremental-file! root 'mutacio.fixtures.target-test #(str % "\n(defn test-ns-hook [] (clojure.test/test-vars [#'labels]))\n"))
+      (run {})
+      (edit-incremental-file! root 'mutacio.fixtures.target #(str % "\n; changed source with a hook\n"))
+      (let [{:keys [baselines reports]} (run {})
+            record (edn/read-string (slurp (io/file root "cache/.baseline.edn")))]
+        (is (= [#{'mutacio.fixtures.target-test/labels 'mutacio.fixtures.other-test/has-a-width}] baselines))
+        (is (true? (get-in record [:covered :hooked?])))
+        (is (= [[2 0] [2 0]] (mapv (juxt :baseline-tests-run :baseline-tests-reused) reports)))))))
+
+(deftest incremental-baseline-added-hook-runs-a-full-baseline
+  (with-incremental-project
+    (fn [root run]
+      (run {})
+      (edit-incremental-file! root 'mutacio.fixtures.target-test #(str % "\n(def hook-runs (atom 0))\n(defn test-ns-hook [] (swap! hook-runs inc) (clojure.test/test-vars [#'labels]))\n"))
+      (let [{:keys [baselines reports]} (run {})
+            record (edn/read-string (slurp (io/file root "cache/.baseline.edn")))]
+        (is (= [#{'mutacio.fixtures.target-test/labels 'mutacio.fixtures.other-test/has-a-width}] baselines))
+        (is (= [[2 0] [2 0]] (mapv (juxt :baseline-tests-run :baseline-tests-reused) reports)))
+        (is (true? (get-in record [:covered :hooked?])))
+        (is (pos? @@(ns-resolve 'mutacio.fixtures.target-test 'hook-runs)))))))
+
+(deftest incremental-baseline-removed-namespace-runs-every-test
+  (with-incremental-project
+    (fn [root run]
+      (let [n 'mutacio.fixtures.removed
+            file (io/file root (fixtures/project-path n))]
+        (fixtures/write! root (fixtures/project-path n) "(ns mutacio.fixtures.removed)\n(defn answer [] 42)\n")
+        (fixtures/sample-ns n)
+        (try
+          (run/load-text n (slurp file))
+          (run {})
+          (remove-ns n)
+          (.delete file)
+          (forget-incremental-outcomes! root)
+          (let [{:keys [baselines reports]} (run {})]
+            (is (= [#{'mutacio.fixtures.target-test/labels 'mutacio.fixtures.other-test/has-a-width}] baselines))
+            (is (= [[2 0] [2 0]] (mapv (juxt :baseline-tests-run :baseline-tests-reused) reports))))
+          (finally (when (find-ns n) (remove-ns n))))))))
+
+(deftest incremental-baseline-replaces-rerun-tests-calls-and-keeps-other-tests-times
+  (with-incremental-project
+    (fn [root run]
+      (run {})
+      (let [file (io/file root "cache/.baseline.edn")
+            before (edn/read-string (slurp file))]
+        (edit-incremental-file! root 'mutacio.fixtures.other-test #(str/replace % "(is (number? (other/width)))" "(is true)"))
+        (run {})
+        (let [after (edn/read-string (slurp file))]
+          (is (= (get-in before [:covered :test-ms 'mutacio.fixtures.target-test/labels])
+                 (get-in after [:covered :test-ms 'mutacio.fixtures.target-test/labels])))
+          (is (empty? (get-in after [:covered :tests ['mutacio.fixtures.other 'width]])))
+          (is (= #{'mutacio.fixtures.other-test/has-a-width 'mutacio.fixtures.target-test/labels}
+                 (set (keys (get-in after [:covered :test-ms]))))))))))
+
+(deftest incremental-baseline-key-failure-warns-and-runs-every-test
+  (with-incremental-project
+    (fn [root run]
+      (run {})
+      (forget-incremental-outcomes! root)
+      (let [{:keys [baselines output]} (with-redefs [cache/runner-version #(throw (java.io.IOException. "cannot read runner"))]
+                                         (run {}))]
+        (is (= [#{'mutacio.fixtures.target-test/labels 'mutacio.fixtures.other-test/has-a-width}] baselines))
+        (is (str/includes? output "Warning: the baseline key could not be made, so the run uses a full baseline: cannot read runner"))))))
+
 (deftest several-targets-share-one-baseline-and-skip-it-when-all-outcomes-are-cached
   (fixtures/with-temp-dir
     (fn [root]
@@ -2158,7 +2471,7 @@
             (let [[code mixed] (run targets {})]
               (is (= 1 code) mixed)
               (is (= 1 (count (re-seq #"Baseline:" mixed))))
-              (is (str/includes? mixed ", for mutacio.fixtures.target, mutacio.fixtures.other, to record"))
+              (is (str/includes? mixed "Baseline: 0 of 2 tests run again, the rest reused from the last run"))
               (is (str/includes? mixed "All 2 mutants come from the last run, so no test runs."))
               (is (str/includes? mixed "of mutacio.fixtures.other in 1 definition against 2 test namespaces, timeout")))
             (let [[code fresh] (run targets {:fresh true})]

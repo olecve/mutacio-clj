@@ -247,6 +247,9 @@ reuses them:
   kept. It trusts that those are still caught, so run once without it before a merge: that run checks them again.
 - **`--fresh`.** Runs every planted bug again and replaces the cache. It keeps the last run for the progress marks.
 
+The cache also keeps the baseline's calls and test times. After a small source or test edit, the next baseline reruns
+only the affected tests and says how many it reused; `--fresh` runs the full baseline too.
+
 Run one runner at a time on a target: each run writes the whole cache, so the last write wins.
 
 A plain run reuses an outcome only when the sources, the `-t` namespaces, the runner and `-a` and `--timeout` are the
@@ -305,11 +308,11 @@ namespace.
 
 The targets share one baseline. It records which tests call each function of every target and how long each test takes.
 The console names the targets it covers. If every target reuses all its outcomes under the same cache key, no baseline
-runs. After a source change, `--iterate` still runs the baseline, even when it reuses all outcomes. Each target starts
-its file guard from a new snapshot, so the reports of earlier targets do not stop the run. Files that the baseline
-rewrote with the same bytes may still be rewritten by each target. After a plain run hands the work to new JVMs, the
-command keeps its original guard. It checks before the first new JVM, after each new JVM ends, and before the next
-target starts. A change stops the whole run with exit 2.
+runs. After a source change, `--iterate` still prepares the incremental baseline, even when it reuses all outcomes. Each
+target starts its file guard from a new snapshot, so the reports of earlier targets do not stop the run. Files that the
+baseline rewrote with the same bytes may still be rewritten by each target. After a plain run hands the work to new
+JVMs, the command keeps its original guard. It checks before the first new JVM, after each new JVM ends, and before the
+next target starts. A change stops the whole run with exit 2.
 
 Only the command's JVM writes your reports and pages, once from each target's final result. Children write EDN reports
 in the cache folder and get no `--html`. A plain JVM that hands off writes no report or page. After a handoff, your

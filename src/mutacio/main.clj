@@ -81,23 +81,100 @@
                        :def-names def-names
                        :baseline? baseline?})))
 
+(defn- baseline-tests [old inputs test-nss]
+  (let [changed (set (keep (fn [[path hash]] (when (not= hash (get-in old [:files path])) path)) (:files inputs)))
+        changed-nss (set (keep (fn [[n path]] (when (changed path) n)) (:namespaces inputs)))
+        covered (:covered old)
+        affected (into #{} (mapcat (fn [[[n _] tests]] (when (changed-nss n) tests))) (:tests covered))
+        outside? (some (comp changed-nss first) (:reached-outside covered))
+        all (mapv symbol (run/test-vars-of test-nss))]
+    (if (or outside? (and (:hooked? covered) (seq changed)))
+      all
+      (filterv #(or (changed-nss (symbol (namespace %))) (affected %) (not (contains? (:test-ms covered) %))) all))))
+
+(defn- merge-baselines [old partial tests test-nss targets]
+  (let [current (set (map symbol (run/test-vars-of test-nss)))
+        kept (apply disj current tests)
+        previous (:covered old)
+        fresh (:covered partial)
+        calls (merge-with into (update-vals (:tests previous) #(set (filter kept %))) (:tests fresh))
+        times (merge (select-keys (:test-ms previous) kept) (:test-ms fresh))]
+    {:ms (max (:ms old) (:ms partial 0) (reduce + 0 (vals times)))
+     :covered {:tests calls
+               :recorded (or (:recorded fresh) (run/recordable-definitions targets))
+               :reached-outside (into (:reached-outside previous) (:reached-outside fresh))
+               :hooked? (:hooked? previous)
+               :test-count (count current)
+               :test-ms times}}))
+
+(defn- reusable-baseline [targets test-nss {:keys [cache-root root fresh]
+                                            :as options}]
+  (when cache-root
+    (try
+      (let [inputs (assoc-in (cache/baseline-inputs root test-nss options source-file) [:key :targets] (vec (sort (keys targets))))
+            file (cache/baseline-file cache-root)
+            old (when-not fresh (cache/read-baseline file))
+            hooked? (boolean (some #(contains? (ns-interns %) 'test-ns-hook) test-nss))
+            reusable? (and old (= (:key inputs) (:key old)) (= (:namespaces inputs) (:namespaces old))
+                           (= hooked? (get-in old [:covered :hooked?]))
+                           (or (not hooked?)
+                               (and (= (:files inputs) (:files old))
+                                    (= (set (map symbol (run/test-vars-of test-nss)))
+                                       (set (keys (get-in old [:covered :test-ms])))))))
+            runner-nss (set (map #(symbol (str "mutacio." (str/replace (.getName ^File %) #"\.clj$" ""))) (cache/runner-files)))
+            sources (keys (:namespaces inputs))
+            record-targets (merge (into {} (for [n sources
+                                                 :when (or (contains? targets n) (not (runner-nss n)))]
+                                             [n (mapv str (keys (ns-interns n)))]))
+                                  (into {} (for [[n defs] targets]
+                                             [n (distinct (concat defs (map str (keys (ns-interns n)))))])))]
+        {:inputs inputs
+         :file file
+         :old (when reusable? old)
+         :targets record-targets
+         :tests (when reusable? (baseline-tests old inputs test-nss))})
+      (catch Exception e
+        (println (str "Warning: the baseline key could not be made, so the run uses a full baseline: " (ex-message e)))))))
+
 (defn- shared-baseline
   "Run one baseline for `targets`, and keep its coverage and file guard for each target."
-  [targets test-nss {:keys [timeout guard-root cache cache-dir]}]
+  [targets test-nss {:keys [timeout guard-root cache cache-dir]
+                     :as options}]
   (let [cache-root (or cache-dir (some-> cache :file io/file .getParentFile))
         never-entered (when guard-root
                         (guard/skipped-dirs guard-root cache-root))
         before-baseline (when guard-root
                           (guard/snapshot guard-root (into never-entered (:folders guard/editor-files))))
-        _ (println (str "Baseline: " (counted (count (run/test-vars-of test-nss)) "test") " in "
-                        (counted (count test-nss) "namespace")
-                        (when (< 1 (count targets))
-                          (str ", for " (str/join ", " (keys targets))))
-                        ", to record which tests call each function …"))
-        _ (flush)
         baseline-start (System/nanoTime)
+        state (when (or cache-dir (:root cache))
+                (reusable-baseline targets test-nss (assoc options :cache-root cache-root :root (or (:root cache) guard-root "."))))
+        total (count (run/test-vars-of test-nss))
+        incremental? (some? (:old state))
+        rerun (if incremental? (count (:tests state)) total)
+        _ (if incremental?
+            (println (str "Baseline: " rerun " of " total " tests run again, the rest reused from the last run …"))
+            (println (str "Baseline: " (counted (count (run/test-vars-of test-nss)) "test") " in "
+                          (counted (count test-nss) "namespace")
+                          (when (< 1 (count targets))
+                            (str ", for " (str/join ", " (keys targets))))
+                          ", to record which tests call each function …")))
+        _ (flush)
+        discard-baseline! cache/discard-baseline!
+        partial (when (and incremental? (seq (:tests state)))
+                  (try
+                    (run/partial-baseline (:targets state) test-nss timeout (:tests state))
+                    (catch clojure.lang.ExceptionInfo e
+                      (when (::run/partial-baseline-stuck (ex-data e))
+                        (discard-baseline! (:file state)))
+                      (throw (ex-info (ex-message e) (assoc (ex-data e) :baseline-ms (Math/round (/ (- (System/nanoTime) baseline-start) 1e6))) e)))))
+        reuse? (and incremental? (or (empty? (:tests state)) partial))
         {:keys [ms retry-note]
-         :as baseline} (run/baseline targets test-nss timeout)
+         :as baseline} (if reuse?
+                         (merge-baselines (:old state) partial (:tests state) test-nss (:targets state))
+                         (do
+                           (when incremental? (println "The partial baseline failed; running every test in a full baseline."))
+                           (run/baseline (or (:targets state) targets) test-nss timeout)))
+        _ (when state (cache/write-baseline! (:file state) (:inputs state) baseline))
         baseline-ms (/ (- (System/nanoTime) baseline-start) 1e6)
         _ (when retry-note (println retry-note))
         _ (when ms
@@ -110,7 +187,9 @@
                      (let [skipped (guard/with-ignored never-entered git-ignored)]
                        (guard/start guard-root skipped before-baseline (guard/snapshot guard-root skipped)
                                     (some? git-ignored))))]
-    (assoc baseline :guard file-guard :baseline-ms (Math/round baseline-ms))))
+    (assoc baseline :guard file-guard :baseline-ms (Math/round baseline-ms)
+           :baseline-tests-run (if reuse? rerun total)
+           :baseline-tests-reused (if reuse? (- total rerun) 0))))
 
 (defn- write-target-report
   "Write the final EDN report and page of one target to the requested paths."
@@ -146,7 +225,7 @@
   [[mutate]] supplies `prepared` scope and cache data and a `baseline-result` shared by the
   targets, and `more-mutants?` says whether a later target has mutants left to run. A direct
   call prepares its own scope and runs a baseline when needed."
-  [target file source test-nss {:keys [defs since timeout report html all-tests cache fresh iterate guard-root prepared
+  [target file source test-nss {:keys [defs since timeout report html all-tests cache fresh iterate prepared
                                        baseline-result more-mutants? defer-output? load-ms]
                                 :as options}]
   (let [started (Instant/now)
@@ -163,9 +242,7 @@
          :as baseline}
         (when baseline?
           (or baseline-result
-              (shared-baseline {target def-names} test-nss {:timeout timeout
-                                                            :guard-root guard-root
-                                                            :cache cache})))
+              (shared-baseline {target def-names} test-nss options)))
         covered (when covered (run/target-coverage covered target))
         file-guard (some-> (:guard baseline) guard/reference)
         timeout-ms (when ms (or timeout (run/default-timeout-ms ms)))
@@ -230,7 +307,7 @@
                       (seq @plan-ms) (assoc :plan-ms @plan-ms :plan-stages @plan-stages)
                       (some? load-ms) (assoc :load-ms load-ms)
                       ; a target whose outcomes all come from the cache still ran beside the shared baseline
-                      (or baseline baseline-result) (assoc :baseline-ms (:baseline-ms (or baseline baseline-result))))
+                      (or baseline baseline-result) (merge (select-keys (or baseline baseline-result) [:baseline-ms :baseline-tests-run :baseline-tests-reused])))
                     (assoc :target target :tests test-nss :since since :exit (report/exit-code summary) :restarts []
                            :test-namespace-ms (run/test-namespace-ms (:test-ms covered))
                            :prepare-ms prepare-ms)
@@ -312,7 +389,7 @@
       (print-totals summaries))
     (:exit summary)))
 
-(declare this-jvm resume-target mutate-in-child run-child handoff-stop stuck-stop?)
+(declare this-jvm resume-target mutate-in-child mutate-in-children run-child handoff-stop stuck-stop?)
 
 (defn mutate
   "Mutate each of `targets`, found on the classpath, against `test-nss`, as [[mutate-source]] does, and return the exit code.
@@ -333,7 +410,8 @@
                      :as options}]
   (let [started (Instant/now)
         ; A stuck test can leave with-redefs active in this JVM while the handoff runs.
-        handoff-functions {:resume-target resume-target
+        handoff-functions {:mutate-in-children mutate-in-children
+                           :resume-target resume-target
                            :this-jvm this-jvm
                            :mutate-in-child mutate-in-child
                            :run-child run-child
@@ -342,94 +420,102 @@
                            :write-whole apply/write-whole}
         resume-target (:resume-target handoff-functions)
         this-jvm (:this-jvm handoff-functions)
+        mutate-in-children (:mutate-in-children handoff-functions)
         options (assoc options ::handoff-functions handoff-functions)
         files (mapv source-file targets)
         one-target? (= 1 (count targets))
         combined-report (combined-report-path report one-target?)
         guard-root (get options :guard-root ".")]
-    (run/with-instrument-recording
-      (fn []
-        (let [load-ms (load-namespaces targets test-nss)
-              jobs (mapv (fn [target file]
-                           (let [read-start (System/nanoTime)
-                                 source (slurp file)
-                                 read-ms (Math/round (/ (- (System/nanoTime) read-start) 1e6))
-                                 options (assoc options
-                                                :defs (concat (:defs options) (get (:defs-by-target options) target))
-                                                :load-ms (get load-ms target)
-                                                :report (when-not combined-report (output-file report target ".edn" one-target?))
-                                                :html (output-file html target ".html" one-target?)
-                                                :cache (cache/project-cache cache-dir "." target test-nss options)
-                                                :guard-root guard-root)
-                                 prepared (update (prepare-source file source options) :prepare-ms (fnil + 0) read-ms)]
-                             {:target target
-                              :file file
-                              :source source
-                              :options options
-                              :prepared prepared}))
-                         targets files)
-              _ (doseq [job jobs] (some-> job :prepared :message println))
-              baseline-result (when (some (comp :baseline? :prepared) jobs)
-                                (shared-baseline (into (array-map) (map (fn [{:keys [target prepared]}]
-                                                                          [target (:def-names prepared)])) jobs)
-                                                 test-nss (assoc options :guard-root guard-root)))
-              handoff-guard (atom (:guard baseline-result))
-              summaries (loop [[{:keys [target file source prepared]
-                                 job-options :options} & later] jobs
-                               done []
-                               handoff-mutant nil
-                               handoff-target nil]
-                          (if-not target
-                            done
-                            (let [_ (when-not handoff-mutant
-                                      (reset! handoff-guard (some-> (:guard baseline-result) guard/reference)))
-                                  in-children? (some? handoff-mutant)
-                                  child-options (assoc options
-                                                       :defs (:defs job-options)
-                                                       :report (:report job-options)
-                                                       :html (:html job-options)
-                                                       :handoff-guard @handoff-guard
-                                                       :handoff-mutant handoff-mutant
-                                                       :handoff-target handoff-target)
-                                  summary (if in-children?
-                                            (resume-target (this-jvm) target test-nss child-options true nil)
-                                            (mutate-source target file source test-nss
-                                                           (assoc job-options
-                                                                  :prepared prepared
-                                                                  :defer-output? true
-                                                                  :baseline-result baseline-result
-                                                                  :more-mutants? (some (comp seq :to-run :prepared) later))))
-                                  handoff? (and (not in-children?) (not (:in-child? options)) (stuck-stop? summary))
-                                  handoff-mutant (or handoff-mutant (when handoff? (:stuck-mutant summary)))
-                                  handoff-target (or handoff-target (when handoff? target))
-                                  summary (if handoff?
-                                            (resume-target (this-jvm) target test-nss
-                                                           (assoc child-options
-                                                                  :handoff-mutant handoff-mutant
-                                                                  :handoff-target handoff-target)
-                                                           true summary)
-                                            summary)
-                                  summary (with-meta summary
-                                            (assoc (meta summary)
-                                                   :output-options job-options
-                                                   :page-context (or (:page-context (meta summary))
-                                                                     {:target target
-                                                                      :file (apply/relative-path file)
-                                                                      :source source
-                                                                      :test-nss test-nss
-                                                                      :test-names (map report/test-name
-                                                                                       (run/test-vars-of test-nss))
-                                                                      :since (:since options)})))
-                                  done (conj done [target summary])]
-                              (if (and (= 2 (report/exit-code summary))
-                                       (or (not handoff-mutant) (= :files-changed (:stop-reason summary))))
-                                done
-                                (recur later done handoff-mutant handoff-target)))))]
+    (try
+      (run/with-instrument-recording
+        (fn []
+          (let [load-ms (load-namespaces targets test-nss)
+                jobs (mapv (fn [target file]
+                             (let [read-start (System/nanoTime)
+                                   source (slurp file)
+                                   read-ms (Math/round (/ (- (System/nanoTime) read-start) 1e6))
+                                   options (assoc options
+                                                  :defs (concat (:defs options) (get (:defs-by-target options) target))
+                                                  :load-ms (get load-ms target)
+                                                  :report (when-not combined-report (output-file report target ".edn" one-target?))
+                                                  :html (output-file html target ".html" one-target?)
+                                                  :cache (cache/project-cache cache-dir "." target test-nss options)
+                                                  :guard-root guard-root)
+                                   prepared (update (prepare-source file source options) :prepare-ms (fnil + 0) read-ms)]
+                               {:target target
+                                :file file
+                                :source source
+                                :options options
+                                :prepared prepared}))
+                           targets files)
+                _ (doseq [job jobs] (some-> job :prepared :message println))
+                baseline-result (when (some (comp :baseline? :prepared) jobs)
+                                  (shared-baseline (into (array-map) (map (fn [{:keys [target prepared]}]
+                                                                            [target (:def-names prepared)])) jobs)
+                                                   test-nss (assoc options :guard-root guard-root)))
+                handoff-guard (atom (:guard baseline-result))
+                summaries (loop [[{:keys [target file source prepared]
+                                   job-options :options} & later] jobs
+                                 done []
+                                 handoff-mutant nil
+                                 handoff-target nil]
+                            (if-not target
+                              done
+                              (let [_ (when-not handoff-mutant
+                                        (reset! handoff-guard (some-> (:guard baseline-result) guard/reference)))
+                                    in-children? (some? handoff-mutant)
+                                    child-options (assoc options
+                                                         :defs (:defs job-options)
+                                                         :report (:report job-options)
+                                                         :html (:html job-options)
+                                                         :handoff-guard @handoff-guard
+                                                         :handoff-mutant handoff-mutant
+                                                         :handoff-target handoff-target)
+                                    summary (if in-children?
+                                              (resume-target (this-jvm) target test-nss child-options true nil)
+                                              (mutate-source target file source test-nss
+                                                             (assoc job-options
+                                                                    :prepared prepared
+                                                                    :defer-output? true
+                                                                    :baseline-result baseline-result
+                                                                    :more-mutants? (some (comp seq :to-run :prepared) later))))
+                                    handoff? (and (not in-children?) (not (:in-child? options)) (stuck-stop? summary))
+                                    handoff-mutant (or handoff-mutant (when handoff? (:stuck-mutant summary)))
+                                    handoff-target (or handoff-target (when handoff? target))
+                                    summary (if handoff?
+                                              (resume-target (this-jvm) target test-nss
+                                                             (assoc child-options
+                                                                    :handoff-mutant handoff-mutant
+                                                                    :handoff-target handoff-target)
+                                                             true summary)
+                                              summary)
+                                    summary (with-meta summary
+                                              (assoc (meta summary)
+                                                     :output-options job-options
+                                                     :page-context (or (:page-context (meta summary))
+                                                                       {:target target
+                                                                        :file (apply/relative-path file)
+                                                                        :source source
+                                                                        :test-nss test-nss
+                                                                        :test-names (map report/test-name
+                                                                                         (run/test-vars-of test-nss))
+                                                                        :since (:since options)})))
+                                    done (conj done [target summary])]
+                                (if (and (= 2 (report/exit-code summary))
+                                         (or (not handoff-mutant) (= :files-changed (:stop-reason summary))))
+                                  done
+                                  (recur later done handoff-mutant handoff-target)))))]
           ;; Each file is written once the whole run ends, so no file the run writes changes the cache key or
           ;; the file guard of a later target that goes on in a new JVM.
-          (doseq [[_ summary] summaries]
-            (write-target-report summary (:output-options (meta summary))))
-          (finish-run summaries combined-report started one-target?))))))
+            (doseq [[_ summary] summaries]
+              (write-target-report summary (:output-options (meta summary))))
+            (finish-run summaries combined-report started one-target?))))
+      (catch clojure.lang.ExceptionInfo e
+        (if (::run/partial-baseline-stuck (ex-data e))
+          (do
+            (println "The partial baseline got stuck; running a full baseline in a new JVM for each target.")
+            (mutate-in-children (this-jvm) targets test-nss (assoc options :fresh true :baseline-retry-ms (:baseline-ms (ex-data e)) ::baseline-started started)))
+          (throw e))))))
 
 ;; One JVM for each target
 
@@ -694,7 +780,7 @@
   times. Other early stops end only that target, and the next target runs. A target that stops
   because a test changed a file stops the run, since every child works in the same folder."
   [jvm targets test-nss options]
-  (let [started (Instant/now)
+  (let [started (or (::baseline-started options) (Instant/now))
         one-target? (= 1 (count targets))
         combined-report (combined-report-path (:report options) one-target?)
         options (cond-> options combined-report (dissoc :report))
@@ -703,6 +789,8 @@
                                                          (assoc options :defs (concat (:defs options)
                                                                                       (get (:defs-by-target options) target)))
                                                          one-target? nil)
+                                  summary (cond-> summary
+                                            (:baseline-retry-ms options) (update :baseline-ms (fnil + 0) (:baseline-retry-ms options)))
                                   done (conj done [target summary])]
                               (if (= :files-changed (:stop-reason summary))
                                 (reduced done)

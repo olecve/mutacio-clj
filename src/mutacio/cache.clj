@@ -127,6 +127,12 @@
          (remove #(contains? never-hashed (str (.getName ^java.nio.file.Path % 0))))
          (map str))))
 
+(defn- source-files [root roots]
+  (->> (or (git-files root roots) (walked-files root roots))
+       (filter #(.isFile (io/file root %)))
+       distinct
+       sort))
+
 (defn sources-hash
   "Hash the path and the bytes of every file under `roots` of `root` that git sees, in path order.
 
@@ -134,13 +140,9 @@
   file counts."
   [root roots]
   (try
-    (let [root-path (.toPath (io/file root))]
-      (->> (or (git-files root roots) (walked-files root roots))
-           (filter #(.isFile (io/file root %)))
-           distinct
-           sort
-           (map (fn [path] [path (java.nio.file.Files/readAllBytes (.resolve root-path ^String path))]))
-           files-hash))
+    (->> (source-files root roots)
+         (map (fn [path] [path (java.nio.file.Files/readAllBytes (.toPath (io/file root path)))]))
+         files-hash)
     (catch Exception e
       (throw (ex-info (str "reading the sources under " root " failed: " (ex-message e)) {} e)))))
 
@@ -236,6 +238,77 @@
       (catch Exception e
         (warn (str "the cache " path " could not be written, so the run goes on without it: " (ex-message e)))
         (reset! file nil)))))
+
+(defn baseline-inputs
+  "Hash the baseline's source and test files separately from inputs that require every test again.
+
+  `namespace-file` resolves a loaded namespace to its classpath file. Unplaced files, including
+  resources and test projects, stay in the key: their readers cannot be inferred from calls."
+  [root test-nss options namespace-file]
+  (let [class-path (System/getProperty "java.class.path")
+        paths (source-files root (distinct (concat source-roots (classpath-roots class-path root))))
+        files (into (sorted-map) (map (fn [path] [(.getCanonicalPath (io/file root path))
+                                                  (java.nio.file.Files/readAllBytes (.toPath (io/file root path)))])) paths)
+        namespaces (into (sorted-map)
+                         (keep (fn [n]
+                                 (try
+                                   (let [path (.getCanonicalPath (io/file (namespace-file (ns-name n))))]
+                                     (when (contains? files path) [(ns-name n) path]))
+                                   (catch Exception _ nil))))
+                         (all-ns))
+        placed (set (vals namespaces))]
+    {:key {:version 1
+           :runner (runner-version)
+           :classpath class-path
+           :test-nss (vec test-nss)
+           :options (:options (run-key options))
+           :inputs (files-hash (remove (comp placed key) files))}
+     :namespaces namespaces
+     :files (update-vals (select-keys files placed) bytes-hash)}))
+
+(defn baseline-file [dir]
+  (io/file dir ".baseline.edn"))
+
+(defn- definition-key? [x]
+  (and (vector? x) (= 2 (count x)) (every? symbol? x)))
+
+(defn- baseline-entry? [{:keys [key namespaces files covered ms]}]
+  (and (map? key) (map? namespaces) (every? symbol? (keys namespaces)) (every? string? (vals namespaces))
+       (map? files) (every? string? (keys files)) (every? string? (vals files))
+       (number? ms) (<= 0 ms) (map? covered)
+       (map? (:tests covered))
+       (every? definition-key? (keys (:tests covered)))
+       (every? #(and (set? %) (every? qualified-symbol? %)) (vals (:tests covered)))
+       (every? #(and (set? (get covered %)) (every? definition-key? (get covered %))) [:recorded :reached-outside])
+       (boolean? (:hooked? covered)) (nat-int? (:test-count covered))
+       (map? (:test-ms covered)) (every? qualified-symbol? (keys (:test-ms covered)))
+       (every? #(and (number? %) (<= 0 %)) (vals (:test-ms covered)))))
+
+(defn read-baseline
+  "Read the baseline record, or ignore an unreadable record with a warning."
+  [file]
+  (when (.exists (io/file file))
+    (try
+      (let [entry (edn/read-string (slurp file))]
+        (if (baseline-entry? entry)
+          entry
+          (throw (ex-info "it holds no baseline record" {}))))
+      (catch Exception e
+        (warn (str "the baseline record " file " could not be read, so the run ignores it: " (ex-message e)))))))
+
+(defn write-baseline!
+  "Save a successful coverage record with its inputs, using the cache's safe write and warning."
+  [file inputs baseline]
+  (when (baseline-entry? (merge inputs (select-keys baseline [:covered :ms])))
+    (write-file! (atom file) (merge inputs (select-keys baseline [:covered :ms])) apply/write-whole)))
+
+(defn discard-baseline!
+  "Remove a record whose partial baseline got stuck, so the next run starts with every test."
+  [file]
+  (try
+    (java.nio.file.Files/deleteIfExists (.toPath (io/file file)))
+    (catch Exception e
+      (warn (str "the baseline record " file " could not be removed: " (ex-message e))))))
 
 (defn- write!
   "Write what the store holds to its file, with `last-run` as the last run's outcomes, unless an earlier write failed."
@@ -471,6 +544,7 @@
   [dir root target test-nss options]
   (when dir
     {:file (cache-file dir target)
+     :root root
      :make-key #(project-key root test-nss options)}))
 
 (defn with-progress
