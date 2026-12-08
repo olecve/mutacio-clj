@@ -1,11 +1,12 @@
 ---
 id: MC-0081
 title: "Keep a test that fakes a failed write away from the runner's own writes"
-status: Review
+status: Done
 labels: ["test"]
 created_date: "2026-12-04"
 updated_date: "2026-12-08"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/45
 ---
 
 ## Description
