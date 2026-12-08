@@ -1,6 +1,6 @@
 ---
 id: MC-0094
-title: "Cap the first stage at one second"
+title: "Limit the first stage to one second"
 status: Review
 labels: ["run", "performance"]
 priority: high
