@@ -2341,16 +2341,31 @@
     (fn [dir]
       (finding-only-in ["test"]
                        (fn []
-                         (let [property "mutacio.tests-selected"
-                               before (System/getProperty property)]
-                           (try
-                             (System/setProperty property "true")
-                             (let [output (with-out-str
-                                            (is (= 2 (mutate/run-cli ["mutacio.no-such-target" "-t" "mutacio.main-test"]
-                                                                     (str (io/file dir "applied.edn")) nil))))]
-                               (is (not (str/includes? output "Warning: -t leaves out"))))
-                             (finally
-                               (if before (System/setProperty property before) (System/clearProperty property))))))))))
+                         (let [output (with-out-str
+                                        (is (= 2 (mutate/run-cli ["mutacio.no-such-target" "-t" "mutacio.main-test"]
+                                                                 (str (io/file dir "applied.edn")) nil
+                                                                 {:tests-selected? true}))))]
+                           (is (not (str/includes? output "Warning: -t leaves out")))))))))
+
+;; A new JVM of a run has these properties, and the runner's own tests call run-cli in it.
+(deftest run-cli-ignores-the-child-properties-of-its-jvm
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [before (into {} (map (juxt identity #(System/getProperty %))) ["mutacio.child" "mutacio.tests-selected"])
+            seen (atom nil)]
+        (try
+          (System/setProperty "mutacio.child" "true")
+          (System/setProperty "mutacio.tests-selected" "true")
+          (with-redefs [mutate/mutate (fn [_ _ options] (reset! seen options) 0)
+                        mutate/found-targets (constantly ['a])]
+            (let [output (with-out-str
+                           (mutate/run-cli ["-t" "mutacio.main-test"] (str (io/file dir "applied.edn"))
+                                           (str (io/file dir "cache"))))]
+              (is (false? (:in-child? @seen)))
+              (is (str/includes? output "Warning: -t leaves out"))))
+          (finally
+            (doseq [[k v] before]
+              (if v (System/setProperty k v) (System/clearProperty k)))))))))
 
 (deftest generated-child-test-arguments-do-not-warn-about-left-out-tests
   (fixtures/with-temp-dir

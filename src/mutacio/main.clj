@@ -898,7 +898,7 @@
             ; the warning is only a hint, so a test folder that cannot be read does not stop a run that names its tests
             found (try (test-namespaces dirs regex) (catch Exception _ []))
             left-out (remove (set named) found)]
-        (when (and (seq left-out) (not (Boolean/getBoolean "mutacio.tests-selected")))
+        (when (and (seq left-out) (not (::tests-selected? options)))
           (println (str "Warning: -t leaves out " (counted (count left-out) "test namespace")
                         "; a gap may be one that a left-out test closes.")))
         named)
@@ -932,54 +932,61 @@
   start or stops early. --apply writes one mutant into the file and --restore puts the code back;
   each returns 0, or 2 when it cannot. A run does not start while a mutant is applied, so no
   outcome of applied code is cached. -h and --help print the usage and options and return 0
-  before any other argument is checked."
-  [args kept cache-dir]
-  (let [{:keys [options arguments errors summary]} (cli/parse-opts args cli-options)
+  before any other argument is checked.
+
+  `jvm` says what [[-main]] reads from the JVM's system properties: `in-child?` for a JVM that a run
+  started, and `tests-selected?` when its parent chose the test namespaces. A test that calls this
+  function in such a JVM does not take them on."
+  ([args kept cache-dir] (run-cli args kept cache-dir {}))
+  ([args kept cache-dir {:keys [in-child? tests-selected?]}]
+   (let [{:keys [options arguments errors summary]} (cli/parse-opts args cli-options)
         ;; The raw arguments also count, so help wins over an option that takes "--help" as its value.
-        help? (or (:help options) (some #{"-h" "--help"} args))
-        targets (mapv symbol arguments)
-        errors (when-not help? (into (vec errors) (usage-errors options targets)))]
-    (if (or help? (seq errors))
-      (do (println (str/join "\n" (concat errors [usage summary])))
-          (if help? 0 2))
-      (try
-        (cond
-          (:restore options) (do (println (apply/restore-mutant kept))
-                                 0)
+         help? (or (:help options) (some #{"-h" "--help"} args))
+         targets (mapv symbol arguments)
+         errors (when-not help? (into (vec errors) (usage-errors options targets)))]
+     (if (or help? (seq errors))
+       (do (println (str/join "\n" (concat errors [usage summary])))
+           (if help? 0 2))
+       (try
+         (cond
+           (:restore options) (do (println (apply/restore-mutant kept))
+                                  0)
           ; mutate: skip first: --apply takes exactly one target
-          (:apply options) (do (println (apply/apply-mutant (source-file (first targets)) (:apply options) kept))
-                               0)
-          (apply/applied-mutant kept) (throw (error/setup-error
-                                              (str "A mutant is still applied to "
-                                                   (-> kept apply/applied-mutant :file apply/relative-path)
-                                                   ". Put the code back with --restore before a run. If --restore"
-                                                   " cannot finish, delete " kept " once you have what you need"
-                                                   " from it.")))
-          :else (let [{:keys [targets defs-by-target]} (parse-targets targets)
-                      targets (or (not-empty targets) (found-targets (:src-dir options)))
-                      test-nss (run-test-namespaces options)
-                      run-options {:defs (:def options)
-                                   :defs-by-target defs-by-target
-                                   :since (:since options)
-                                   :timeout (:timeout options)
-                                   :report (:report options)
-                                   :html (:html options)
-                                   :all-tests (:all-tests options)
-                                   :show-test-output (:show-test-output options)
-                                   :fresh (:fresh options)
-                                   :iterate (:iterate options)
-                                   :cache-dir cache-dir
-                                   :in-child? (Boolean/getBoolean "mutacio.child")}]
-                  (if (:jvm-per-target options)
-                    (mutate-in-children (this-jvm) targets test-nss run-options)
-                    (binding [run/*show-test-output* (:show-test-output options)]
-                      (mutate targets test-nss run-options)))))
-        (catch Throwable e
-          (println (if (::error/setup (ex-data e)) (ex-message e) (str "The run failed: " e)))
-          2)))))
+           (:apply options) (do (println (apply/apply-mutant (source-file (first targets)) (:apply options) kept))
+                                0)
+           (apply/applied-mutant kept) (throw (error/setup-error
+                                               (str "A mutant is still applied to "
+                                                    (-> kept apply/applied-mutant :file apply/relative-path)
+                                                    ". Put the code back with --restore before a run. If --restore"
+                                                    " cannot finish, delete " kept " once you have what you need"
+                                                    " from it.")))
+           :else (let [{:keys [targets defs-by-target]} (parse-targets targets)
+                       targets (or (not-empty targets) (found-targets (:src-dir options)))
+                       test-nss (run-test-namespaces (assoc options ::tests-selected? tests-selected?))
+                       run-options {:defs (:def options)
+                                    :defs-by-target defs-by-target
+                                    :since (:since options)
+                                    :timeout (:timeout options)
+                                    :report (:report options)
+                                    :html (:html options)
+                                    :all-tests (:all-tests options)
+                                    :show-test-output (:show-test-output options)
+                                    :fresh (:fresh options)
+                                    :iterate (:iterate options)
+                                    :cache-dir cache-dir
+                                    :in-child? (boolean in-child?)}]
+                   (if (:jvm-per-target options)
+                     (mutate-in-children (this-jvm) targets test-nss run-options)
+                     (binding [run/*show-test-output* (:show-test-output options)]
+                       (mutate targets test-nss run-options)))))
+         (catch Throwable e
+           (println (if (::error/setup (ex-data e)) (ex-message e) (str "The run failed: " e)))
+           2))))))
 
 (defn -main
   "Run the command line `args` as [[run-cli]] does, and exit with its code."
   {:mutate/skip "it exits the JVM, so no test calls it, and run-cli holds what it does"}
   [& args]
-  (System/exit (run-cli args apply/applied-file (System/getProperty "mutacio.cache-dir" cache/default-dir))))
+  (System/exit (run-cli args apply/applied-file (System/getProperty "mutacio.cache-dir" cache/default-dir)
+                        {:in-child? (Boolean/getBoolean "mutacio.child")
+                         :tests-selected? (Boolean/getBoolean "mutacio.tests-selected")})))
