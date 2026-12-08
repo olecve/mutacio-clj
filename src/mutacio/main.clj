@@ -179,6 +179,7 @@
                              :else "")))
         plans (atom {})
         plan-ms (atom {})
+        plan-stages (atom {})
         progress (progress/start to-run (keep #(some->> (get reused (:id %)) (merge %)) selected))
         context {:target target
                  :file (str file)
@@ -189,6 +190,7 @@
                  :covered covered
                  :plans plans
                  :plan-ms plan-ms
+                 :plan-stages plan-stages
                  :guard file-guard
                  :more-mutants? more-mutants?
                  :on-result (fn [result]
@@ -224,7 +226,7 @@
         summary (-> (cond-> summary
                       stop-reason (assoc :stop-reason stop-reason :stuck-mutant stuck-mutant)
                       restore-error (assoc :restore-error restore-error)
-                      (seq @plan-ms) (assoc :plan-ms @plan-ms)
+                      (seq @plan-ms) (assoc :plan-ms @plan-ms :plan-stages @plan-stages)
                       (some? load-ms) (assoc :load-ms load-ms)
                       ; a target whose outcomes all come from the cache still ran beside the shared baseline
                       (or baseline baseline-result) (assoc :baseline-ms (:baseline-ms (or baseline baseline-result))))

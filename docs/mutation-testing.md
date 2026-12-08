@@ -99,9 +99,16 @@ the whole run is. The legend explains the marks. A planted bug that the cache al
 mark.
 
 The selected tests of a planted bug run fastest first, by their times in the baseline, so a fast test that catches it
-saves the slow ones. After the baseline, the console lists test namespaces that each take at least 20% of its time, at
-most five, slowest first. If none reaches 20%, it prints no list. The EDN report has all their times under
-`:test-namespace-ms`.
+saves the slow ones. The runner first checks a fast prefix without a mutation. Its budget is the larger of 1 second and
+10% of the selected tests' baseline time, with at least one namespace group. Groups stay whole for once-fixtures. Only a
+planted bug that passes this stage needs the full selected plan checked. A failed check falls back to every test. A
+check that stays stuck stops the target. The first bug that needs the full plan replays the prefix after the check, so
+its later tests see its own state. Later bugs run the remaining tests directly after a passing first stage. A survivor
+passes both stages. Identical ordered test lists share their check within a target and run. The EDN report keeps the
+total check time in `:plan-ms` and each stage's tests, time and reuse in `:plan-stages`.
+
+After the baseline, the console lists test namespaces that each take at least 20% of its time, at most five, slowest
+first. If none reaches 20%, it prints no list. The EDN report has all their times under `:test-namespace-ms`.
 
 The tests' output stays out of the console: `*out*`, `*err*`, `System.out` and `System.err`, including writes to the
 process streams from threads the tests start. A failing baseline shows its kept output. A failed recording's note shows
@@ -125,11 +132,12 @@ it shows the line before the swaps (`-`) once, and the line after each swap (`+`
 when the line is long. For more, read the page that `--html FILE` writes.
 
 The default timeout is 1.5 times the unmutated test time, plus 2 s. For selected tests, it uses the larger of their plan
-check and the sum of their times in the baseline. This gives tests whose time varies, such as tests that start JVMs,
-more room. A mutant that passes that limit gets one more run with three times as long, if its threads end within the
-half-second grace. The second run decides whether it was caught, passed, or still timed out. When a stuck mutant leaves
-work in this target or a later one, the run continues in child JVMs. `--timeout MS` sets an exact limit and gives a
-mutant no second run.
+check and the sum of their times in the baseline. The first stage uses its own time. Once the full plan is checked, the
+remaining tests get the full plan's limit. This gives tests whose time varies, such as tests that start JVMs, more room.
+A mutant that passes that limit gets one more run with three times as long, if its threads end within the half-second
+grace. The second run decides whether it was caught, passed, or still timed out. When a stuck mutant leaves work in this
+target or a later one, the run continues in child JVMs. `--timeout MS` sets an exact limit and gives a mutant no second
+run.
 
 The console and the page's source view say which planted bugs ran again. A timeout whose threads ended shows its limit
 and a larger value to try, such as "Its tests ran past 2400 ms. --timeout 7200 gives them more time." Run again with

@@ -546,43 +546,81 @@
                        (Thread/sleep left))
                      (seq (remove (set busy-before) (busy-threads watched)))))))))
 
-(defn test-plan
-  "Decide which tests the mutants of `def-name` run, and their timeout, before any of them is loaded.
+(def ^:private first-stage-min-ms 1000)
 
-  Return {:kind :subset :tests … :timeout-ms …} for the tests that called it, as symbols ordered by baseline time, {:kind
-  :uncovered} when the coverage pass saw no call of it, in a test or outside one, {:kind
-  :every} when every test must run, and {:kind :stuck} when the tests that call it keep running
-  past the timeout without any mutation. Every test runs when selection is off, when the
-  definition could not be recorded, when something called it outside a test, when a test
-  namespace orders its tests with `test-ns-hook`, when every test calls it anyway, and when its
-  tests fail on their own, since one may rely on what an earlier test left behind. That last
-  check runs once for each definition, on the unmutated namespace. The larger of its time and
-  the sum of the selected tests' baseline times sets the timeout unless one was given. When
-  `plan-ms` is given, record the check's whole milliseconds there by definition name."
-  [{:keys [target test-nss timeout-ms fixed-timeout? select? covered plans plan-ms]} def-name]
-  (let [{:keys [tests recorded reached-outside hooked? test-count]} covered
-        def-tests (ordered-tests (get tests def-name) (:test-ms covered))
-        ; the tests can run slower now than in this check, as tests that start JVMs do
-        baseline-ms (reduce + 0 (keep #(get-in covered [:test-ms %]) def-tests))
-        decide (fn []
-                 (cond
+(def ^:private first-stage-fraction 0.1)
+
+(defn- first-stage-tests
+  [tests test-ms]
+  (let [budget (max first-stage-min-ms (* first-stage-fraction (reduce + 0 (keep #(get test-ms %) tests))))]
+    (if (every? #(contains? test-ms %) tests)
+      (loop [[group & more] (partition-by namespace tests)
+             prefix []
+             ms 0]
+        (let [next-ms (+ ms (reduce + 0 (map test-ms group)))]
+          (if (and group (or (empty? prefix) (<= next-ms budget)))
+            (recur more (into prefix group) next-ms)
+            prefix)))
+      tests)))
+
+(defn- check-stage
+  [{:keys [target test-nss timeout-ms fixed-timeout? covered stage-checks plan-ms plan-stages]} def-name tests]
+  (let [cached (get (some-> stage-checks deref) tests)
+        checked (or cached
+                    (let [{:keys [outcome ms]
+                           :as run} (timed #(run-tests test-nss timeout-ms tests target))
+                          baseline-ms (reduce + 0 (keep #(get-in covered [:test-ms %]) tests))]
+                      (assoc (cond
+                               (stuck? run) {:kind :stuck}
+                               (= :passed outcome) {:kind :subset
+                                                    :tests tests
+                                                    :timeout-ms (if fixed-timeout? timeout-ms (default-timeout-ms (max ms baseline-ms)))}
+                               :else {:kind :every})
+                             :ms (Math/round (double ms)))))
+        ms (if cached 0 (:ms checked))]
+    (when stage-checks
+      (swap! stage-checks assoc tests checked))
+    (when plan-ms
+      (swap! plan-ms update def-name (fnil + 0) ms))
+    (when plan-stages
+      (swap! plan-stages update def-name (fnil conj []) {:tests tests
+                                                         :ms ms
+                                                         :reused? (boolean cached)
+                                                         :kind (:kind checked)}))
+    (dissoc checked :ms)))
+
+(defn test-plan
+  "Check the fast prefix of a definition's ordered tests before loading its first mutant.
+
+  Return :subset with the full ordered :tests and, for two stages, :first-stage. Keep namespace
+  groups whole for once-fixtures. Missing test times keep the plan in one stage. A failed check
+  falls back to :every; a check whose threads stay busy returns :stuck. Unrecorded definitions,
+  fixture calls, hooks and disabled selection use :every. No recorded calls means :uncovered.
+  Memoize by definition, and share checked ordered lists through the context's :stage-checks."
+  [{:keys [select? covered plans]
+    :as context} def-name]
+  (or (get @plans def-name)
+      (let [{:keys [tests recorded reached-outside hooked? test-count test-ms]} covered
+            tests (ordered-tests (get tests def-name) test-ms)
+            plan (cond
                    (or (not (contains? recorded def-name)) (contains? reached-outside def-name)) {:kind :every}
-                   (empty? def-tests) {:kind :uncovered}
-                   (or hooked? (not select?) (= test-count (count def-tests))) {:kind :every}
-                   :else (let [{:keys [outcome ms]
-                                :as run} (timed #(run-tests test-nss timeout-ms def-tests target))]
-                           (when plan-ms
-                             (swap! plan-ms assoc def-name (Math/round (double ms))))
-                           (cond
-                             (stuck? run) {:kind :stuck}
-                             (= :passed outcome) {:kind :subset
-                                                  :tests def-tests
-                                                  :timeout-ms (if fixed-timeout?
-                                                                timeout-ms
-                                                                (default-timeout-ms (max ms baseline-ms)))}
-                             :else {:kind :every}))))]
-    (or (get @plans def-name)
-        (get (swap! plans assoc def-name (decide)) def-name))))
+                   (empty? tests) {:kind :uncovered}
+                   (or hooked? (not select?) (= test-count (count tests))) {:kind :every}
+                   :else (let [prefix (first-stage-tests tests test-ms)
+                               checked (check-stage context def-name prefix)]
+                           (if (and (= :subset (:kind checked)) (not= prefix tests))
+                             (assoc checked :tests tests :first-stage checked)
+                             checked)))]
+        (swap! plans assoc def-name plan)
+        plan)))
+
+(defn- full-test-plan
+  [{:keys [plans]
+    :as context} def-name plan]
+  (or (:full-stage plan)
+      (let [checked (check-stage context def-name (:tests plan))]
+        (swap! plans assoc def-name (if (= :subset (:kind checked)) (assoc plan :full-stage checked) checked))
+        checked)))
 
 (defn recorded-plans
   "Return, for the report, the tests that the coverage pass `covered` saw call each of `def-names`, as sorted symbols.
@@ -642,7 +680,16 @@
       {:outcome :passed})
     (run-tests [own-ns] timeout-ms nil target test-nss)))
 
-(defn- run-mutant
+(defn- run-stage
+  [{:keys [target test-nss fixed-timeout?]} {:keys [tests timeout-ms]}]
+  (let [first-run (run-tests test-nss timeout-ms tests target)
+        first-stuck (stuck? first-run)
+        retry? (and (= :timeout (:outcome first-run)) (not fixed-timeout?) (not first-stuck))
+        limit (if retry? (* 3 timeout-ms) timeout-ms)
+        run (if retry? (run-tests test-nss limit tests target) first-run)]
+    (assoc run :stuck? (if retry? (stuck? run) first-stuck) :retried? retry? :timeout-ms limit)))
+
+(defn- run-mutant-stage
   "Apply a mutant, run the tests, restore the namespace, and return the mutant with its :outcome and :ms.
 
   The time runs from loading the mutant through restoring the original, rounded to whole milliseconds.
@@ -660,7 +707,7 @@
   the report can tell a far kill from a near one. A default timeout whose threads end within
   the grace gets one more run with three times the limit. That run decides the outcome and
   sets :retried? and :timeout-ms. A stuck run or an explicit timeout gets no retry."
-  [{:keys [target file test-nss timeout-ms fixed-timeout?]
+  [{:keys [target file timeout-ms active-plan continuation own-plan]
     :as context}
    {:keys [form-loc wrapper]
     :as mutant}]
@@ -673,8 +720,8 @@
                          (str (subs wrapper-text 0 start) form-text (subs wrapper-text (+ start (count original)))))
                        form-text))
         mutated-text (in-wrapper (forms/mutated-text mutant))
-        {:keys [kind tests]
-         :as plan} (test-plan context (:def mutant))
+        {:keys [kind]
+         :as plan} (or active-plan (test-plan context (:def mutant)))
         v (ns-resolve target (symbol (:def mutant)))
         load! (let [instrumented (instrumented? v)]
                 (fn [text]
@@ -690,18 +737,19 @@
                      (assoc mutant
                             :outcome load-result
                             :at-load? true)
-                     (let [mutant-timeout-ms (:timeout-ms plan timeout-ms)
-                           first-run (run-tests test-nss mutant-timeout-ms tests target)
-                           first-stuck (stuck? first-run)
-                           retry? (and (= :timeout (:outcome first-run)) (not fixed-timeout?) (not first-stuck))
-                           limit (if retry? (* 3 mutant-timeout-ms) mutant-timeout-ms)
+                     (let [first-run (run-stage context (assoc plan :timeout-ms (:timeout-ms plan timeout-ms)))
+                           continued? (and continuation (= :passed (:outcome first-run)))
+                           final-run (if continued? (run-stage context continuation) first-run)
                            {:keys [outcome killed-by]
-                            :as run} (if retry? (run-tests test-nss limit tests target) first-run)
-                           stuck (if retry? (stuck? run) first-stuck)
-                           own-ns (own-test-ns target test-nss)
+                            :as run} final-run
+                           stuck (:stuck? final-run)
+                           retry? (or (:retried? first-run) (:retried? final-run))
+                           limit (if (:retried? final-run) (:timeout-ms final-run)
+                                     (if (:retried? first-run) (:timeout-ms first-run) (:timeout-ms final-run)))
+                           own-ns (own-test-ns target (:test-nss context))
                            own-run (when (and own-ns (= :failed outcome) (not stuck) killed-by
                                               (not= own-ns (ns-of-test killed-by)))
-                                     (own-tests-run context own-ns tests limit))]
+                                     (own-tests-run context own-ns (:tests (or own-plan plan)) (:timeout-ms run)))]
                        (cond-> (assoc mutant
                                       :outcome (if (and (= :passed outcome) (= :uncovered kind)) :no-coverage outcome)
                                       :killed-by killed-by
@@ -715,6 +763,24 @@
                  (catch Throwable e
                    (assoc result :restore-error (ex-message e))))
                :ms (Math/round (/ (- (System/nanoTime) started) 1e6)))))))
+
+(defn- run-mutant
+  [context mutant]
+  (let [plan (test-plan context (:def mutant))
+        first-stage (:first-stage plan)
+        full-stage (:full-stage plan)
+        result (run-mutant-stage (cond-> (assoc context :active-plan (or first-stage plan) :own-plan plan)
+                                   full-stage (assoc :continuation (assoc full-stage :tests (vec (drop (count (:tests first-stage)) (:tests plan)))))) mutant)]
+    (if (and first-stage (not full-stage) (= :passed (:outcome result)) (not (:restore-error result)))
+      (let [full (full-test-plan context (:def mutant) plan)]
+        (if (= :stuck (:kind full))
+          (assoc mutant :plan-stuck? true)
+          ;; The check ran on the original definition. Replay the prefix on the mutant so the
+          ;; remaining tests see the state its earlier tests left behind.
+          (let [expanded (run-mutant-stage (assoc context :active-plan full :own-plan full) mutant)]
+            (cond-> (update expanded :ms + (:ms result))
+              (and (:retried? result) (not (:retried? expanded))) (assoc :retried? true :timeout-ms (:timeout-ms result))))))
+      result)))
 
 (def ^:private baseline-limit-ms 600000)
 
@@ -848,70 +914,72 @@
   [{:keys [guard more-mutants?]
     :as context}
    batch]
-  (loop [[mutant & more] batch
-         results []]
-    (if (nil? mutant)
-      {:results results}
-      (let [{:keys [stuck? restore-error plan-stuck? outcome]
-             :as result} (run-mutant context mutant)
-            changed (when (and guard (not plan-stuck?) (not= :unviable outcome))
-                      (guard/look guard))]
-        (cond
-          plan-stuck?
-          {:results results
-           :unreached (cons mutant more)
-           :stop-reason :plan-stuck
-           :stuck-mutant (:id mutant)
-           :stopped (str "the tests that call " (:def mutant) " keep running past the timeout without any mutation,"
-                         " and would disturb every later run. Fix them, or raise --timeout.")}
+  (let [context (update context :stage-checks #(or % (atom {})))]
+    (loop [[mutant & more] batch
+           results []]
+      (if (nil? mutant)
+        {:results results}
+        (let [{:keys [stuck? restore-error plan-stuck? outcome]
+               :as result} (run-mutant context mutant)
+              changed (when (and guard (not plan-stuck?) (not= :unviable outcome))
+                        (guard/look guard))]
+          (cond
+            plan-stuck?
+            {:results results
+             :unreached (cons mutant more)
+             :stop-reason :plan-stuck
+             :stuck-mutant (:id mutant)
+             :stopped (str "the tests that call " (:def mutant) " keep running past the timeout without any mutation,"
+                           " and would disturb every later run. Fix them, or raise --timeout.")}
 
-          changed
-          (do (when-let [on-forget (:on-forget context)]
-                (on-forget mutant))
-              (assoc (files-changed-stop guard result changed)
-                     :results results
-                     :unreached more))
+            changed
+            (do (when-let [on-forget (:on-forget context)]
+                  (on-forget mutant))
+                (assoc (files-changed-stop guard result changed)
+                       :results results
+                       :unreached more))
 
-          :else
-          (let [results (conj results result)]
-            (when-let [on-result (:on-result context)]
-              (on-result result))
-            (cond
-              (and stuck? (or (seq more) more-mutants?))
-              {:results results
-               :unreached more
-               :stop-reason :stuck
-               :stuck-mutant (:id result)
-               :restore-error restore-error
-               :stopped (str "the tests of the mutant at " (:row result) ":" (:col result) " " (:from result)
-                             " still run after the timeout, and would disturb every later run."
-                             " An endless loop in a mutant is expected and counts as caught."
-                             " Raise --timeout only if the tests are slow."
-                             (when restore-error
-                               (str "\nAlso, restoring " (:def result) " failed, so the namespace stays mutated: "
-                                    restore-error)))}
-              restore-error {:results results
-                             :unreached more
-                             :stop-reason :restore-error
-                             :restore-error restore-error
-                             :stopped (str "restoring " (:def result) " failed, so the namespace stays mutated: "
-                                           restore-error)}
-              :else (recur more results))))))))
+            :else
+            (let [results (conj results result)]
+              (when-let [on-result (:on-result context)]
+                (on-result result))
+              (cond
+                (and stuck? (or (seq more) more-mutants?))
+                {:results results
+                 :unreached more
+                 :stop-reason :stuck
+                 :stuck-mutant (:id result)
+                 :restore-error restore-error
+                 :stopped (str "the tests of the mutant at " (:row result) ":" (:col result) " " (:from result)
+                               " still run after the timeout, and would disturb every later run."
+                               " An endless loop in a mutant is expected and counts as caught."
+                               " Raise --timeout only if the tests are slow."
+                               (when restore-error
+                                 (str "\nAlso, restoring " (:def result) " failed, so the namespace stays mutated: "
+                                      restore-error)))}
+                restore-error {:results results
+                               :unreached more
+                               :stop-reason :restore-error
+                               :restore-error restore-error
+                               :stopped (str "restoring " (:def result) " failed, so the namespace stays mutated: "
+                                             restore-error)}
+                :else (recur more results)))))))))
 
 (defn run-all
   "Run the mutants of `selected` one batch at a time, each the mutants of one definition, as [[run-batch]] does.
 
   The run stops where a batch stops, and the mutants of the later batches are unreached."
   [context selected]
-  (loop [[batch & more] (partition-by :def selected)
-         results []]
-    (if (nil? batch)
-      {:results results}
-      (let [{:keys [stop-reason]
-             :as run} (run-batch (assoc context :more-mutants? (or (:more-mutants? context) (seq more))) batch)
-            results (into results (:results run))]
-        (if stop-reason
-          (assoc run
-                 :results results
-                 :unreached (concat (:unreached run) (apply concat more)))
-          (recur more results))))))
+  (let [context (update context :stage-checks #(or % (atom {})))]
+    (loop [[batch & more] (partition-by :def selected)
+           results []]
+      (if (nil? batch)
+        {:results results}
+        (let [{:keys [stop-reason]
+               :as run} (run-batch (assoc context :more-mutants? (or (:more-mutants? context) (seq more))) batch)
+              results (into results (:results run))]
+          (if stop-reason
+            (assoc run
+                   :results results
+                   :unreached (concat (:unreached run) (apply concat more)))
+            (recur more results)))))))

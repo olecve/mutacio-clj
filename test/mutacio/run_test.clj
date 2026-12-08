@@ -1660,3 +1660,212 @@
         (is (seq results))
         (is (every? #(nat-int? (:ms %)) results))
         (is (every? #(and (nat-int? (:ms %)) (<= 50 (:ms %))) results))))))
+
+(def ^:private staged-test-nss
+  '[mutacio.fixtures.fast-test mutacio.fixtures.slow-test mutacio.fixtures.target-test])
+
+(defn- with-staged-project
+  [f]
+  (fixtures/with-namespaces "staged-plan" (cons 'mutacio.fixtures.target staged-test-nss)
+    (fn []
+      (let [{:keys [covered]} (run/baseline 'mutacio.fixtures.target ["width"] staged-test-nss 10000)
+            context {:target 'mutacio.fixtures.target
+                     :file "target.clj"
+                     :test-nss staged-test-nss
+                     :timeout-ms 10000
+                     :select? true
+                     :covered (assoc covered :test-ms '{mutacio.fixtures.fast-test/a-number 600
+                                                        mutacio.fixtures.fast-test/b-number 600
+                                                        mutacio.fixtures.slow-test/exact-width 3000})
+                     :plans (atom {})
+                     :stage-checks (atom {})
+                     :plan-ms (atom {})
+                     :plan-stages (atom {})}
+            mutants (:selected (forms/scope (fixtures/target-of "staged-plan") {:defs ["width"]}))]
+        (reset! @(resolve 'mutacio.fixtures.target/events) [])
+        (f context mutants)))))
+
+(defn- quietly-run [context mutants]
+  (binding [*out* (java.io.StringWriter.)]
+    (run/run-all context mutants)))
+
+(deftest staged-plans-check-only-the-fast-prefix-for-fast-kills
+  (with-staged-project
+    (fn [context mutants]
+      (let [mutant (first (filter #(= :body (:swap %)) mutants))
+            result (quietly-run context [mutant])
+            stages (get @(:plan-stages context) "width")]
+        (is (= [:failed] (map :outcome (:results result))))
+        (is (= '[mutacio.fixtures.fast-test/a-number mutacio.fixtures.fast-test/b-number]
+               (:tests (first stages)))
+            "a once-fixture group stays whole even when it exceeds the budget")
+        (is (= 1 (count stages)))
+        (is (= [:fast-fixture [:fast 80] :fast-fixture [:fast nil]] @@(resolve 'mutacio.fixtures.target/events)))
+        (is (= (reduce + (map :ms stages)) (get @(:plan-ms context) "width")))))))
+
+(deftest staged-and-eager-plans-agree-on-slow-kills-and-survivors
+  (doseq [survive? [false true]]
+    (let [run-project (fn [eager?]
+                        (with-staged-project
+                          (fn [context mutants]
+                            (reset! @(resolve 'mutacio.fixtures.target/settings) {:survive? survive?})
+                            (let [run #(quietly-run context (concat mutants (filter (fn [m] (= :number (:swap m))) mutants)))
+                                  result (if eager? (with-redefs [run/first-stage-min-ms ##Inf] (run)) (run))]
+                              {:outcomes (mapv #(select-keys % [:id :outcome :killed-by :stuck? :own-tests-passed?]) (:results result))
+                               :events @@(resolve 'mutacio.fixtures.target/events)
+                               :stages (get @(:plan-stages context) "width")}))))
+          eager (run-project true)
+          staged (run-project false)]
+      (is (= (:outcomes eager) (:outcomes staged)))
+      (is (= [:failed (if survive? :passed :failed) (if survive? :passed :failed)] (map :outcome (:outcomes staged))))
+      (is (= 2 (count (:stages staged))) "the full check runs once, even for later passing mutants")
+      (is (= 1 (count (filter #{[:slow 80]} (:events staged)))) "only the full check runs the slow test without a mutation")
+      (is (= 2 (count (filter #{[:slow 81]} (:events staged)))) "the slow test decides the numeric mutant")
+      (is (= :fast-fixture (first (:events staged)))))))
+
+(deftest staged-plan-timeouts-use-the-stage-that-ran
+  (with-staged-project
+    (fn [context mutants]
+      (let [limits (atom [])
+            run-tests run/run-tests]
+        (with-redefs [run/run-tests (fn [& args]
+                                      (when (= 4 (count args)) (swap! limits conj [(nth args 2) (second args)]))
+                                      (apply run-tests args))]
+          (quietly-run context mutants))
+        (is (= [10000 3800 3800 10000 8300] (mapv second @limits)))
+        (is (= [2 2 2 3 3] (mapv (comp count first) @limits)))
+        (let [plan (get @(:plans context) "width")]
+          (is (= 3800 (get-in plan [:first-stage :timeout-ms])))
+          (is (= 8300 (get-in plan [:full-stage :timeout-ms]))))))))
+
+(deftest checked-stages-are-shared-by-ordered-list-within-a-run
+  (with-staged-project
+    (fn [context _]
+      (let [context (-> context
+                        (update-in [:covered :recorded] conj "other")
+                        (assoc-in [:covered :tests "other"] (get-in context [:covered :tests "width"])))
+            first-plan (run/test-plan context "width")
+            second-plan (run/test-plan context "other")]
+        (is (= first-plan second-plan))
+        (is (= [:fast-fixture [:fast 80]] @@(resolve 'mutacio.fixtures.target/events)))
+        (is (= 0 (get @(:plan-ms context) "other")))
+        (is (true? (get-in @(:plan-stages context) ["other" 0 :reused?])))
+        (is (= 1 (count @(:stage-checks context))))
+        (run/test-plan (assoc context :plans (atom {}) :stage-checks (atom {})) "width")
+        (is (= 2 (count (filter #{[:fast 80]} @@(resolve 'mutacio.fixtures.target/events)))) "a new run checks again")))))
+
+(deftest a-loop-in-the-lazy-full-check-is-a-stuck-plan
+  (doseq [eager? [true false]]
+    (with-staged-project
+      (fn [context mutants]
+        (reset! @(resolve 'mutacio.fixtures.target/settings) {:loop? true})
+        (try
+          (let [run #(quietly-run (assoc context :timeout-ms 100 :fixed-timeout? true)
+                                  (filter (fn [m] (= :number (:swap m))) mutants))
+                result (if eager? (with-redefs [run/first-stage-min-ms ##Inf] (run)) (run))]
+            (is (= :plan-stuck (:stop-reason result)))
+            (is (empty? (:results result)))
+            (is (= 1 (count (:unreached result)))))
+          (finally (reset! @(resolve 'mutacio.fixtures.target/release) true)))))))
+
+(deftest first-stage-budget-uses-the-larger-of-one-second-and-ten-percent
+  (let [split @#'run/first-stage-tests
+        tests '[a-test/a b-test/b c-test/c]]
+    (is (= '[a-test/a b-test/b] (split tests '{a-test/a 400
+                                               b-test/b 500
+                                               c-test/c 2000})))
+    (is (= '[a-test/a b-test/b] (split tests '{a-test/a 400
+                                               b-test/b 1500
+                                               c-test/c 18100})))
+    (is (= '[a-test/a] (split tests '{a-test/a 3000
+                                      b-test/b 4000
+                                      c-test/c 5000})))
+    (is (= tests (split tests '{a-test/a 10
+                                b-test/b 20})) "an unknown time keeps one stage")))
+
+(deftest checked-stage-memo-keeps-test-order
+  (with-staged-project
+    (fn [context _]
+      (let [check @#'run/check-stage
+            tests '[mutacio.fixtures.fast-test/a-number mutacio.fixtures.fast-test/b-number]]
+        (check context "one" tests)
+        (check context "two" (vec (reverse tests)))
+        (is (= 2 (count @(:stage-checks context))))
+        (is (= [false false] (mapv :reused? (concat (get @(:plan-stages context) "one") (get @(:plan-stages context) "two")))))))))
+
+(deftest unsafe-first-stage-falls-back-like-an-eager-plan
+  (let [run-project (fn [eager?]
+                      (fixtures/with-namespaces "state-between-tests"
+                        '[mutacio.fixtures.target mutacio.fixtures.target-test mutacio.fixtures.state-setup-test]
+                        (fn []
+                          (let [needs-state 'mutacio.fixtures.target-test/needs-state
+                                context {:target 'mutacio.fixtures.target
+                                         :file "target.clj"
+                                         :test-nss '[mutacio.fixtures.state-setup-test mutacio.fixtures.target-test]
+                                         :timeout-ms 10000
+                                         :select? true
+                                         :covered {:tests {"unused" #{needs-state}}
+                                                   :recorded #{"unused"}
+                                                   :test-count 3
+                                                   :test-ms {needs-state 10}}
+                                         :plans (atom {})
+                                         :plan-stages (atom {})}
+                                mutants (:selected (forms/scope (fixtures/target-of "state-between-tests") {:defs ["unused"]}))
+                                result (if eager? (with-redefs [run/first-stage-min-ms ##Inf] (quietly-run context mutants))
+                                           (quietly-run context mutants))]
+                            (is (= :every (:kind (get @(:plans context) "unused"))))
+                            (is (= [:every] (mapv :kind (get @(:plan-stages context) "unused"))))
+                            (mapv #(select-keys % [:id :outcome :killed-by]) (:results result))))))]
+    (is (= (run-project true) (run-project false)))
+    (is (every? #(= :passed (:outcome %)) (run-project false)) "no failure without a mutation counts as a kill")))
+
+(deftest either-unsafe-stage-falls-back-to-every-test
+  (doseq [unsafe [:unsafe-first? :unsafe-full?]]
+    (let [run-project (fn [eager?]
+                        (with-staged-project
+                          (fn [context mutants]
+                            (reset! @(resolve 'mutacio.fixtures.target/settings) {unsafe true
+                                                                                  :survive? true})
+                            (reset! @(resolve 'mutacio.fixtures.target/ready) false)
+                            (let [context (assoc context :test-nss '[mutacio.fixtures.target-test mutacio.fixtures.fast-test mutacio.fixtures.slow-test])
+                                  numeric (filter #(= :number (:swap %)) mutants)
+                                  run #(quietly-run context (concat numeric numeric))
+                                  result (if eager? (with-redefs [run/first-stage-min-ms ##Inf] (run)) (run))]
+                              (is (= :every (:kind (get @(:plans context) "width"))))
+                              (is (= :every (:kind (last (get @(:plan-stages context) "width")))))
+                              (mapv #(select-keys % [:id :outcome :killed-by]) (:results result))))))
+          staged (run-project false)]
+      (is (= (run-project true) staged))
+      (is (= [:passed :passed] (mapv :outcome staged))))))
+
+(deftest a-fixed-timeout-applies-to-both-stages-and-their-checks
+  (with-staged-project
+    (fn [context mutants]
+      (let [limits (atom [])
+            run-tests run/run-tests]
+        (with-redefs [run/run-tests (fn [& args]
+                                      (when (= 4 (count args)) (swap! limits conj (second args)))
+                                      (apply run-tests args))]
+          (quietly-run (assoc context :fixed-timeout? true :timeout-ms 1234) mutants))
+        (is (= [1234 1234 1234 1234 1234] @limits))))))
+
+(deftest a-timeout-in-the-remaining-stage-uses-the-full-limit-and-retry-rule
+  (doseq [fixed? [false true]]
+    (with-staged-project
+      (fn [context mutants]
+        (let [limits (atom [])
+              timed-out? (atom false)
+              run-tests run/run-tests
+              result (with-redefs [run/run-tests (fn [& args]
+                                                   (let [remaining? (and (= 4 (count args)) (= 1 (count (nth args 2))))]
+                                                     (when remaining? (swap! limits conj (second args)))
+                                                     (if (and remaining? (compare-and-set! timed-out? false true))
+                                                       {:outcome :timeout}
+                                                       (apply run-tests args))))]
+                       (quietly-run (cond-> context fixed? (assoc :fixed-timeout? true :timeout-ms 1234))
+                                    (concat mutants (filter #(= :number (:swap %)) mutants))))
+              last-result (last (:results result))]
+          (is (= (if fixed? :timeout :failed) (:outcome last-result)))
+          (is (= (if fixed? [1234] [8300 24900]) @limits))
+          (is (= (if fixed? 1234 24900) (:timeout-ms last-result)))
+          (is (= (when-not fixed? true) (:retried? last-result))))))))

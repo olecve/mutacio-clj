@@ -127,9 +127,25 @@ The selected tests run from fastest to slowest by their baseline times. `clojure
 namespace, with once-fixtures around each group. So the runner orders namespaces by the sum of their selected tests'
 times, then tests within each namespace by time. Ties use namespace or test names. A test with no recorded time runs
 last in its namespace, by name, and adds nothing to its namespace's total. A fast failure avoids running slower tests.
-The check of a selected plan without a mutation uses this same order. `-a`, and a plan that runs every test, run each
+The checks of a selected plan without a mutation use this same order. `-a`, and a plan that runs every test, run each
 test namespace as `clojure.test/run-tests` does, in the order of the test namespaces. Selection and timeouts do not
 change.
+
+A selected plan has a fast first stage and, when needed, a second stage. The first stage takes the first namespace
+groups whose baseline times fit the larger of 1 second and 10% of the full plan's time. It takes at least one group.
+Namespace groups stay whole for once-fixtures, even when the first group exceeds the budget. A plan with missing test
+times stays in one stage.
+
+The runner checks the first stage once without a mutation. A failure falls back to every test. A check whose threads
+stay stuck stops the target with `:plan-stuck`. Each mutant then runs the first stage. A failure there kills it. Only a
+mutant that passes needs the full plan checked without a mutation. That check uses the same fallback and stuck rules.
+The first mutant that needs it runs the full plan afterward. This replays its prefix because the check ran on the
+original definition and may have changed test state. Later mutants that pass the first stage run only the remaining
+tests, while the mutant stays loaded. A survivor passes both stages.
+
+Checks of identical ordered test lists are shared within a target and run. Their decision and timeout are reused,
+including a fallback to every test. A different order gets a separate check. This assumes repeatable tests, as sharing a
+check across the mutants of one definition already does.
 
 Evaluating a form replaces the function that `clojure.spec.test.alpha/instrument` wrapped. So when the function was
 instrumented before the mutant, the runner instruments it again after the mutant loads, and again after the original is
@@ -174,9 +190,11 @@ A stuck recording stops the run before another attempt. A recording past the def
 ### Timeouts
 
 A mutant's tests may run 1.5 times as long as the same tests ran without a mutation, plus 2 s. For every test, that time
-comes from the baseline. For a function's selected tests, it is the larger of their unmutated plan check and the sum of
-their times in the baseline. A test with no recorded time adds nothing to that sum, so the plan check still sets a lower
-bound. The baseline itself may take up to 10 minutes. `--timeout MS` replaces both limits with exactly MS.
+comes from the baseline. For the first stage of a function's selected tests, it is the larger of that stage's unmutated
+check and the sum of its tests' baseline times. After expansion, the full plan sets the limit in the same way. Each
+remaining-stage run gets that full limit. The first expanded mutant's replay also gets the full limit. A test with no
+recorded time adds nothing to that sum, so the plan check still sets a lower bound. The baseline itself may take up to
+10 minutes. `--timeout MS` replaces both limits with exactly MS.
 
 When a mutant passes the default limit and its threads end within the half-second grace, its tests run once more with
 three times that limit. The second run decides the outcome: a test failure kills it, a pass survives (or has no
@@ -290,8 +308,11 @@ back, rounded to whole milliseconds. A cached mutant has no `:ms`. When a baseli
 `:baseline-ms`, its full time in whole milliseconds, including retries. With no baseline, this key is absent. Each
 target report has `:prepare-ms` for reading its source and building its scope and cache data, and `:load-ms` for loading
 its namespace when the runner loads it, both in whole milliseconds. Its `:plan-ms` map gives each definition's name and
-the whole milliseconds of its selected tests' check without a mutation; definitions with no check in this run have no
-entry, and the key is absent when no check ran. The cache stores none of these times. One target with `-r run.edn` keeps
+the total whole milliseconds of its stage checks without a mutation. Its `:plan-stages` map gives each definition a
+vector in check order. Each entry has `:tests`, the ordered test symbols, `:ms`, the check time, `:kind`, the decision
+(`:subset`, `:every` or `:stuck`), and `:reused?`. A reused check has zero `:ms`; its time is charged to the definition
+that first checked the list. The entries' times sum to `:plan-ms`. Definitions with no stage check in this run have no
+entry. Both keys are absent when no check ran. The cache stores none of these times. One target with `-r run.edn` keeps
 this report at the top level.
 
 With several targets, a path that ends in `.edn` writes one file for the whole run. `:targets` is a vector of the target
