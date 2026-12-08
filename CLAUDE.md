@@ -109,6 +109,14 @@ ADRs are in `docs/adr/`, in the format its README describes: no author, Simplifi
 Good/Bad lists, Confirmation and Revisit when. New records start at ADR 0009. Never edit an accepted record's reasoning.
 A link outside the repository is pinned to a tag or a commit.
 
+## Timings
+
+A slow part of a run is found from its times, not by guessing. Each phase or repeated step of a run records its time in
+whole milliseconds in the EDN report: each mutant's `:ms`, `:baseline-ms`, `:plan-ms` and `:plan-stages` for each
+definition, and `:prepare-ms`, `:load-ms` and `:duration-ms` for each target. New logic that adds a phase or a repeated
+step, such as a check, a retry or a new JVM, records its time the same way. When it can take long, add it to the table
+"Where the time went" of `.github/scripts/mutation_summary.clj`. Times go in the report, not the console or the cache.
+
 ## Writing
 
 - Plain words and short sentences, one idea each. American spelling. No em-dashes.

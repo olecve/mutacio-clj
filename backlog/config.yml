@@ -18,6 +18,7 @@ definition_of_done:
   - "New logic has tests"
   - "A bug fix has a regression test that fails without the fix"
   - "The runner kills every mutant of the new code, or each one is skipped with a reason"
+  - "A new phase or repeated step of a run records its time in the EDN report"
   - "The tests, cljfmt, clj-kondo and prettier pass"
   - "The docs say what changed for users"
   - "After merge, mark the task Done with the PR link"
