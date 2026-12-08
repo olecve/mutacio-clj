@@ -1,12 +1,13 @@
 ---
 id: MC-0095
 title: "Read the child properties in -main only"
-status: Review
+status: Done
 labels: ["run", "bug"]
 priority: high
 created_date: "2026-12-08"
 updated_date: "2026-12-08"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/46
 ---
 
 ## Description
