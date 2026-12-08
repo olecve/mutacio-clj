@@ -775,7 +775,9 @@
           ;; remaining tests see the state its earlier tests left behind.
           (let [expanded (run-mutant-stage (assoc context :active-plan full :own-plan full) mutant)]
             (cond-> (update expanded :ms + (:ms result))
-              (and (:retried? result) (not (:retried? expanded))) (assoc :retried? true :timeout-ms (:timeout-ms result))))))
+              ; the run that decided the outcome keeps its own limit; the first stage's retry only marks it as retried
+              (and (:retried? result) (not (:retried? expanded))) (-> (assoc :retried? true)
+                                                                      (update :timeout-ms #(or % (:timeout-ms result))))))))
       result)))
 
 (def ^:private baseline-limit-ms 600000)

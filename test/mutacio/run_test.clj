@@ -1956,3 +1956,26 @@
             (is (= :failed (:outcome result)))
             (is (= 'mutacio.fixtures.fast-test/shared (:killed-by result)))
             (is (true? (:own-tests-passed? result)) (str "expanded: " expanded?))))))))
+
+;; A retried first stage marks the mutant as retried, but the timeout it records is the one of the run that decided it.
+(deftest an-expanded-run-keeps-its-own-timeout-after-a-retried-first-stage
+  (let [stage-runs (atom [{:outcome :passed
+                           :retried? true
+                           :timeout-ms 11400
+                           :ms 1}
+                          {:outcome :timeout
+                           :timeout-ms 8300
+                           :ms 2}])]
+    (with-redefs [run/test-plan (fn [& _] {:kind :subset
+                                           :tests '[a/one a/two]
+                                           :first-stage {:kind :subset
+                                                         :tests '[a/one]}})
+                  run/full-test-plan (fn [& _] {:kind :subset
+                                                :tests '[a/one a/two]})
+                  run/run-mutant-stage (fn [& _] (let [[run & more] @stage-runs]
+                                                   (reset! stage-runs more)
+                                                   run))]
+      (let [result (@#'run/run-mutant {} {:def "f"})]
+        (is (= :timeout (:outcome result)))
+        (is (:retried? result))
+        (is (= 8300 (:timeout-ms result)))))))
