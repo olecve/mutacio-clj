@@ -150,6 +150,7 @@
                                        baseline-result more-mutants? defer-output? load-ms]
                                 :as options}]
   (let [started (Instant/now)
+        forget! (get-in options [::handoff-functions :forget!] cache/forget!)
         {:keys [defs-in-scope loaded-once const-defs other-forms selected ignored store def-names baseline?
                 reused to-run message prepare-ms]}
         (or prepared (prepare-source file source {:defs defs
@@ -196,7 +197,7 @@
                  :on-result (fn [result]
                               (cache/record! store result @plans note)
                               (progress/record! progress result))
-                 :on-forget #(cache/forget! store %)}
+                 :on-forget #(forget! store %)}
         {:keys [results unreached stopped stop-reason stuck-mutant restore-error]} (run/run-all context to-run)
         _ (progress/finish! progress)
         fresh-results (into {} (map (juxt :id identity)) results)
@@ -311,7 +312,7 @@
       (print-totals summaries))
     (:exit summary)))
 
-(declare this-jvm resume-target stuck-stop?)
+(declare this-jvm resume-target mutate-in-child run-child handoff-stop stuck-stop?)
 
 (defn mutate
   "Mutate each of `targets`, found on the classpath, against `test-nss`, as [[mutate-source]] does, and return the exit code.
@@ -331,6 +332,17 @@
   [targets test-nss {:keys [cache-dir report html]
                      :as options}]
   (let [started (Instant/now)
+        ; A stuck test can leave with-redefs active in this JVM while the handoff runs.
+        handoff-functions {:resume-target resume-target
+                           :this-jvm this-jvm
+                           :mutate-in-child mutate-in-child
+                           :run-child run-child
+                           :handoff-stop handoff-stop
+                           :forget! cache/forget!
+                           :write-whole apply/write-whole}
+        resume-target (:resume-target handoff-functions)
+        this-jvm (:this-jvm handoff-functions)
+        options (assoc options ::handoff-functions handoff-functions)
         files (mapv source-file targets)
         one-target? (= 1 (count targets))
         combined-report (combined-report-path report one-target?)
@@ -587,6 +599,7 @@
   [jvm target test-nss {:keys [cache-dir]
                         :as options} _one-target?]
   (let [started (Instant/now)
+        run-child (get-in options [::handoff-functions :run-child] run-child)
         cache-dir (or cache-dir cache/default-dir)
         in-cache (io/file cache-dir "reports" (str target ".edn"))
         ; a cache folder that cannot be written only turns the cache off, so the report goes elsewhere then
@@ -626,14 +639,17 @@
   The stuck mutant of the handoff, whose thread still runs, changed the files, so its cached
   outcome goes from the cache of its own target, as a stop in one JVM drops it, and the next run
   tries it again. The stop is marked in its metadata, so it is not checked a second time."
-  [summary target {:keys [handoff-guard handoff-mutant handoff-target cache-dir]}]
+  [summary target {:keys [handoff-guard handoff-mutant handoff-target cache-dir]
+                   :as options}]
   (when-let [changed (some-> handoff-guard guard/look)]
     (let [stop (run/files-changed-stop handoff-guard {:id handoff-mutant
                                                       :stuck? true} changed)]
       (when cache-dir
-        (cache/forget! {:entry (atom {})
-                        :file (atom (cache/cache-file cache-dir (or handoff-target target)))}
-                       {:id handoff-mutant}))
+        (let [forget! (get-in options [::handoff-functions :forget!] cache/forget!)]
+          (forget! {:entry (atom {})
+                    :write-whole (get-in options [::handoff-functions :write-whole] apply/write-whole)
+                    :file (atom (cache/cache-file cache-dir (or handoff-target target)))}
+                   {:id handoff-mutant})))
       (println (str "\nStopped early: " (:stopped stop)))
       (vary-meta (merge summary stop {:exit 2}) assoc ::guard-stop true))))
 
@@ -643,30 +659,32 @@
   Start from `summary` when this JVM already ran the target. Each replacement reuses the cache,
   also after --fresh. Only the last child's report supplies the final outcomes."
   [jvm target test-nss options one-target? summary]
-  (loop [summary (or summary
-                     (some-> (handoff-stop {:totals no-totals
-                                            :target target
-                                            :tests test-nss
-                                            :since (:since options)}
-                                           target
-                                           options)
-                             (report/with-duration (Instant/now)))
-                     (mutate-in-child jvm target test-nss options one-target?))
-         restarts []]
-    (let [summary (if (::guard-stop (meta summary))
-                    summary
-                    (or (handoff-stop summary target options) summary))
-          no-progress? (and (stuck-stop? summary) (= (:stuck-mutant summary) (peek restarts)))]
-      (if (and (stuck-stop? summary) (not no-progress?) (< (count restarts) max-target-restarts))
-        (recur (mutate-in-child jvm target test-nss (dissoc options :fresh) one-target?)
-               (conj restarts (:stuck-mutant summary)))
-        (let [summary (cond-> (assoc summary :restarts restarts)
-                        no-progress? (assoc :exit 2
-                                            :stopped (str "the run made no progress: two JVMs in a row stopped at stuck"
-                                                          " mutant " (:stuck-mutant summary) ". The cache could not be"
-                                                          " written, or its outcomes could not be reused.")))]
-          (when no-progress? (println (str "\nStopped early: " (:stopped summary))))
-          summary)))))
+  (let [mutate-in-child (get-in options [::handoff-functions :mutate-in-child] mutate-in-child)
+        handoff-stop (get-in options [::handoff-functions :handoff-stop] handoff-stop)]
+    (loop [summary (or summary
+                       (some-> (handoff-stop {:totals no-totals
+                                              :target target
+                                              :tests test-nss
+                                              :since (:since options)}
+                                             target
+                                             options)
+                               (report/with-duration (Instant/now)))
+                       (mutate-in-child jvm target test-nss options one-target?))
+           restarts []]
+      (let [summary (if (::guard-stop (meta summary))
+                      summary
+                      (or (handoff-stop summary target options) summary))
+            no-progress? (and (stuck-stop? summary) (= (:stuck-mutant summary) (peek restarts)))]
+        (if (and (stuck-stop? summary) (not no-progress?) (< (count restarts) max-target-restarts))
+          (recur (mutate-in-child jvm target test-nss (dissoc options :fresh) one-target?)
+                 (conj restarts (:stuck-mutant summary)))
+          (let [summary (cond-> (assoc summary :restarts restarts)
+                          no-progress? (assoc :exit 2
+                                              :stopped (str "the run made no progress: two JVMs in a row stopped at stuck"
+                                                            " mutant " (:stuck-mutant summary) ". The cache could not be"
+                                                            " written, or its outcomes could not be reused.")))]
+            (when no-progress? (println (str "\nStopped early: " (:stopped summary))))
+            summary))))))
 
 (defn mutate-in-children
   "Mutate each of `targets` against `test-nss` in a JVM of its own, one after the other, and return the exit code.

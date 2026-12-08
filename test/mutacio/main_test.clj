@@ -2532,9 +2532,11 @@
 (defn- run-restart-project
   ([dir args] (run-restart-project dir args "run.edn"))
   ([dir args report-path]
+   (run-restart-project dir args report-path "middle-loop"))
+  ([dir args report-path project]
    (doseq [n two-targets]
      (fixtures/write! dir (fixtures/project-path n)
-                      (fixtures/project-file "middle-loop" (fixtures/project-path n))))
+                      (fixtures/project-file project (fixtures/project-path n))))
    (let [jvm (assoc (@#'mutate/this-jvm)
                     :classpath (str/join File/pathSeparator
                                          [(io/file dir "src") (io/file dir "test")
@@ -2557,6 +2559,43 @@
         :pid pid
         :report (when (.isFile report-file) (edn/read-string (slurp report-file)))}
        (finally (.destroyForcibly process))))))
+
+(deftest a-stuck-test-keeps-its-runner-stubs-out-of-the-handoff-and-cache
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [{:keys [exit out pid report]} (run-restart-project dir ["mutacio.fixtures.target" "mutacio.fixtures.other" "--fresh"] "run.edn" "handoff-redefs")
+            [target other] (:targets report)
+            file (io/file dir ".mutate-cache/mutacio.fixtures.target.edn")
+            cached (when (.isFile file) (edn/read-string (slurp file)))]
+        (is (= 0 exit) out)
+        (is (every? #(nil? (:stopped %)) [target other]))
+        (is (= '[mutacio.fixtures.target mutacio.fixtures.other] (mapv :target (:targets report))))
+        (is (= ["done?/3:16/body->nil" "done?/3:16/true->false"] (:restarts target)))
+        (is (= [3 1] (mapv #(get-in % [:totals :mutants]) [target other])))
+        (is (= [:timeout :timeout :killed] (mapv :outcome (:mutants target))))
+        (is (some? cached))
+        (is (= (set (map :id (:mutants target))) (set (keys (:results cached)))))
+        (is (str/includes? out "Reused the last run's outcome for 2 of 3 mutants"))
+        (is (not (str/includes? out "disk full")))
+        (is (re-find #"Later mutant ran in JVM \d+" out))
+        (is (not (str/includes? out (str "Later mutant ran in JVM " pid))))))))
+
+(deftest a-handoff-file-change-keeps-test-stubs-out-of-cache-removal
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (spit (io/file dir "change-during-handoff") "change a file in the child's baseline")
+      (let [{:keys [exit out report]} (run-restart-project dir ["mutacio.fixtures.target" "mutacio.fixtures.other"] "run.edn" "handoff-redefs")
+            [target] (:targets report)
+            file (io/file dir ".mutate-cache/mutacio.fixtures.target.edn")
+            cached (when (.isFile file) (edn/read-string (slurp file)))]
+        (is (= 2 exit) out)
+        (is (= :files-changed (:stop-reason target)))
+        (is (str/includes? (str (:stopped target)) "changed.txt"))
+        (is (= 1 (count (:targets report))))
+        (is (some? cached))
+        (is (not (contains? (:results cached) "done?/3:16/body->nil")))
+        (is (contains? (:results cached) "done?/3:16/true->false"))
+        (is (not (str/includes? out "disk full")))))))
 
 (def ^:private middle-loop-targets
   ["mutacio.fixtures.target/before" "mutacio.fixtures.target/loop1" "mutacio.fixtures.target/after"])

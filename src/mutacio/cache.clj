@@ -226,21 +226,21 @@
   "Write `data` to the path in the atom `file`, unless an earlier write failed and left it nil.
 
   A write that fails prints one warning, and the run goes on without the cache."
-  [file data]
+  [file data write-whole]
   (when-let [path @file]
     (try
       (io/make-parents path)
-      (apply/write-whole path (binding [*print-length* nil
-                                        *print-level* nil]
-                                (pr-str data)))
+      (write-whole path (binding [*print-length* nil
+                                  *print-level* nil]
+                          (pr-str data)))
       (catch Exception e
         (warn (str "the cache " path " could not be written, so the run goes on without it: " (ex-message e)))
         (reset! file nil)))))
 
 (defn- write!
   "Write what the store holds to its file, with `last-run` as the last run's outcomes, unless an earlier write failed."
-  [{:keys [file entry]} last-run tests]
-  (write-file! file (assoc @entry :last-run last-run :last-run-tests tests)))
+  [{:keys [file entry write-whole]} last-run tests]
+  (write-file! file (assoc @entry :last-run last-run :last-run-tests tests) write-whole))
 
 (def ^:private gap-outcomes
   "The outcomes, as the report names them, that are test gaps."
@@ -307,6 +307,8 @@
                :else :start-over)
         resume? (= :resume mode)]
     {:file (atom file)
+     ; Tests can replace the writer's var while this store records outcomes.
+     :write-whole apply/write-whole
      :iterate iterate
      :mode mode
      :key key
@@ -430,13 +432,14 @@
   --fresh or one that starts over, whose store holds none of the file's outcomes. When the file
   holds no outcome of the mutant, or is missing or no cache that [[open!]] would read, nothing
   is written."
-  [{:keys [entry file]} {:keys [id place]}]
+  [{:keys [entry file write-whole]
+    :or {write-whole apply/write-whole}} {:keys [id place]}]
   (let [held? (fn [[result-id result]] (or (= id result-id) (= place (:place result))))
         on-disk (when-let [path @file]
                   (try (checked-entry path) (catch Exception _ nil)))]
     (swap! entry update :results #(into {} (remove held?) %))
     (when (some held? (:results on-disk))
-      (write-file! file (update on-disk :results #(into {} (remove held?) %))))))
+      (write-file! file (update on-disk :results #(into {} (remove held?) %)) write-whole))))
 
 (defn finish!
   "Save the reported outcomes `last-run`, their tests, and the test `plans` the report used.

@@ -5,6 +5,7 @@
    [clojure.java.shell :as shell]
    [clojure.string :as str]
    [clojure.test :refer [deftest is]]
+   [mutacio.apply :as apply]
    [mutacio.cache :as cache]
    [mutacio.fixtures :as fixtures]
    [mutacio.forms :as forms]))
@@ -595,6 +596,33 @@
           :place place
           :outcome :failed}
          more))
+
+(deftest record-keeps-the-writer-from-before-tests-replaced-its-var
+  (with-old-cache
+    (fn [file]
+      (let [store (open file {:make-key (key-of "s2")})]
+        (with-redefs [apply/write-whole (fn [& _] (throw (java.io.IOException. "disk full")))]
+          (cache/record! store (outcome "f/1" "p1") {} nil))
+        (is (= :failed (get-in (read-cache file) [:results "f/1" :outcome])))
+        (is (= file @(:file store)))))))
+
+(deftest finish-keeps-the-writer-from-before-tests-replaced-its-var
+  (with-old-cache
+    (fn [file]
+      (let [store (open file {:make-key (key-of "s1")})]
+        (with-redefs [apply/write-whole (fn [& _] (throw (java.io.IOException. "disk full")))]
+          (cache/finish! store {"p1" :timeout} {}))
+        (is (= {"p1" :timeout} (:last-run (read-cache file))))
+        (is (= file @(:file store)))))))
+
+(deftest forget-keeps-the-writer-from-before-tests-replaced-its-var
+  (with-old-cache
+    (fn [file]
+      (let [store (open file {:make-key (key-of "s1")})]
+        (with-redefs [apply/write-whole (fn [& _] (throw (java.io.IOException. "disk full")))]
+          (cache/forget! store (mutant "f/1:2/if->if-not" "p2")))
+        (is (= (dissoc old-results "f/1:2/if->if-not") (:results (read-cache file))))
+        (is (= file @(:file store)))))))
 
 (deftest cache-reuses-second-run-outcomes-with-their-limits
   (fixtures/with-temp-dir
