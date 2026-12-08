@@ -546,43 +546,75 @@
                        (Thread/sleep left))
                      (seq (remove (set busy-before) (busy-threads watched)))))))))
 
-(defn test-plan
-  "Decide which tests the mutants of `def-name` run, and their timeout, before any of them is loaded.
+(def ^:private first-stage-min-ms 1000)
 
-  Return {:kind :subset :tests … :timeout-ms …} for the tests that called it, as symbols ordered by baseline time, {:kind
-  :uncovered} when the coverage pass saw no call of it, in a test or outside one, {:kind
-  :every} when every test must run, and {:kind :stuck} when the tests that call it keep running
-  past the timeout without any mutation. Every test runs when selection is off, when the
-  definition could not be recorded, when something called it outside a test, when a test
-  namespace orders its tests with `test-ns-hook`, when every test calls it anyway, and when its
-  tests fail on their own, since one may rely on what an earlier test left behind. That last
-  check runs once for each definition, on the unmutated namespace. The larger of its time and
-  the sum of the selected tests' baseline times sets the timeout unless one was given. When
-  `plan-ms` is given, record the check's whole milliseconds there by definition name."
-  [{:keys [target test-nss timeout-ms fixed-timeout? select? covered plans plan-ms]} def-name]
-  (let [{:keys [tests recorded reached-outside hooked? test-count]} covered
-        def-tests (ordered-tests (get tests def-name) (:test-ms covered))
-        ; the tests can run slower now than in this check, as tests that start JVMs do
-        baseline-ms (reduce + 0 (keep #(get-in covered [:test-ms %]) def-tests))
-        decide (fn []
-                 (cond
+(def ^:private first-stage-fraction 0.1)
+
+(defn- first-stage-tests
+  [tests test-ms]
+  (let [budget (max first-stage-min-ms (* first-stage-fraction (reduce + 0 (keep #(get test-ms %) tests))))]
+    (if (every? #(contains? test-ms %) tests)
+      (loop [[group & more] (partition-by namespace tests)
+             prefix []
+             ms 0]
+        (let [next-ms (+ ms (reduce + 0 (map test-ms group)))]
+          (if (and group (or (empty? prefix) (<= next-ms budget)))
+            (recur more (into prefix group) next-ms)
+            prefix)))
+      tests)))
+
+(defn- check-stage
+  [{:keys [target test-nss timeout-ms fixed-timeout? covered plan-ms plan-stages]} def-name tests]
+  (let [{:keys [outcome ms]
+         :as run} (timed #(run-tests test-nss timeout-ms tests target))
+        baseline-ms (reduce + 0 (keep #(get-in covered [:test-ms %]) tests))
+        checked (cond
+                  (stuck? run) {:kind :stuck}
+                  (= :passed outcome) {:kind :subset
+                                       :tests tests
+                                       :timeout-ms (if fixed-timeout? timeout-ms (default-timeout-ms (max ms baseline-ms)))}
+                  :else {:kind :every})
+        ms (Math/round (double ms))]
+    (when plan-ms
+      (swap! plan-ms update def-name (fnil + 0) ms))
+    (when plan-stages
+      (swap! plan-stages update def-name (fnil conj []) {:tests tests
+                                                         :ms ms
+                                                         :kind (:kind checked)}))
+    checked))
+
+(defn test-plan
+  "Check the fast prefix of a definition's ordered tests before loading its first mutant.
+
+  Return :subset with the full ordered :tests and, for two stages, :first-stage. Keep namespace
+  groups whole for once-fixtures. Missing test times keep the plan in one stage. A failed check
+  falls back to :every; a check whose threads stay busy returns :stuck. Unrecorded definitions,
+  fixture calls, hooks and disabled selection use :every. No recorded calls means :uncovered.
+  Keep each definition's checked stages in the context's :plans."
+  [{:keys [select? covered plans]
+    :as context} def-name]
+  (or (get @plans def-name)
+      (let [{:keys [tests recorded reached-outside hooked? test-count test-ms]} covered
+            tests (ordered-tests (get tests def-name) test-ms)
+            plan (cond
                    (or (not (contains? recorded def-name)) (contains? reached-outside def-name)) {:kind :every}
-                   (empty? def-tests) {:kind :uncovered}
-                   (or hooked? (not select?) (= test-count (count def-tests))) {:kind :every}
-                   :else (let [{:keys [outcome ms]
-                                :as run} (timed #(run-tests test-nss timeout-ms def-tests target))]
-                           (when plan-ms
-                             (swap! plan-ms assoc def-name (Math/round (double ms))))
-                           (cond
-                             (stuck? run) {:kind :stuck}
-                             (= :passed outcome) {:kind :subset
-                                                  :tests def-tests
-                                                  :timeout-ms (if fixed-timeout?
-                                                                timeout-ms
-                                                                (default-timeout-ms (max ms baseline-ms)))}
-                             :else {:kind :every}))))]
-    (or (get @plans def-name)
-        (get (swap! plans assoc def-name (decide)) def-name))))
+                   (empty? tests) {:kind :uncovered}
+                   (or hooked? (not select?) (= test-count (count tests))) {:kind :every}
+                   :else (let [prefix (first-stage-tests tests test-ms)
+                               checked (check-stage context def-name prefix)]
+                           (if (and (= :subset (:kind checked)) (not= prefix tests))
+                             (assoc checked :tests tests :first-stage checked)
+                             checked)))]
+        (swap! plans assoc def-name plan)
+        plan)))
+
+(defn- full-test-plan
+  [{:keys [plans]
+    :as context} def-name plan]
+  (or (:full-stage plan)
+      (let [checked (check-stage context def-name (:tests plan))]
+        (swap! plans assoc def-name (if (= :subset (:kind checked)) (assoc plan :full-stage checked) checked))
+        checked)))
 
 (defn recorded-plans
   "Return, for the report, the tests that the coverage pass `covered` saw call each of `def-names`, as sorted symbols.
@@ -642,7 +674,20 @@
       {:outcome :passed})
     (run-tests [own-ns] timeout-ms nil target test-nss)))
 
-(defn- run-mutant
+(defn- run-stage
+  [{:keys [target test-nss fixed-timeout?]} plan continuation]
+  (let [first-run (run-tests test-nss (:timeout-ms plan) (:tests plan) target)
+        continued? (and continuation (= :passed (:outcome first-run)))
+        selected-plan (if continued? continuation plan)
+        selected-run (if continued? (run-tests test-nss (:timeout-ms continuation) (:tests continuation) target) first-run)
+        first-stuck (stuck? selected-run)
+        retry? (and (= :timeout (:outcome selected-run)) (not fixed-timeout?) (not first-stuck))
+        retry-plan (if continuation (assoc continuation :tests (:retry-tests continuation)) plan)
+        limit (if retry? (* 3 (:timeout-ms retry-plan)) (:timeout-ms selected-plan))
+        run (if retry? (run-tests test-nss limit (:tests retry-plan) target) selected-run)]
+    (assoc run :stuck? (if retry? (stuck? run) first-stuck) :retried? retry? :timeout-ms limit)))
+
+(defn- run-mutant-stage
   "Apply a mutant, run the tests, restore the namespace, and return the mutant with its :outcome and :ms.
 
   The time runs from loading the mutant through restoring the original, rounded to whole milliseconds.
@@ -660,7 +705,7 @@
   the report can tell a far kill from a near one. A default timeout whose threads end within
   the grace gets one more run with three times the limit. That run decides the outcome and
   sets :retried? and :timeout-ms. A stuck run or an explicit timeout gets no retry."
-  [{:keys [target file test-nss timeout-ms fixed-timeout?]
+  [{:keys [target file timeout-ms active-plan continuation own-plan]
     :as context}
    {:keys [form-loc wrapper]
     :as mutant}]
@@ -673,8 +718,8 @@
                          (str (subs wrapper-text 0 start) form-text (subs wrapper-text (+ start (count original)))))
                        form-text))
         mutated-text (in-wrapper (forms/mutated-text mutant))
-        {:keys [kind tests]
-         :as plan} (test-plan context (:def mutant))
+        {:keys [kind]
+         :as plan} (or active-plan (test-plan context (:def mutant)))
         v (ns-resolve target (symbol (:def mutant)))
         load! (let [instrumented (instrumented? v)]
                 (fn [text]
@@ -690,18 +735,17 @@
                      (assoc mutant
                             :outcome load-result
                             :at-load? true)
-                     (let [mutant-timeout-ms (:timeout-ms plan timeout-ms)
-                           first-run (run-tests test-nss mutant-timeout-ms tests target)
-                           first-stuck (stuck? first-run)
-                           retry? (and (= :timeout (:outcome first-run)) (not fixed-timeout?) (not first-stuck))
-                           limit (if retry? (* 3 mutant-timeout-ms) mutant-timeout-ms)
-                           {:keys [outcome killed-by]
-                            :as run} (if retry? (run-tests test-nss limit tests target) first-run)
-                           stuck (if retry? (stuck? run) first-stuck)
-                           own-ns (own-test-ns target test-nss)
+                     (let [{:keys [outcome killed-by]
+                            :as run} (run-stage context (assoc plan :timeout-ms (:timeout-ms plan timeout-ms)) continuation)
+                           stuck (:stuck? run)
+                           retry? (:retried? run)
+                           limit (:timeout-ms run)
+                           own-ns (own-test-ns target (:test-nss context))
+                           own-plan (or own-plan plan)
+                           own-timeout-ms (if (:first-stage own-plan) (max limit (get-in own-plan [:full-stage :timeout-ms] timeout-ms)) limit)
                            own-run (when (and own-ns (= :failed outcome) (not stuck) killed-by
                                               (not= own-ns (ns-of-test killed-by)))
-                                     (own-tests-run context own-ns tests limit))]
+                                     (own-tests-run context own-ns (:tests own-plan) own-timeout-ms))]
                        (cond-> (assoc mutant
                                       :outcome (if (and (= :passed outcome) (= :uncovered kind)) :no-coverage outcome)
                                       :killed-by killed-by
@@ -715,6 +759,26 @@
                  (catch Throwable e
                    (assoc result :restore-error (ex-message e))))
                :ms (Math/round (/ (- (System/nanoTime) started) 1e6)))))))
+
+(defn- run-mutant
+  [context mutant]
+  (let [plan (test-plan context (:def mutant))
+        first-stage (:first-stage plan)
+        full-stage (:full-stage plan)
+        result (run-mutant-stage (cond-> (assoc context :active-plan (or first-stage plan) :own-plan plan)
+                                   full-stage (assoc :continuation (assoc full-stage :tests (vec (drop (count (:tests first-stage)) (:tests plan))) :retry-tests (:tests plan)))) mutant)]
+    (if (and first-stage (not full-stage) (= :passed (:outcome result)) (not (:restore-error result)))
+      (let [full (full-test-plan context (:def mutant) plan)]
+        (if (= :stuck (:kind full))
+          (assoc mutant :plan-stuck? true)
+          ;; The check ran on the original definition. Replay the prefix on the mutant so the
+          ;; remaining tests see the state its earlier tests left behind.
+          (let [expanded (run-mutant-stage (assoc context :active-plan full :own-plan full) mutant)]
+            (cond-> (update expanded :ms + (:ms result))
+              ; the run that decided the outcome keeps its own limit; the first stage's retry only marks it as retried
+              (and (:retried? result) (not (:retried? expanded))) (-> (assoc :retried? true)
+                                                                      (update :timeout-ms #(or % (:timeout-ms result))))))))
+      result)))
 
 (def ^:private baseline-limit-ms 600000)
 

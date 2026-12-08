@@ -66,25 +66,25 @@ folder that cannot be read or entered stops the run with exit 2, so it does not 
 the test namespaces instead, for example to make the baseline shorter. When `-t` leaves out namespaces the default
 search finds, the console says how many. A gap may be one that a left-out test closes. Only the named tests run.
 
-| Option                       | What it does                                                                                       |
-| ---------------------------- | -------------------------------------------------------------------------------------------------- |
-| `-h`, `--help`               | Print the usage and options, then exit 0. Takes priority over every other argument.                |
-| `-t`, `--test NS`            | A test namespace to run. Give it once per namespace.                                               |
-| `--test-dir DIR`             | With no `-t`, a folder that holds test namespaces. Give it once per folder. Default `test`.        |
-| `--test-regex REGEX`         | With no `-t`, run only the test namespaces whose names match. Default `-test$`.                    |
-| `--src-dir DIR`              | With no target, a folder that holds the target namespaces. Give it once per folder. Default `src`. |
-| `-d`, `--def NAME`           | Mutate only this definition of the one target namespace. With several, use `ns/name` targets.      |
-| `-s`, `--since REF`          | Mutate only the lines the branch changed since it left this git ref, such as `main`.               |
-| `--timeout MS`               | The time limit of one test run. See [Timeouts](#timeouts) for the defaults.                        |
-| `-r PATH`, `--report PATH`   | Write EDN. With several targets: one file if the path ends in `.edn`, else a folder of reports.    |
-| `--html FILE`                | Write the report as an HTML page that leads with the test gaps.                                    |
-| `-a`, `--all-tests`          | Run every test for each mutant, not only the tests that call the mutated function.                 |
-| `--show-test-output`         | Print what the tests write as they run.                                                            |
-| `--jvm-per-target`           | Run each target in a JVM of its own, one after the other.                                          |
-| `--fresh`                    | Run every mutant again, and replace the cached outcomes.                                           |
-| `--iterate`                  | Reuse the caught and unviable outcomes after a change. See [Iterate](#iterate).                    |
-| `--apply 'ROW:COL:OPERATOR'` | Write the mutant at this place into the file, and run nothing. Needs no `-t`.                      |
-| `--restore`                  | Put back the code that `--apply` replaced. Needs no target.                                        |
+| Option                       | What it does                                                                                                   |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------------- |
+| `-h`, `--help`               | Print the usage and options, then exit 0. Takes priority over every other argument.                            |
+| `-t`, `--test NS`            | A test namespace to run. Give it once per namespace.                                                           |
+| `--test-dir DIR`             | With no `-t`, a folder that holds test namespaces. Give it once per folder. Default `test`.                    |
+| `--test-regex REGEX`         | With no `-t`, run only the test namespaces whose names match. Default `-test$`.                                |
+| `--src-dir DIR`              | With no target, a folder that holds the target namespaces. Give it once per folder. Default `src`.             |
+| `-d`, `--def NAME`           | Mutate only this definition of the one target namespace. With several, use `ns/name` targets.                  |
+| `-s`, `--since REF`          | Mutate only the lines the branch changed since it left this git ref, such as `main`.                           |
+| `--timeout MS`               | The time limit of one test run. See [Timeouts](#timeouts) for the defaults.                                    |
+| `-r PATH`, `--report PATH`   | Write EDN. With several targets: one file if the path ends in `.edn`, else a folder of reports.                |
+| `--html FILE`                | Write the report as an HTML page that leads with the test gaps.                                                |
+| `-a`, `--all-tests`          | Run every test for each mutant in the usual order, without stages. Use when namespaces share setup or cleanup. |
+| `--show-test-output`         | Print what the tests write as they run.                                                                        |
+| `--jvm-per-target`           | Run each target in a JVM of its own, one after the other.                                                      |
+| `--fresh`                    | Run every mutant again, and replace the cached outcomes.                                                       |
+| `--iterate`                  | Reuse the caught and unviable outcomes after a change. See [Iterate](#iterate).                                |
+| `--apply 'ROW:COL:OPERATOR'` | Write the mutant at this place into the file, and run nothing. Needs no `-t`.                                  |
+| `--restore`                  | Put back the code that `--apply` replaced. Needs no target.                                                    |
 
 `--fresh` and `--iterate` cannot be given together, and neither can `--apply` and `--restore`, or `-t` and the two test
 search options.
@@ -127,9 +127,30 @@ The selected tests run from fastest to slowest by their baseline times. `clojure
 namespace, with once-fixtures around each group. So the runner orders namespaces by the sum of their selected tests'
 times, then tests within each namespace by time. Ties use namespace or test names. A test with no recorded time runs
 last in its namespace, by name, and adds nothing to its namespace's total. A fast failure avoids running slower tests.
-The check of a selected plan without a mutation uses this same order. `-a`, and a plan that runs every test, run each
-test namespace as `clojure.test/run-tests` does, in the order of the test namespaces. Selection and timeouts do not
-change.
+The checks of a selected plan without a mutation use this same order. `-a`, and a plan that runs every test, run each
+test namespace as `clojure.test/run-tests` does, in the order of the test namespaces, without stages. It still stops at
+the first failure.
+
+The runner assumes that each `deftest` is isolated: it sets up the state it needs and does not rely on state that
+another `deftest` changed, such as an atom, a system property or a file. Selected tests run in an order of their own, so
+a test that passes only after another test can fail without the mutant, and the mutant counts as killed. A test runner
+that runs tests in a random order finds such tests. Until a suite is isolated, `-a` runs every test for each mutant in
+the usual order, without stages.
+
+A selected plan has a fast first stage and, when needed, a second stage. The first stage takes the first namespace
+groups whose baseline times fit the larger of 1 second and 10% of the full plan's time. It takes at least one group.
+Namespace groups stay whole for once-fixtures, even when the first group exceeds the budget. A plan with missing test
+times stays in one stage.
+
+The runner checks the first stage once without a mutation. A failure falls back to every test. A check whose threads
+stay stuck stops the target with `:plan-stuck`. Each mutant then runs the first stage. A failure kills it. Only a mutant
+that passes needs the full plan checked without a mutation. That check uses the same fallback and stuck rules. The first
+mutant that needs it runs the full plan afterward. This replays its prefix because the check ran on the original
+definition and may have changed test state. Later mutants that pass the first stage run only the remaining tests, while
+the mutant stays loaded. A survivor passes both stages.
+
+Each definition checks its own stages. Checks are not shared across definitions: a mutant can leave shared test state
+dirty between them, even when their ordered test lists are equal.
 
 Evaluating a form replaces the function that `clojure.spec.test.alpha/instrument` wrapped. So when the function was
 instrumented before the mutant, the runner instruments it again after the mutant loads, and again after the original is
@@ -174,15 +195,19 @@ A stuck recording stops the run before another attempt. A recording past the def
 ### Timeouts
 
 A mutant's tests may run 1.5 times as long as the same tests ran without a mutation, plus 2 s. For every test, that time
-comes from the baseline. For a function's selected tests, it is the larger of their unmutated plan check and the sum of
-their times in the baseline. A test with no recorded time adds nothing to that sum, so the plan check still sets a lower
-bound. The baseline itself may take up to 10 minutes. `--timeout MS` replaces both limits with exactly MS.
+comes from the baseline. For the first stage of a function's selected tests, it is the larger of that stage's unmutated
+check and the sum of its tests' baseline times. After expansion, the full plan sets the limit in the same way. Each
+remaining-stage run gets that full limit. The first expanded mutant's replay also gets the full limit. A test with no
+recorded time adds nothing to that sum, so the plan check still sets a lower bound. The baseline itself may take up to
+10 minutes. `--timeout MS` replaces both limits with exactly MS.
 
 When a mutant passes the default limit and its threads end within the half-second grace, its tests run once more with
 three times that limit. The second run decides the outcome: a test failure kills it, a pass survives (or has no
 coverage), and another timeout stays a timeout. The report and cache keep that it ran again and the second limit. An
-explicit `--timeout` gives a mutant no second run. The check for a kill by only another namespace's tests uses the
-second limit too.
+explicit `--timeout` gives a mutant no second run. After expansion, a retry runs the whole selected plan, including the
+first stage that prepares test state. The check for a kill by only another namespace's tests uses the full checked
+plan's timeout, including fixture time, or the mutant run's limit if larger. Before the full plan is checked, it uses
+the baseline's timeout, which includes fixtures. An explicit timeout stays fixed.
 
 For a timeout whose threads ended, the console's "Timed out" section and the page's source view show the limit the tests
 passed and a `--timeout` value three times as large. For example: "Its tests ran past 2400 ms. --timeout 7200 gives them
@@ -290,9 +315,11 @@ back, rounded to whole milliseconds. A cached mutant has no `:ms`. When a baseli
 `:baseline-ms`, its full time in whole milliseconds, including retries. With no baseline, this key is absent. Each
 target report has `:prepare-ms` for reading its source and building its scope and cache data, and `:load-ms` for loading
 its namespace when the runner loads it, both in whole milliseconds. Its `:plan-ms` map gives each definition's name and
-the whole milliseconds of its selected tests' check without a mutation; definitions with no check in this run have no
-entry, and the key is absent when no check ran. The cache stores none of these times. One target with `-r run.edn` keeps
-this report at the top level.
+the total whole milliseconds of its stage checks without a mutation. Its `:plan-stages` map gives each definition a
+vector in check order. Each entry has `:tests`, the ordered test symbols, `:ms`, the check time, `:kind`, the decision
+(`:subset`, `:every` or `:stuck`). Each definition has its own checks. The entries' times sum to `:plan-ms`. Definitions
+with no stage check in this run have no entry. Both keys are absent when no check ran. The cache stores no plan times.
+One target with `-r run.edn` keeps this report at the top level.
 
 With several targets, a path that ends in `.edn` writes one file for the whole run. `:targets` is a vector of the target
 reports in run order, each with its `:target`. A target given twice has two reports. `:totals` sums their counts.

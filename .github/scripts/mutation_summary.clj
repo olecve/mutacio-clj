@@ -53,8 +53,8 @@
     (let [plans (reduce + 0 (vals plan-ms))
           mutant-ms (reduce + 0 (keep :ms mutants))
           other (when duration-ms (max 0 (- duration-ms plans mutant-ms)))]
-      (println (row [(str "`" target "`") (seconds duration-ms) (seconds plans) (seconds mutant-ms) (seconds other)
-                     (seconds prepare-ms) (seconds load-ms)]))))
+      (println (row [(str "`" target "`") (seconds duration-ms) (seconds plans) (seconds mutant-ms)
+                     (seconds other) (seconds prepare-ms) (seconds load-ms)]))))
   (println (str "\nThe shared baseline took " (seconds (some :baseline-ms targets)) ". Prepare and Load come before a"
                 " target's total; Other is the rest of the total, such as cache writes and the report."))
   (let [slowest (->> (concat (for [{:keys [target mutants]} targets
