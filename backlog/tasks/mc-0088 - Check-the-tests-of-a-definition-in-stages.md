@@ -28,12 +28,14 @@ Check the selected tests of a definition in stages:
 1. Split the selected tests into a cheap first stage and the rest, from the baseline's test times.
 2. Check the first stage once without a mutation, as the plan check does now, with its fallback to every test and its
    `:plan-stuck` stop.
-3. Run each mutant against the first stage. A mutant that it kills is done.
+3. Run each mutant against the first stage. Confirm a test kill after restoring the original: run the killing test once
+   without a mutant. If it fails or times out, discard the kill and run this mutant and the rest of the definition with
+   every test, as after a failed plan check.
 4. Only when a mutant passes the first stage: check the full plan once without a mutation, then run that mutant, and
    each later one that passes the first stage, against the rest.
 
-Every kill still comes from tests that pass without the mutation. Outcomes match the check of the full plan before the
-first mutant. ADR 0017 records the decision.
+Each definition checks its own stages. A retry after expansion runs the whole selected plan. The own-test run gets a
+timeout from the baseline times of the own tests it runs. ADR 0017 records the decision.
 
 <!-- SECTION:DESCRIPTION:END -->
 
@@ -43,23 +45,28 @@ first mutant. ADR 0017 records the decision.
   `first-stage-fraction` is 0.1. The budget is the larger value. The floor keeps short plans together. The fraction
   scales to large plans without checking every slow integration test first. At least one namespace group runs. Keeping
   each group whole preserves once-fixtures and state between tests in that namespace. Missing times keep one stage.
-- The first stage is checked without a mutation. A fast kill ends the mutant. A passing mutant triggers one full
-  unmutated check per definition. Both checks keep the existing fallback and stuck rules. The first expanded mutant
+- The first stage is checked without a mutation. A confirmed fast kill ends the mutant. A passing mutant triggers one
+  full unmutated check per definition. Both checks keep the existing fallback and stuck rules. The first expanded mutant
   replays the prefix after the full check, since that check can change state. Later mutants keep their prefix state and
-  run only the remaining tests. Default timeouts and retries use the stage that ran. Explicit timeouts stay fixed.
-- Checked ordered lists share their decision and timeout within one target and run. Different orders and separate runs
-  get separate checks. The definition memo keeps its first and full stage decisions as plain data.
-- `main.clj` reports `:plan-stages` beside `:plan-ms`. Each stage records its tests, decision, time and reuse. A reused
-  stage costs zero milliseconds for that definition. Its original check time is charged once. Stage times sum to the
-  definition's `:plan-ms`. Cache entries keep neither timing field.
-- The reference and guide describe the stages, replay, reuse, timeouts and report keys. ADR 0017 is left to the owner.
+  run only the remaining tests. A retry after expansion replays the whole selected plan. Default timeouts use the stage
+  that ran. The own-test timeout uses the own tests' baseline times. Explicit timeouts stay fixed.
+- Each definition keeps its own checked stages. The memo by ordered test list was removed in round 1: a mutant can
+  change shared test state before the next definition checks the same tests.
+- After restoring the original, a test kill gets one confirmation run of its `:killed-by` test with the stage timeout. A
+  failure or timeout discards the kill and switches this mutant and the rest of the definition to every test. A stuck
+  confirmation stops at `:plan-stuck`. Loading kills, stuck mutants and failed restores get no confirmation.
+- `main.clj` reports `:plan-stages` beside `:plan-ms`. Each stage records its tests, decision and time. Stage times sum
+  to the definition's `:plan-ms`. `:kill-confirmations` records the counts of confirmed and unconfirmed kills per
+  definition. Confirmation and fallback time belongs to the mutant's `:ms`. The cache keeps none of these metrics.
+- The reference and guide describe the stages, replay, confirmation, timeouts and report keys. ADR 0017 stays Proposed.
 
-## Verification
+## Verification before round 1
 
 - The runner tests compare the same project with staged checks and an eager full check. Fixed baseline times make stage
   boundaries repeatable. They cover fast kills, slow-only kills, survivors, a survivor that needs prefix state, fallback
   from either stage, `state-between-tests`, and a full plan that loops. They also cover namespace boundaries, the
-  budget, missing times, memo order and scope, and default and explicit timeouts, including a remaining-stage retry.
+  budget, missing times, test order, checks per definition, and default and explicit timeouts, including a
+  remaining-stage retry.
 - Four focused regression tests against `main` produce 15 assertion failures and no errors. A temporary classpath
   overlay loads `main`'s runner without changing branches. It exposes the eager full check, repeated lists and full
   timeout where the first stage should suffice.
@@ -98,3 +105,57 @@ Checks:
 
 The reports and comparison are in `/private/tmp/mc0088-before.edn`, `/private/tmp/mc0088-after.edn` and
 `/private/tmp/mc0088-comparison.edn`. No commit, push, branch switch, Codex review or further mutation run was made.
+
+## Round 1 review fixes
+
+All four findings came from PR 41's staged checks and are fixed in this worktree:
+
+1. A shared atom left dirty by a mutant of `width` made a later mutant of `height` look killed. Each definition now
+   checks its own stages, so the next check finds the dirty state and falls back to every test.
+2. A fast test set an atom that a later namespace reset. Splitting the plan omitted that cleanup before the first
+   mutant. Kill confirmation now discards the false kill and switches the definition to every test.
+3. The first stage produced a token that the rest consumed before a transient timeout. A retry now replays the full
+   selected plan, so the rest gets a fresh token.
+4. A passing own test took 2.5 s but got the fast stage's limit of about 2 s. Its timeout now comes from its own
+   baseline time, so the report still lists the mutant as killed only by another namespace.
+
+There is one regression test per finding in `run_test.clj`, plus one for the cost of a confirmed kill and the fallback
+of an unconfirmed kill. The `staged-state` project supplies the shared atoms, cleanup, token and 2.5 s own test. The
+existing `staged-plan` project checks the extra confirmation run. The five tests failed against HEAD before the fixes:
+15 assertion failures and no errors across 20 assertions. The HEAD runner is also checked with a temporary classpath
+overlay, without switching branches.
+
+The final checks passed:
+
+- `clojure -M:test`: 539 tests, 2153 assertions, zero failures and errors.
+- `clojure -M:cljfmt check src test test-projects`: passed after `cljfmt fix`.
+- `clojure -M:clj-kondo --lint src test test-projects`: zero warnings and errors.
+- `npm exec --yes prettier@3.9.9 -- --check "**/*.md"`: passed with Node v24.22.3 on `PATH`. The cached package was used
+  with `npm_config_offline=true` after the registry request stalled.
+- `git diff --check`: passed.
+
+The parser measurement ran once after these checks:
+
+```bash
+nice clojure -M:test:mutate mutacio.parser --fresh --report /private/tmp/mc0088-round1-parser.edn
+```
+
+| Measured time                               |      Main | After round 1 |
+| ------------------------------------------- | --------: | ------------: |
+| Baseline                                    | 202.591 s |     273.495 s |
+| Target phase, excluding the shared baseline | 456.066 s |       3.439 s |
+| Plan checks, within the target phase        | 455.009 s |       1.897 s |
+| Baseline plus target phase                  | 658.657 s |     276.934 s |
+
+The report has the same 25 mutant IDs and outcomes as the saved main report: all killed, with the same load flags,
+far-kill flags and stuck flags. Two `child-locs` mutants have a different killing test under this run's timing order:
+`written-children-drop-uneval-forms` instead of `child-locs-are-the-children-in-order`, both in `mutacio.parser-test`.
+There are no survivors, timeouts, unviable mutants or uncovered mutants. Each of the eight definitions checks its own
+first stage. No full stage was needed. All 25 test kills were confirmed; none was unconfirmed. The baseline includes 539
+tests. These are report times, not total command wall times. The sandbox again rejected `nice`'s priority change; the
+command completed with exit 0.
+
+The report, log, HEAD regression failures and comparison are in `/private/tmp/mc0088-round1-parser.edn`,
+`/private/tmp/mc0088-round1-parser.log`, `/private/tmp/mc0088-round1-head-overlay.log` and
+`/private/tmp/mc0088-round1-comparison.edn`. No commit, push, branch switch, Codex review or additional mutation run was
+made.

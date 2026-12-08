@@ -137,15 +137,21 @@ Namespace groups stay whole for once-fixtures, even when the first group exceeds
 times stays in one stage.
 
 The runner checks the first stage once without a mutation. A failure falls back to every test. A check whose threads
-stay stuck stops the target with `:plan-stuck`. Each mutant then runs the first stage. A failure there kills it. Only a
-mutant that passes needs the full plan checked without a mutation. That check uses the same fallback and stuck rules.
-The first mutant that needs it runs the full plan afterward. This replays its prefix because the check ran on the
-original definition and may have changed test state. Later mutants that pass the first stage run only the remaining
-tests, while the mutant stays loaded. A survivor passes both stages.
+stay stuck stops the target with `:plan-stuck`. Each mutant then runs the first stage. A failure there needs
+confirmation. Only a mutant that passes needs the full plan checked without a mutation. That check uses the same
+fallback and stuck rules. The first mutant that needs it runs the full plan afterward. This replays its prefix because
+the check ran on the original definition and may have changed test state. Later mutants that pass the first stage run
+only the remaining tests, while the mutant stays loaded. A survivor passes both stages.
 
-Checks of identical ordered test lists are shared within a target and run. Their decision and timeout are reused,
-including a fallback to every test. A different order gets a separate check. This assumes repeatable tests, as sharing a
-check across the mutants of one definition already does.
+After a test kills a mutant and the original definition is back, the runner runs the `:killed-by` test once more,
+without a mutant, with the stage's timeout. A pass confirms the kill. A failure or timeout shows that the test state can
+cause the failure without the mutant. The kill is discarded. The runner runs that mutant again with every test, and uses
+every test for the rest of the definition, as after a failed plan check. A confirmation whose threads stay stuck stops
+at `:plan-stuck`. A stuck mutant or failed restore keeps its stop rule and gets no confirmation. A kill during loading
+has no killing test to confirm.
+
+Each definition checks its own stages. Checks are not shared across definitions: a mutant can leave shared test state
+dirty between them, even when their ordered test lists are equal.
 
 Evaluating a form replaces the function that `clojure.spec.test.alpha/instrument` wrapped. So when the function was
 instrumented before the mutant, the runner instruments it again after the mutant loads, and again after the original is
@@ -199,8 +205,10 @@ recorded time adds nothing to that sum, so the plan check still sets a lower bou
 When a mutant passes the default limit and its threads end within the half-second grace, its tests run once more with
 three times that limit. The second run decides the outcome: a test failure kills it, a pass survives (or has no
 coverage), and another timeout stays a timeout. The report and cache keep that it ran again and the second limit. An
-explicit `--timeout` gives a mutant no second run. The check for a kill by only another namespace's tests uses the
-second limit too.
+explicit `--timeout` gives a mutant no second run. After expansion, a retry runs the whole selected plan, including the
+first stage that prepares test state. The check for a kill by only another namespace's tests gets a timeout from the sum
+of the baseline times of the own tests it runs. An explicit timeout stays fixed. Without those baseline times, it uses
+the mutant run's limit.
 
 For a timeout whose threads ended, the console's "Timed out" section and the page's source view show the limit the tests
 passed and a `--timeout` value three times as large. For example: "Its tests ran past 2400 ms. --timeout 7200 gives them
@@ -310,10 +318,12 @@ target report has `:prepare-ms` for reading its source and building its scope an
 its namespace when the runner loads it, both in whole milliseconds. Its `:plan-ms` map gives each definition's name and
 the total whole milliseconds of its stage checks without a mutation. Its `:plan-stages` map gives each definition a
 vector in check order. Each entry has `:tests`, the ordered test symbols, `:ms`, the check time, `:kind`, the decision
-(`:subset`, `:every` or `:stuck`), and `:reused?`. A reused check has zero `:ms`; its time is charged to the definition
-that first checked the list. The entries' times sum to `:plan-ms`. Definitions with no stage check in this run have no
-entry. Both keys are absent when no check ran. The cache stores none of these times. One target with `-r run.edn` keeps
-this report at the top level.
+(`:subset`, `:every` or `:stuck`). Each definition has its own checks. The entries' times sum to `:plan-ms`. Definitions
+with no stage check in this run have no entry. Both keys are absent when no check ran. The `:kill-confirmations` map
+gives each definition's `:confirmed` and `:unconfirmed` counts and `:ms`, the time of its confirmations, for example
+`{"width" {:confirmed 3 :unconfirmed 1 :ms 42}}`. It is absent when no confirmation ran. Confirmation and fallback runs
+count in the mutant's `:ms`. The cache stores neither these counts nor the plan times. One target with `-r run.edn`
+keeps this report at the top level.
 
 With several targets, a path that ends in `.edn` writes one file for the whole run. `:targets` is a vector of the target
 reports in run order, each with its `:target`. A target given twice has two reports. `:totals` sums their counts.

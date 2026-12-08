@@ -9,6 +9,7 @@
     (when (:loop? @target/settings)
       (while (not @target/release) (Thread/yield)))
     (when (:unsafe-full? @target/settings) (is @target/ready))
-    (is (= @target/state width))
+    (when (:survive? @target/settings)
+      (is (= @target/state width)))
     (when-not (:survive? @target/settings)
       (is (= 80 width)))))

@@ -47,15 +47,25 @@ flowchart TD
   split --> c1[Check the first stage once, without a mutant]
   c1 --> next{A mutant is left?}
   next -- no --> done([Definition done])
-  next -- yes --> run1[Run the mutant against the first stage]
+  next -- yes --> mode{Using every test after a fallback?}
+  mode -- yes --> every[Run the mutant against every test]
+  every --> k3{Test killed it?}
+  k3 -- yes --> confirm
+  k3 -- no --> next
+  mode -- no --> run1[Run the mutant against the first stage]
   run1 --> k1{Killed?}
-  k1 -- yes --> next
+  k1 -- yes --> confirm[Restore the original; run the killing test once with the stage timeout]
   k1 -- no --> full{Full plan checked?}
   full -- no --> c2[Check the full plan once, without a mutant]
-  c2 --> run2
+  c2 --> replay[Replay the mutant against the full selected plan]
+  replay --> k2
   full -- yes --> run2[Run the mutant against the rest of the tests]
   run2 --> k2{Killed?}
-  k2 -- yes --> next
+  k2 -- yes --> confirm
+  confirm --> valid{The test passes?}
+  valid -- yes --> next
+  valid -- no --> fallback[Discard the kill; run this mutant again with every test; use every test for the rest]
+  fallback --> next
   k2 -- no --> surv[Survivor]
   surv --> next
 ```
@@ -67,26 +77,33 @@ The parts:
   once-fixtures need it. A plan with missing test times keeps one stage.
 - **The rules of a check stay.** Each stage check has the fallback to every test when it fails and the `:plan-stuck`
   stop when it loops.
-- **A kill is valid** only from tests that passed without the mutation in the same stage, as today.
-- **Same outcomes.** A mutant has the same outcome as with the check of the full plan first. The first mutant that needs
-  the rest of the tests runs the first stage again after the full check, since that check can change test state.
-- **Identical lists run once.** A stage with the same ordered test list as one already checked in the target reuses that
-  check.
-- **The report** keeps `:plan-ms` as the total check time of each definition, and shows the time of each stage.
+- **Confirm each test kill.** After the original definition is back, run the `:killed-by` test once without a mutant,
+  with the stage's timeout. A pass confirms the kill. A failure or timeout discards it: run that mutant again with every
+  test, and use every test for the rest of the definition. This is the fallback of a failed plan check. A confirmation
+  whose threads stay stuck stops at `:plan-stuck`. A stuck mutant or a failed restore stops before any confirmation.
+- **State between stages.** The first mutant that needs the rest of the tests runs the first stage again after the full
+  check, since that check can change test state. A retry after expansion runs the whole selected plan, including the
+  first stage that prepares state for the rest. The own-test run gets a timeout from the baseline times of the own tests
+  it runs.
+- **Each definition checks its own stages.** A mutant can change shared test state between definitions, even when they
+  select the same ordered tests.
+- **The report** keeps `:plan-ms` as the total check time of each definition, and shows the time of each stage in
+  `:plan-stages`. It records the counts of confirmed and unconfirmed kills per definition in `:kill-confirmations`.
 
 ## Options
 
 ### Stages: a fast first stage, the full plan only when needed (chosen)
 
 - Good, because the slow check runs only for definitions where a mutant passes the fast tests.
-- Good, because every kill still comes from tests that passed without the mutation.
+- Good, because a test kill is checked again after the original definition is back.
 - Bad, because a definition with a survivor pays both checks, which is a little more than today.
 - Bad, because the runner has two checks and two test lists per definition.
 
-### Check each distinct test list once (part of the decision, not enough alone)
+### Check each distinct test list once (rejected: a mutant can change test state between definitions)
 
-- Good, because it is simple and safe.
-- Bad, because the lists overlap but are rarely the same: it saves about 615 s of 2946 s.
+- Good, because repeated lists would save about 615 s of the 2946 s of checks.
+- Bad, because a mutant can leave shared test state dirty before the next definition. Reusing the earlier check misses
+  the failure that a fresh check would find, so it can count a false kill.
 
 ### Check only before a survivor is reported (rejected)
 
@@ -103,12 +120,18 @@ Deferred because even with no mutant time at all, the run would save about 4 min
 
 ## Consequences
 
-- A run is much faster. `mutacio.parser` with all tests and `--fresh`, before and after: the plan checks took 455 s and
-  0.2 s, and the target 456 s and 1.1 s. The 25 mutants had the same outcomes and the same killing tests. The baseline,
-  about 3 minutes, is now the main cost of a run.
+- In the round 1 measurement of
+  [MC-0088](../../backlog/tasks/mc-0088%20-%20Check-the-tests-of-a-definition-in-stages.md), `mutacio.parser` with all
+  tests and `--fresh` took 3.439 s in the target phase, against 456.066 s on main. Plan checks took 1.897 s. The same 25
+  mutants were killed. Two `child-locs` mutants have a different killing test under this run's timing order. All 25
+  kills were confirmed. The baseline took 273.495 s.
 - When every mutant of a definition dies in the first stage, the full plan is never checked. A full plan that fails
-  alone, or loops, is then not found: the run does not fall back to every test, and does not stop at `:plan-stuck`.
-  Every kill still comes from tests that passed without the mutation, so no outcome is wrong.
+  alone, or loops, is then not found: the run does not fall back to every test, and does not stop at `:plan-stuck`. Test
+  kills are confirmed after the original is back; an unconfirmed kill takes the fallback to every test.
+- Each confirmed test kill costs one extra run of the killing test, including its namespace fixtures. An unconfirmed
+  kill costs that confirmation and a new run of the mutant with every test. Later mutants of that definition use every
+  test too. Kills during loading have no killing test to confirm.
+- Checks are repeated for each definition, even when their ordered test lists are equal.
 - A definition with a survivor runs two checks.
 - The time of a check now depends on the stage; the timeout of a mutant follows the stage that runs.
 
@@ -116,11 +139,14 @@ Deferred because even with no mutant time at all, the run would save about 4 min
 
 - Tests that run the same project with the full check first and with stages get the same outcomes: a test that passes
   only after another test, a mutant that only a slow test kills, a fallback to every test, and a plan that loops.
+- Regression tests reproduce dirty state across definitions, cleanup in a later namespace, a consumed token before a
+  transient timeout, and an own test that takes 2.5 s. A confirmed kill costs exactly one extra test run; an unconfirmed
+  kill switches the definition to every test.
 - A nightly run after the merge shows less time in plan checks.
 
 ## Implementation
 
-1. MC-0088: the stages, the memo by test list, the tests, the report and the docs.
+1. MC-0088: the stages, kill confirmation, the tests, the report and the docs.
 
 ## Revisit when
 

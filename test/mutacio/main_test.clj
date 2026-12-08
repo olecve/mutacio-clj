@@ -937,7 +937,7 @@
                                   (is (= #{:definitions :not-mutated :loaded-once :const-defs :other-forms :unreached
                                            :not-covered :note :tests-run :totals :score :covered-score :mutants :ignored
                                            :stopped :target :tests :since :exit :duration-ms :baseline-ms :test-namespace-ms
-                                           :restarts :prepare-ms :load-ms :plan-ms :plan-stages}
+                                           :restarts :prepare-ms :load-ms :plan-ms :plan-stages :kill-confirmations}
                                          (set (keys summary))))
                                   (is (= 'mutacio.fixtures.target (:target summary)))
                                   (is (= '[mutacio.fixtures.other-test mutacio.fixtures.target-test] (:tests summary)))
@@ -1432,7 +1432,7 @@
 
 (defn- without-times [summary]
   (-> summary
-      (dissoc :duration-ms :baseline-ms :test-namespace-ms :plan-ms :plan-stages :prepare-ms :load-ms)
+      (dissoc :duration-ms :baseline-ms :test-namespace-ms :plan-ms :plan-stages :kill-confirmations :prepare-ms :load-ms)
       (update :mutants (partial mapv #(dissoc % :ms)))))
 
 (defn- without-progress [summary]
@@ -2410,7 +2410,11 @@
             (is (= (:plan-stages ran) (:plan-stages written)))
             (doseq [[def-name stages] (:plan-stages written)]
               (is (= (get-in written [:plan-ms def-name]) (reduce + (map :ms stages)))))
-            (is (true? (get-in written [:plan-stages "negative?" 0 :reused?])) "definitions with the same tests share their check")))))))
+            (is (= #{"positive?" "negative?"} (set (keys (:plan-stages written)))))
+            (is (= (:kill-confirmations ran) (:kill-confirmations written)))
+            (is (every? #(pos-int? (:confirmed %)) (vals (:kill-confirmations written))))
+            (is (every? #(nat-int? (:ms %)) (vals (:kill-confirmations written))))
+            (is (every? #(zero? (:unconfirmed %)) (vals (:kill-confirmations written))))))))))
 
 (deftest reused-outcomes-have-no-plan-check-times
   (fixtures/with-temp-dir
@@ -2429,8 +2433,9 @@
             (is (= (count (:mutants ran)) (count (:mutants cached))))
             (is (str/includes? output "so no test runs."))
             (is (not (contains? cached :plan-ms)))
+            (is (not (contains? cached :kill-confirmations)))
             (is (not (contains? (edn/read-string (slurp report-file)) :plan-ms)))
-            (is (not-any? #(some (partial contains? %) [:plan-ms :prepare-ms :load-ms]) entries))))))))
+            (is (not-any? #(some (partial contains? %) [:plan-ms :kill-confirmations :prepare-ms :load-ms]) entries))))))))
 
 (deftest target-report-records-preparation-and-loading-times
   (fixtures/with-temp-dir
