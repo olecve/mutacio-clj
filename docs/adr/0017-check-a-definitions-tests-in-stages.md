@@ -4,6 +4,14 @@
 
 Accepted, 2026-12-08 (proposed 2026-12-08)
 
+## Outcome
+
+2026-12-08: the first stage now has a fixed budget of 1 s of baseline time (MC-0094), not
+`max(1000 ms, 10% of the plan's baseline time)`. Once MC-0093 let the first stage split a namespace without once
+fixtures, the 10% share let a long plan pull slow end-to-end tests into the first stage. In the nightly run of
+2026-12-08, `mutacio.forms` first stages held about 100 tests and took about 8 s each, and the target took 182 s,
+against 6 s in the run before MC-0093. The sections below keep the decision as it was proposed.
+
 ## Context
 
 Before the first mutant of a definition, the runner runs every test that the definition selects once without a mutation:
