@@ -1,12 +1,13 @@
 ---
 id: MC-0093
 title: "Split the first stage inside a namespace without once fixtures"
-status: Review
+status: Done
 labels: ["run", "performance"]
 priority: high
 created_date: "2026-12-08"
 updated_date: "2026-12-08"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/42
 ---
 
 ## Description
