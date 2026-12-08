@@ -1,12 +1,13 @@
 ---
 id: MC-0094
 title: "Limit the first stage to one second"
-status: Review
+status: Done
 labels: ["run", "performance"]
 priority: high
 created_date: "2026-12-08"
 updated_date: "2026-12-08"
-references: []
+references:
+  - https://github.com/olecve/mutacio-clj/pull/44
 ---
 
 ## Description
