@@ -28,14 +28,12 @@ Check the selected tests of a definition in stages:
 1. Split the selected tests into a cheap first stage and the rest, from the baseline's test times.
 2. Check the first stage once without a mutation, as the plan check does now, with its fallback to every test and its
    `:plan-stuck` stop.
-3. Run each mutant against the first stage. Confirm a test kill after restoring the original: run the killing test once
-   without a mutant. If it fails or times out, discard the kill and run this mutant and the rest of the definition with
-   every test, as after a failed plan check.
+3. Run each mutant against the first stage. A failure kills it.
 4. Only when a mutant passes the first stage: check the full plan once without a mutation, then run that mutant, and
    each later one that passes the first stage, against the rest.
 
 Each definition checks its own stages. A retry after expansion runs the whole selected plan. The own-test run gets a
-timeout from the baseline times of the own tests it runs. ADR 0017 records the decision.
+timeout that includes fixture time, from the full checked plan or the baseline. ADR 0017 records the decision.
 
 <!-- SECTION:DESCRIPTION:END -->
 
@@ -45,20 +43,18 @@ timeout from the baseline times of the own tests it runs. ADR 0017 records the d
   `first-stage-fraction` is 0.1. The budget is the larger value. The floor keeps short plans together. The fraction
   scales to large plans without checking every slow integration test first. At least one namespace group runs. Keeping
   each group whole preserves once-fixtures and state between tests in that namespace. Missing times keep one stage.
-- The first stage is checked without a mutation. A confirmed fast kill ends the mutant. A passing mutant triggers one
-  full unmutated check per definition. Both checks keep the existing fallback and stuck rules. The first expanded mutant
+- The first stage is checked without a mutation. A fast kill ends the mutant. A passing mutant triggers one full
+  unmutated check per definition. Both checks keep the existing fallback and stuck rules. The first expanded mutant
   replays the prefix after the full check, since that check can change state. Later mutants keep their prefix state and
   run only the remaining tests. A retry after expansion replays the whole selected plan. Default timeouts use the stage
-  that ran. The own-test timeout uses the own tests' baseline times. Explicit timeouts stay fixed.
+  that ran. The own-test timeout uses the full checked plan's limit, or the baseline's limit before that check. Explicit
+  timeouts stay fixed.
 - Each definition keeps its own checked stages. The memo by ordered test list was removed in round 1: a mutant can
   change shared test state before the next definition checks the same tests.
-- After restoring the original, a test kill gets one confirmation run of its `:killed-by` test with the stage timeout. A
-  failure or timeout discards the kill and switches this mutant and the rest of the definition to every test. A stuck
-  confirmation stops at `:plan-stuck`. Loading kills, stuck mutants and failed restores get no confirmation.
 - `main.clj` reports `:plan-stages` beside `:plan-ms`. Each stage records its tests, decision and time. Stage times sum
-  to the definition's `:plan-ms`. `:kill-confirmations` records the counts of confirmed and unconfirmed kills per
-  definition. Confirmation and fallback time belongs to the mutant's `:ms`. The cache keeps none of these metrics.
-- The reference and guide describe the stages, replay, confirmation, timeouts and report keys. ADR 0017 stays Proposed.
+  to the definition's `:plan-ms`. The cache keeps none of these metrics.
+- The reference and guide describe the stages, replay, timeouts, shared-state limit and report keys. ADR 0017 stays
+  Proposed.
 
 ## Verification before round 1
 
@@ -107,6 +103,8 @@ The reports and comparison are in `/private/tmp/mc0088-before.edn`, `/private/tm
 `/private/tmp/mc0088-comparison.edn`. No commit, push, branch switch, Codex review or further mutation run was made.
 
 ## Round 1 review fixes
+
+This section records round 1. Round 2 below supersedes its kill confirmation and own-test timeout decisions.
 
 All four findings came from PR 41's staged checks and are fixed in this worktree:
 
@@ -158,4 +156,58 @@ command completed with exit 0.
 The report, log, HEAD regression failures and comparison are in `/private/tmp/mc0088-round1-parser.edn`,
 `/private/tmp/mc0088-round1-parser.log`, `/private/tmp/mc0088-round1-head-overlay.log` and
 `/private/tmp/mc0088-round1-comparison.edn`. No commit, push, branch switch, Codex review or additional mutation run was
+made.
+
+## Round 2 decision
+
+Remove kill confirmation: an isolated rerun can cache state that hides the next mutant, even with `-a`. Selected tests,
+in stages or not, assume each test namespace leaves shared state as it found it. Tests that depend on another namespace
+for setup or cleanup need `-a`, which runs every test for each mutant in the usual order, without stages, as on main.
+
+The runner keeps a check per definition and replays the whole plan on a retry after expansion. The own-test timeout now
+uses the full checked plan's limit, or the baseline's limit before that check, so fixture time counts. A larger retry
+limit and an explicit timeout still apply.
+
+The confirmation-cost/fallback regression is removed. The later-namespace cleanup regression now documents the limit
+with `-a`. Staged event and timeout assertions no longer expect confirmation calls. New regressions cover the usual
+order and outcomes with `-a`, confirmation caching that hides the next mutant, and a 0.3 ms own test inside a 2.3 s
+once-fixture, before and after expansion. Against HEAD, the three new tests give six assertion failures and no errors:
+the next mutant survives, extra tests run after a kill, and the fixture loses `:own-tests-passed?` in both paths.
+
+The final checks passed:
+
+- `clojure -M:test`: 540 tests, 2167 assertions, zero failures and errors.
+- `clojure -M:cljfmt check src test test-projects`: passed after `cljfmt fix`.
+- `clojure -M:clj-kondo --lint src test test-projects`: zero warnings and errors.
+- `npm exec --yes prettier@3.9.9 -- --check "**/*.md"`: passed with Node v24.22.3 on `PATH`. The cached package was used
+  with `npm_config_offline=true` after a registry request stalled.
+- `git diff --check`: passed.
+
+A temporary classpath overlay of `origin/main`'s runner and command passes all 27 assertions of the three new
+regressions. The overlay supplies unused stage names only so the current test namespace can load. It changes no behavior
+in main. No branch switch was needed.
+
+The parser measurement ran once after these checks:
+
+```bash
+nice clojure -M:test:mutate mutacio.parser --fresh --report /private/tmp/mc0088-round2-parser.edn
+```
+
+| Measured time                               |      Main | After round 2 |
+| ------------------------------------------- | --------: | ------------: |
+| Baseline                                    | 202.591 s |     253.414 s |
+| Target phase, excluding the shared baseline | 456.066 s |       2.697 s |
+| Plan checks, within the target phase        | 455.009 s |       1.636 s |
+| Mutants, within the target phase            |   0.069 s |       0.080 s |
+
+The same 25 mutant IDs have the same outcomes as the saved main report: all killed. Load, far-kill, stuck, retry and
+timeout flags also match. There are no survivors, timeouts, unviable or uncovered mutants. Each of the eight definitions
+checks its own first stage; no full stage is needed. 4 killing tests differ with this run's timing order; the comparison
+records them. The sandbox rejected nice's priority change; the command completed with exit 0. These are report times,
+not total command wall times.
+
+The report, log, HEAD failures, main overlay results, full test results and comparison are in
+`/private/tmp/mc0088-round2-parser.edn`, `/private/tmp/mc0088-round2-parser.log`, `/private/tmp/mc0088-round2-head.log`,
+`/private/tmp/mc0088-round2-main.log`, `/private/tmp/mc0088-round2-final-tests.log` and
+`/private/tmp/mc0088-round2-comparison.edn`. No commit, push, branch switch, Codex review or additional mutation run was
 made.

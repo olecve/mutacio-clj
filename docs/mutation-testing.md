@@ -104,12 +104,14 @@ saves the slow ones. The runner first checks a fast prefix without a mutation. I
 planted bug that passes this stage needs the full selected plan checked. A failed check falls back to every test. A
 check that stays stuck stops the target. The first bug that needs the full plan replays the prefix after the check, so
 its later tests see its own state. Later bugs run the remaining tests directly after a passing first stage. A survivor
-passes both stages. Each definition checks its own stages. After a test catches a bug and the original definition is
-back, the runner runs that test once without the bug to confirm the kill. If it fails or times out, the runner discards
-the kill and runs that bug again with every test. The rest of the definition's bugs use every test too. A retry after
-expansion runs the whole selected plan so the prefix prepares state for the rest. The EDN report keeps the total check
-time in `:plan-ms`, each stage's tests, time and decision in `:plan-stages`, and the counts of confirmed and unconfirmed
-kills per definition in `:kill-confirmations`.
+passes both stages. Each definition checks its own stages. A retry after expansion runs the whole selected plan so the
+prefix prepares state for the rest. The EDN report keeps the total check time in `:plan-ms` and each stage's tests, time
+and decision in `:plan-stages`.
+
+The runner assumes that each `deftest` is isolated: it sets up what it needs and does not rely on state that another
+`deftest` changed. A test that passes only after another test can fail without the planted bug, which then counts as
+caught. Running the tests in a random order finds such tests. Until a suite is isolated, `-a` runs every test for each
+planted bug in the usual order, without stages.
 
 After the baseline, the console lists test namespaces that each take at least 20% of its time, at most five, slowest
 first. If none reaches 20%, it prints no list. The EDN report has all their times under `:test-namespace-ms`.

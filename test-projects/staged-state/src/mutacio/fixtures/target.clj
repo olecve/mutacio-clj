@@ -5,6 +5,7 @@
 (def token (atom false))
 (def attempts (atom 0))
 (def events (atom []))
+(def cached-width (atom nil))
 
 (defn width [] 80)
 (defn height [] 80)

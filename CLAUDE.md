@@ -40,6 +40,10 @@ The test projects follow the same formatting and lint as our own code. They shar
 `mutacio.fixtures.target`, so one clj-kondo run mixes their vars and imports up. `.clj-kondo/config.edn` turns off
 `:unresolved-var`, `:unused-import` and `:type-mismatch` for the `mutacio.fixtures.*` namespaces only.
 
+Each `deftest` is isolated: it sets up the state it needs, cleans it up, and does not rely on state that another
+`deftest` changed. The runner assumes this of every suite it checks, our own too (ADR 0017). A run of the suite in a
+random order finds a test that breaks it.
+
 ## Mutation testing new code
 
 Every branch a change adds needs a test that fails when the branch breaks. The runner checks this in CI, not on the

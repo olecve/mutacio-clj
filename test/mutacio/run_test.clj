@@ -453,7 +453,7 @@
             {:keys [results]} (run/run-all context [mutant])]
         (is (= [:failed] (map :outcome results)))
         (is (= 'mutacio.fixtures.b-fast-test/a-slow (:killed-by (first results))))
-        (is (= '[:b-fast-fixture mutacio.fixtures.b-fast-test/a-slow :b-fast-fixture mutacio.fixtures.b-fast-test/a-slow] @ran)
+        (is (= '[:b-fast-fixture mutacio.fixtures.b-fast-test/a-slow] @ran)
             "both namespaces kill the mutant; only the faster one runs")))))
 
 (deftest selected-tests-run-by-namespace-total-then-test-time-with-name-ties
@@ -506,7 +506,7 @@
                                       (apply run-tests args))]
           (run/run-all (assoc context :select? false) [mutant]))
         (is (seq @calls))
-        (is (= [nil '[mutacio.fixtures.a-slow-test/a-slow]] @calls))))))
+        (is (= [nil] @calls))))))
 
 (def ran-namespaces
   "The namespaces whose test ran, in order, for the test of more than eight namespaces."
@@ -569,7 +569,7 @@
         (is (= 'mutacio.fixtures.target-test/checks-width (:killed-by result)))
         (is (true? (:retried? result)))
         (is (= 3000 (:timeout-ms result)))
-        (is (= 3 @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))))))
+        (is (= 2 @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))))))
 
 (deftest default-timeout-retry-runs-with-three-times-the-limit
   (fixtures/with-project "retry-timeout"
@@ -1699,7 +1699,7 @@
                (:tests (first stages)))
             "a once-fixture group stays whole even when it exceeds the budget")
         (is (= 1 (count stages)))
-        (is (= [:fast-fixture [:fast 80] :fast-fixture [:fast nil] :fast-fixture [:fast 80]] @@(resolve 'mutacio.fixtures.target/events)))
+        (is (= [:fast-fixture [:fast 80] :fast-fixture [:fast nil]] @@(resolve 'mutacio.fixtures.target/events)))
         (is (= (reduce + (map :ms stages)) (get @(:plan-ms context) "width")))))))
 
 (deftest staged-and-eager-plans-agree-on-slow-kills-and-survivors
@@ -1718,7 +1718,7 @@
       (is (= (:outcomes eager) (:outcomes staged)))
       (is (= [:failed (if survive? :passed :failed) (if survive? :passed :failed)] (map :outcome (:outcomes staged))))
       (is (= 2 (count (:stages staged))) "the full check runs once, even for later passing mutants")
-      (is (= (if survive? 1 3) (count (filter #{[:slow 80]} (:events staged)))) "the full check and kill confirmations run without a mutation")
+      (is (= 1 (count (filter #{[:slow 80]} (:events staged)))) "the full check runs without a mutation")
       (is (= 2 (count (filter #{[:slow 81]} (:events staged)))) "the slow test decides the numeric mutant")
       (is (= :fast-fixture (first (:events staged)))))))
 
@@ -1731,8 +1731,8 @@
                                       (when (= 4 (count args)) (swap! limits conj [(nth args 2) (second args)]))
                                       (apply run-tests args))]
           (quietly-run context mutants))
-        (is (= [10000 3800 3800 3800 10000 8300 8300] (mapv second @limits)))
-        (is (= [2 2 1 2 3 3 1] (mapv (comp count first) @limits)))
+        (is (= [10000 3800 3800 10000 8300] (mapv second @limits)))
+        (is (= [2 2 2 3 3] (mapv (comp count first) @limits)))
         (let [plan (get @(:plans context) "width")]
           (is (= 3800 (get-in plan [:first-stage :timeout-ms])))
           (is (= 8300 (get-in plan [:full-stage :timeout-ms]))))))))
@@ -1846,7 +1846,7 @@
                                       (when (= 4 (count args)) (swap! limits conj (second args)))
                                       (apply run-tests args))]
           (quietly-run (assoc context :fixed-timeout? true :timeout-ms 1234) mutants))
-        (is (= (repeat 7 1234) @limits))))))
+        (is (= (repeat 5 1234) @limits))))))
 
 (deftest a-timeout-in-the-remaining-stage-uses-the-full-limit-and-retry-rule
   (doseq [fixed? [false true]]
@@ -1884,13 +1884,12 @@
                      :test-nss test-nss
                      :timeout-ms 10000
                      :select? true
-                     :covered (assoc covered :test-ms '{mutacio.fixtures.fast-test/shared 10
+                     :covered (assoc covered :test-ms `{mutacio.fixtures.fast-test/shared 10
                                                         mutacio.fixtures.slow-test/finish 3000
-                                                        mutacio.fixtures.target-test/slow-own 2500
+                                                        mutacio.fixtures.target-test/slow-own ~(if (= scenario :own-fixture-timeout) 0.3 2500)
                                                         mutacio.fixtures.setup-test/setup 1})
                      :plans (atom {})
-                     :plan-stages (atom {})
-                     :kill-confirmations (atom {})}
+                     :plan-stages (atom {})}
             mutants (:selected (forms/scope (fixtures/target-of "staged-state") {:defs ["width" "height"]}))]
         (reset! @(resolve 'mutacio.fixtures.target/events) [])
         (f context mutants)))))
@@ -1906,17 +1905,20 @@
         (is (= :every (:kind (get @(:plans context) "height"))))
         (is (= [:every] (mapv :kind (get @(:plan-stages context) "height"))))))))
 
-(deftest a-cleanup-in-a-later-namespace-prevents-a-false-first-stage-kill
-  (with-staged-state-project
-    :cleanup
-    (fn [context mutants]
-      (let [numeric (first (filter #(and (= "width" (:def %)) (= :number (:swap %))) mutants))
-            result (quietly-run context [numeric numeric])]
-        (is (= [:passed :passed] (mapv :outcome (:results result))))
-        (is (= :every (:kind (get @(:plans context) "width"))))
-        (is (= {:confirmed 0
-                :unconfirmed 1} (dissoc (get @(:kill-confirmations context) "width") :ms)))
-        (is (nat-int? (:ms (get @(:kill-confirmations context) "width"))))))))
+(deftest all-tests-preserve-the-usual-order-for-shared-state
+  (doseq [[scenario outcomes events] [[:between-definitions [:failed :passed] [:setup :fast :setup :fast :slow]]
+                                      [:cleanup [:passed :passed] [:setup :fast :slow :setup :fast :slow]]
+                                      [:confirmation-cache [:failed :failed] [:setup :fast :setup :fast]]]]
+    (with-staged-state-project
+      scenario
+      (fn [context mutants]
+        (let [body (first (filter #(and (= "width" (:def %)) (= :body (:swap %))) mutants))
+              numeric (first (filter #(and (= (if (= scenario :between-definitions) "height" "width") (:def %)) (= :number (:swap %))) mutants))
+              result (quietly-run (assoc context :select? false) [(if (= scenario :cleanup) numeric body) numeric])]
+          (is (= outcomes (mapv :outcome (:results result))) (name scenario))
+          (is (= events @@(resolve 'mutacio.fixtures.target/events)) (name scenario))
+          (is (empty? @(:plan-stages context)))
+          (is (every? #(= :every (:kind %)) (vals @(:plans context)))))))))
 
 (deftest an-expanded-plan-retry-replays-the-prefix-that-prepares-a-consumed-token
   (with-staged-state-project
@@ -1932,7 +1934,7 @@
           (is (= 300 (:timeout-ms result)))
           (is (= [:fast :slow :fast :slow] @@(resolve 'mutacio.fixtures.target/events))))))))
 
-(deftest own-test-classification-times-the-full-own-list-from-its-baseline
+(deftest own-test-classification-allows-a-slow-own-test
   (with-staged-state-project
     :own-timeout
     (fn [context mutants]
@@ -1942,27 +1944,15 @@
         (is (= 'mutacio.fixtures.fast-test/shared (:killed-by result)))
         (is (true? (:own-tests-passed? result)))))))
 
-(deftest confirming-a-kill-costs-one-test-run-and-an-unconfirmed-kill-falls-back
-  (with-staged-project
-    (fn [context mutants]
-      (let [confirmations (atom {})
-            calls (atom [])
-            run-tests run/run-tests
-            body (first (filter #(= :body (:swap %)) mutants))]
-        (with-redefs [run/run-tests (fn [& args]
-                                      (when (= 4 (count args)) (swap! calls conj (nth args 2)))
-                                      (apply run-tests args))]
-          (quietly-run (assoc context :kill-confirmations confirmations) [body]))
-        (is (= [2 2 1] (mapv count @calls)))
-        (is (= '[mutacio.fixtures.fast-test/a-number] (last @calls)))
-        (is (= [:fast-fixture [:fast 80] :fast-fixture [:fast nil] :fast-fixture [:fast 80]] @@(resolve 'mutacio.fixtures.target/events)))
-        (is (= {"width" {:confirmed 1
-                         :unconfirmed 0}} (update-vals @confirmations #(dissoc % :ms))))
-        (is (nat-int? (get-in @confirmations ["width" :ms]))))))
-  (with-staged-state-project
-    :cleanup
-    (fn [context mutants]
-      (let [numeric (first (filter #(and (= "width" (:def %)) (= :number (:swap %))) mutants))]
-        (quietly-run context [numeric numeric])
-        (is (= [:fast :fast :fast :setup :fast :slow :setup :fast :slow] @@(resolve 'mutacio.fixtures.target/events)))
-        (is (= :every (:kind (get @(:plans context) "width"))))))))
+(deftest own-test-classification-includes-once-fixture-time
+  (doseq [expanded? [false true]]
+    (with-staged-state-project
+      :own-fixture-timeout
+      (fn [context mutants]
+        (let [body (first (filter #(and (= "width" (:def %)) (= :body (:swap %))) mutants))
+              numeric (first (filter #(and (= "width" (:def %)) (= :number (:swap %))) mutants))]
+          (when expanded? (quietly-run context [numeric]))
+          (let [result (first (:results (quietly-run context [body])))]
+            (is (= :failed (:outcome result)))
+            (is (= 'mutacio.fixtures.fast-test/shared (:killed-by result)))
+            (is (true? (:own-tests-passed? result)) (str "expanded: " expanded?))))))))

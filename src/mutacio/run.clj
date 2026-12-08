@@ -667,18 +667,12 @@
   Every test namespace stays watched, as in the first run, since an own test may start a thread
   that runs the code of another. They run again even when `own-ns` came first, since the test
   that failed first may be one that a test of a later namespace called."
-  [{:keys [target test-nss covered fixed-timeout?]} own-ns tests timeout-ms]
-  (let [own-tests (if tests
-                    (filterv #(= own-ns (ns-of-test %)) tests)
-                    (filterv #(= own-ns (ns-of-test %)) (keys (:test-ms covered))))
-        limit (if (or fixed-timeout? (empty? own-tests) (not-every? #(contains? (:test-ms covered) %) own-tests))
-                timeout-ms
-                (default-timeout-ms (reduce + (map (:test-ms covered) own-tests))))]
-    (if tests
-      (if (seq own-tests)
-        (run-tests test-nss limit own-tests target)
-        {:outcome :passed})
-      (run-tests [own-ns] limit nil target test-nss))))
+  [{:keys [target test-nss]} own-ns tests timeout-ms]
+  (if tests
+    (if-let [own-tests (seq (filter #(= own-ns (ns-of-test %)) tests))]
+      (run-tests test-nss timeout-ms own-tests target)
+      {:outcome :passed})
+    (run-tests [own-ns] timeout-ms nil target test-nss)))
 
 (defn- run-stage
   [{:keys [target test-nss fixed-timeout?]} plan continuation]
@@ -747,13 +741,14 @@
                            retry? (:retried? run)
                            limit (:timeout-ms run)
                            own-ns (own-test-ns target (:test-nss context))
+                           own-plan (or own-plan plan)
+                           own-timeout-ms (if (:first-stage own-plan) (max limit (get-in own-plan [:full-stage :timeout-ms] timeout-ms)) limit)
                            own-run (when (and own-ns (= :failed outcome) (not stuck) killed-by
                                               (not= own-ns (ns-of-test killed-by)))
-                                     (own-tests-run context own-ns (:tests (or own-plan plan)) (:timeout-ms run)))]
+                                     (own-tests-run context own-ns (:tests own-plan) own-timeout-ms))]
                        (cond-> (assoc mutant
                                       :outcome (if (and (= :passed outcome) (= :uncovered kind)) :no-coverage outcome)
                                       :killed-by killed-by
-                                      :kill-timeout-ms (:timeout-ms run)
                                       :stuck? (or stuck (stuck? own-run)))
                          (= :timeout outcome) (assoc :timeout-ms limit)
                          retry? (assoc :retried? true :timeout-ms limit)
@@ -765,7 +760,7 @@
                    (assoc result :restore-error (ex-message e))))
                :ms (Math/round (/ (- (System/nanoTime) started) 1e6)))))))
 
-(defn- run-planned-mutant
+(defn- run-mutant
   [context mutant]
   (let [plan (test-plan context (:def mutant))
         first-stage (:first-stage plan)
@@ -782,33 +777,6 @@
             (cond-> (update expanded :ms + (:ms result))
               (and (:retried? result) (not (:retried? expanded))) (assoc :retried? true :timeout-ms (:timeout-ms result))))))
       result)))
-
-(defn- run-mutant
-  [{:keys [target test-nss plans kill-confirmations]
-    :as context} mutant]
-  (let [result (run-planned-mutant context mutant)
-        result (if (and (= :failed (:outcome result)) (:killed-by result)
-                        (not (:stuck? result)) (not (:restore-error result)))
-                 (let [confirmation (timed #(run-tests test-nss (:kill-timeout-ms result) [(:killed-by result)] target))
-                       stuck (stuck? confirmation)
-                       confirmed? (= :passed (:outcome confirmation))
-                       ms (Math/round (double (:ms confirmation)))]
-                   (when kill-confirmations
-                     (swap! kill-confirmations update (:def mutant)
-                            #(-> (or % {:confirmed 0
-                                        :unconfirmed 0
-                                        :ms 0})
-                                 (update (if confirmed? :confirmed :unconfirmed) inc)
-                                 (update :ms + ms))))
-                   (if confirmed?
-                     (update result :ms + ms)
-                     (do
-                       (swap! plans assoc (:def mutant) {:kind (if stuck :stuck :every)})
-                       (let [rerun (run-planned-mutant context mutant)]
-                         (cond-> rerun
-                           (not (:plan-stuck? rerun)) (update :ms + (:ms result) ms))))))
-                 result)]
-    (dissoc result :kill-timeout-ms)))
 
 (def ^:private baseline-limit-ms 600000)
 
