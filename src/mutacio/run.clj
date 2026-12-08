@@ -552,9 +552,14 @@
 
 (defn- first-stage-tests
   [tests test-ms]
-  (let [budget (max first-stage-min-ms (* first-stage-fraction (reduce + 0 (keep #(get test-ms %) tests))))]
+  (let [budget (max first-stage-min-ms (* first-stage-fraction (reduce + 0 (keep #(get test-ms %) tests))))
+        groups (mapcat (fn [group]
+                         (if (seq (:clojure.test/once-fixtures (meta (find-ns (symbol (namespace (first group)))))))
+                           [group]
+                           (map vector group)))
+                       (partition-by namespace tests))]
     (if (every? #(contains? test-ms %) tests)
-      (loop [[group & more] (partition-by namespace tests)
+      (loop [[group & more] groups
              prefix []
              ms 0]
         (let [next-ms (+ ms (reduce + 0 (map test-ms group)))]
