@@ -23,22 +23,30 @@ record. `--fresh` always runs the full baseline.
 
 The parts:
 
-- **The key** holds the runner version, normalized classpath, target namespaces, ordered test namespaces, options that
-  change test results (`-a` and `--timeout`), and the hash of every file under the hashed source, test and resource
-  paths, whole. It uses the outcome cache's paths and git ignore rules. No source or test file is separated from the
-  key. The schema version separates these records from the rejected partial design.
+- **The key** holds the runner version, normalized classpath, ordered target namespaces, ordered test namespaces,
+  options that change test results (`-a` and `--timeout`), and the hash of every file under the hashed source, test and
+  resource paths, whole. It uses the outcome cache's paths and git ignore rules. No source or test file is separated
+  from the key. The schema version separates these records from the rejected partial design.
 - **The record** holds calls by definition, recording flags, fixture calls, hook flags, test counts, test times, the
   duration used for the default timeout and the file guard's write allowances. Record all definitions of each target so
-  `-d` and `-s` selections can share it. Reuse the record whole and run no baseline tests.
+  `-d` and `-s` selections can share it. Reuse the record whole and run no baseline tests. A successful plain baseline
+  after two failed recordings is also stored. Its empty recorded-definition set turns off test selection. Keep its test
+  count, times, note and write allowances.
+- **Write allowances** can return only when every named file still exists with the stored hash. A missing file, changed
+  bytes or an unreadable file requires the full baseline, even when the key matches.
 - **Missing or invalid records** require a full baseline. An unreadable record or failed write prints a warning. A cache
   failure does not stop the mutation run.
 - **Retention** keeps one `.baseline-<hash>.edn` per key, at most eight records, keeping the newest writes first.
-- **Child JVMs** use the same key rules. A restart after a stuck mutant gets the original baseline target set, tests,
-  classpath and result options. `--fresh` applies only to the first JVM, as in ADR 0016. The children of
-  `--jvm-per-target` reuse their records on repeated runs too.
+- **Child JVMs** use the same key rules. A restart after a stuck mutant loads the original baseline targets in their
+  original order, before the tests. It gets the tests, classpath and result options. `--fresh` applies only to the first
+  JVM, as in ADR 0016. The children of `--jvm-per-target` reuse their records on repeated runs too.
 - **The report** records the actual full baseline or reuse step in whole milliseconds under `:baseline-ms`. Stored test
   times do not count as work in the current run. `:baseline-reused?` says whether the record was reused. Both keys are
-  absent when every mutant outcome is cached and no baseline is needed. The console names reuse and its test count.
+  absent when every mutant outcome is cached and no baseline is needed. The console names reuse and its test count. When
+  a matching record is found, `:baseline-write-check-ms` records the allowance check in whole milliseconds, within
+  `:baseline-ms`. This time goes in the EDN report and CI timing table, not the cache.
+- **Direct calls** to `mutate-source` forward `:fresh` and all baseline key options, including `:all-tests` and
+  `:timeout`.
 - **Test assumptions** stay those of [ADR 0017](0017-check-a-definitions-tests-in-stages.md): isolated, deterministic
   tests. Stage checks still run without a mutation before a kill counts.
 
@@ -82,7 +90,8 @@ The parts:
   namespace, record merge or fallback marker.
 - Unchanged runs can reuse the baseline even when mutant outcomes must run again. All cached outcomes still skip the
   baseline entirely.
-- Write allowances return with the record. A mutant may repeat an allowed write only with the same bytes.
+- Write allowances return with the record only after their files pass the hash check. A mutant may repeat an allowed
+  write only with the same bytes.
 - The report and the CI timing table distinguish a reused baseline from a full one.
 
 ## Confirmation
@@ -91,7 +100,13 @@ The parts:
 - Any changed byte in a source, test or resource file requires every baseline test.
 - `--fresh`, changed result options, missing records and corrupt records require every baseline test.
 - Test times and write allowances survive reuse unchanged.
-- Restarted JVMs and repeated `--jvm-per-target` commands reuse records with all key inputs forwarded.
+- Missing or changed allowed files require a full baseline, which can restore identical generated files without a guard
+  stop.
+- A plain baseline fallback survives an EDN round trip and reuse, with test selection still off and its times and
+  allowances intact.
+- Restarted JVMs and repeated `--jvm-per-target` commands reuse records with all key inputs forwarded. Target load order
+  stays the same, including load-time registrations.
+- A changed target order changes the key. Direct `mutate-source` calls honor `:fresh` and changed result options.
 - The cache keeps at most eight records and preserves the newest ones after a successful write.
 - The two unchanged timing runs in the task notes show the full baseline and the reuse step.
 

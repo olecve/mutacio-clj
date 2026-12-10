@@ -15,13 +15,14 @@ references: []
 The baseline runs every test to record calls and test times. Repeated commands and new JVMs after stuck mutants pay that
 cost even when the files did not change. Store the record and reuse it whole only with an exact key match.
 
-The key includes the runner version, normalized classpath, target namespaces, ordered test namespaces, result options
-(`-a`, `--timeout`) and the whole hash of every file under the hashed source, test and resource paths. A changed byte,
-`--fresh`, a missing record or an invalid record requires every baseline test. Keep one record per key, at most eight,
-newest writes first. Reuse calls, times and the guard's write allowances. Print reuse and the test count; report the
-actual step time as `:baseline-ms` and mark reuse with `:baseline-reused?`.
+The key includes the runner version, normalized classpath, ordered target namespaces, ordered test namespaces, result
+options (`-a`, `--timeout`) and the whole hash of every file under the hashed source, test and resource paths. A changed
+byte, `--fresh`, a missing record or an invalid record requires every baseline test. Keep one record per key, at most
+eight, newest writes first. Reuse calls, times and the guard's write allowances only while all allowed files exist with
+their stored hashes. Store a successful plain baseline fallback too, with selection off. Print reuse and the test count;
+report the actual step time as `:baseline-ms` and mark reuse with `:baseline-reused?`.
 
-Child JVMs use the same rules and receive every key input. The original baseline target set crosses a stuck-mutant
+Child JVMs use the same rules and receive every key input. The original baseline target order crosses a stuck-mutant
 restart, so a shared parent record can be reused in its children. `--jvm-per-target` children reuse their own records.
 
 <!-- SECTION:DESCRIPTION:END -->
@@ -41,7 +42,8 @@ The graph code is saved on local branch `spike/mc-0097-namespace-graph` for MC-0
 
 - `cache.clj`: whole-input baseline key, record validation, safe writes and pruning to eight records.
 - `main.clj`: exact lookup, full baseline on a miss, whole coverage and write allowance reuse, console and EDN fields.
-  Restarted JVMs retain the original baseline targets; relative and absolute classpaths name the same key.
+  Restarted JVMs load the original baseline targets in their original order; relative and absolute classpaths name the
+  same key.
 - `run.clj`: full baseline recording and staged plan checks stay. All target definitions can be recorded across scope
   selections, including namespaces with unbound vars.
 - The reference, guide and CI timing table describe and show exact reuse.
@@ -56,7 +58,61 @@ Kept exact reuse, changed-file, fresh, changed-option, changed-test-selection, c
 EDN round-trip, write failure and eight-record pruning tests. Existing shared baseline, staged plan, guard and real
 stuck-mutant restart projects remain. The real restart tests now require one full baseline followed by reuse.
 
-## Verification
+## Round 5 review fixes
+
+All four findings were confirmed against the code and reproduced before the fixes.
+
+1. **P1, target load order.** The key sorted targets, while a handoff child loaded its current target first. Keep the
+   original target order in the key and load that order in every child. Baseline schema version 6 discards records from
+   the sorted-key scheme. `baseline-key-keeps-target-load-order` failed before the fix: reversed targets reused a
+   record. The real JVM test `handoff-loads-baseline-targets-in-the-original-order` failed before the fix: a load-time
+   spec registration made the child's surviving numeric mutant count as killed. With the fix, the survivor remains and
+   every child reuses the original baseline.
+2. **P2, deleted generated file.** Restoring a hash did not restore the guard's file reference. Check every allowed
+   file's current hash before reuse; missing, changed or unreadable files require the full baseline.
+   `deleted-allowed-file-runs-a-full-baseline` failed before the fix with no baseline tests and a `:files-changed` stop
+   for the added file. With the fix, the baseline recreates the file and both commands give the same mutant outcomes.
+   `stored-write-allowances-require-every-file-and-its-bytes` also covers identical bytes, changed bytes, deletion, a
+   directory in place of a file, multiple allowances and no allowances.
+3. **P2, direct calls.** `mutate-source` forwarded only timeout, guard root and cache. Forward its options to
+   `shared-baseline`. Both `direct-mutate-source-forwards-fresh-to-the-baseline` and
+   `direct-mutate-source-forwards-all-tests-to-the-baseline-key` failed before the fix because the second real run
+   reused the baseline. Both now run a full baseline.
+4. **P2, plain fallback.** Two failed recordings followed by a successful plain run returned coverage that record
+   validation rejected. Return the complete coverage shape with an empty recorded-definition set, so selection stays
+   off. `plain-baseline-fallback-is-reused-with-times-and-write-allowances` failed before the fix: no record was saved,
+   and the second command repeated both failed recordings. It now reuses the EDN record with no recording calls,
+   retaining the note, test count, times and allowances. Every definition still runs every test, and `:no-coverage`
+   stays zero.
+
+The six main regression tests were run against the original code and failed for the behaviors above, then passed
+together after the fixes (40 assertions before adding the allowance timing assertions). The guard helper test covers the
+new hash check; its function did not exist before this fix. The existing cache round-trip test also checks that
+allowance-check timing is not stored.
+
+The new allowance check records whole milliseconds as `:baseline-write-check-ms` in each target's EDN report when a
+matching record is found, whether it passes the check or requires a full baseline. This time is included in
+`:baseline-ms` and shown in the CI timing table. Target loading remains in `:load-ms`; direct-call forwarding and
+fallback record completion add no separate phase. No timing data from the new check is stored in the baseline cache.
+
+ADR 0018, the reference and guide describe the ordered targets, allowance validation and plain fallback reuse. No
+commit, push, branch switch, Codex review or local mutation check was run for round 5.
+
+## Round 5 verification
+
+- `clojure -M:test`: 607 tests, 2434 assertions, zero failures and errors. No timing test needed an isolated retry.
+- The cache round-trip test passed separately with 3 assertions after adding the assertion that
+  `:baseline-write-check-ms` is not cached.
+- `clojure -M:cljfmt check src test test-projects`: passed. All Clojure formatting fixes used
+  `clojure -M:cljfmt fix src test test-projects`.
+- `clojure -M:clj-kondo --cache false --lint src test test-projects`: zero errors and warnings.
+- `npm exec --yes prettier@3.9.9 -- --check "**/*.md"`: passed with `PATH=~/.nvm/versions/node/v24.22.3/bin:$PATH`. npm
+  used its cached package in offline mode.
+- The CI timing script rendered a synthetic EDN report with `42 ms`, `3 ms` and `yes` in the Baseline, Write check and
+  Reused columns. This only rendered the table; it ran no mutants.
+- `git diff --check`: passed.
+
+## Verification before round 5
 
 - `clojure -M:test`: 600 tests, 2386 assertions, zero failures and errors. No timing test needed an isolated retry.
 - `clojure -M:cljfmt check src test test-projects`: all source files formatted. Formatting fixes used cljfmt.

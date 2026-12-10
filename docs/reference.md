@@ -319,14 +319,15 @@ back, rounded to whole milliseconds. A cached mutant has no `:ms`. When a baseli
 `:baseline-ms`, the actual elapsed time of the full baseline or reuse step in whole milliseconds, including key
 preparation, file guard snapshots and cache work. Stored test time does not count. `:baseline-reused?` is true when the
 whole record was reused, false after a full baseline. Both keys are absent when every outcome was cached and no baseline
-was needed. The coverage record stays in the cache, outside the EDN report. Each target report has `:prepare-ms` for
-reading its source and building its scope and cache data, and `:load-ms` for loading its namespace when the runner loads
-it, both in whole milliseconds. Its `:plan-ms` map gives each definition's name and the total whole milliseconds of its
-stage checks without a mutation. Its `:plan-stages` map gives each definition a vector in check order. Each entry has
-`:tests`, the ordered test symbols, `:ms`, the check time, `:kind`, the decision (`:subset`, `:every` or `:stuck`). Each
-definition has its own checks. The entries' times sum to `:plan-ms`. Definitions with no stage check in this run have no
-entry. Both keys are absent when no check ran. The cache stores no plan times. One target with `-r run.edn` keeps this
-report at the top level.
+was needed. When a matching record is found, `:baseline-write-check-ms` gives the time to check its allowed files, in
+whole milliseconds and included in `:baseline-ms`. The coverage record stays in the cache, outside the EDN report. Each
+target report has `:prepare-ms` for reading its source and building its scope and cache data, and `:load-ms` for loading
+its namespace when the runner loads it, both in whole milliseconds. Its `:plan-ms` map gives each definition's name and
+the total whole milliseconds of its stage checks without a mutation. Its `:plan-stages` map gives each definition a
+vector in check order. Each entry has `:tests`, the ordered test symbols, `:ms`, the check time, `:kind`, the decision
+(`:subset`, `:every` or `:stuck`). Each definition has its own checks. The entries' times sum to `:plan-ms`. Definitions
+with no stage check in this run have no entry. Both keys are absent when no check ran. The cache stores no plan times.
+One target with `-r run.edn` keeps this report at the top level.
 
 With several targets, a path that ends in `.edn` writes one file for the whole run. `:targets` is a vector of the target
 reports in run order, each with its `:target`. A target given twice has two reports. `:totals` sums their counts.
@@ -436,21 +437,28 @@ runner cannot skip the second run, also with `--iterate`.
 The cache keeps `.baseline-<hash>.edn`, one record per baseline key, with at most eight records. After a successful
 write, keep the current record and the seven newest others. A record holds calls by definition, fixture calls, recording
 flags, hooks, test counts, test times, a duration for the default timeout and the guard's write allowances. It records
-all definitions of each target so different `-d` and `-s` selections can reuse it.
+all definitions of each target so different `-d` and `-s` selections can reuse it. A successful plain baseline after two
+failed recordings is stored too. Its empty recorded-definition set keeps test selection off, with its note, count, times
+and allowances retained.
 
-The key holds the runner version, normalized classpath, target namespaces, ordered test namespaces, `-a`, `--timeout`
-and the whole hash of every file under the outcome key's source, test and resource paths. This includes `deps.edn`,
-resources and test projects, with the same git ignore rules. A changed byte in any hashed file changes the key.
+The key holds the runner version, normalized classpath, ordered target namespaces, ordered test namespaces, `-a`,
+`--timeout` and the whole hash of every file under the outcome key's source, test and resource paths. This includes
+`deps.edn`, resources and test projects, with the same git ignore rules. A changed byte in any hashed file changes the
+key.
 
-With the same key, reuse the whole record and run no baseline tests. Restore the stored test times for planning and the
-stored write allowances for the guard. A mutant can repeat an allowed write only with identical bytes. Otherwise, with
-`--fresh`, or with a missing or invalid record, run every baseline test and store the new record. An unreadable record
-prints a warning and is ignored. A failed write warns and lets the run continue. No dependency analysis or partial
-baseline runs. When every mutant outcome is cached, no baseline record is read or written.
+With the same key, reuse the whole record only if every file named by its write allowances still exists with its stored
+hash. Otherwise run the full baseline. Restore the stored test times for planning and the stored write allowances for
+the guard. A mutant can repeat an allowed write only with identical bytes. Otherwise, with `--fresh`, or with a missing
+or invalid record, run every baseline test and store the new record. An unreadable record prints a warning and is
+ignored. A failed write warns and lets the run continue. No dependency analysis or partial baseline runs. When every
+mutant outcome is cached, no baseline record is read or written.
 
-A new JVM after a stuck mutant gets the original baseline target set and every option the key reads, so it can reuse the
-record. The children of `--jvm-per-target` reuse their records on repeated commands too. `--fresh` applies only to the
-first JVM after a stuck mutant. See [ADR 0018](adr/0018-reuse-the-baseline-when-no-file-changed.md).
+A direct `mutate-source` call forwards `:fresh` and every option the baseline key reads.
+
+A new JVM after a stuck mutant loads the original baseline targets in their original order and gets every option the key
+reads, so it can reuse the record. The children of `--jvm-per-target` reuse their records on repeated commands too.
+`--fresh` applies only to the first JVM after a stuck mutant. See
+[ADR 0018](adr/0018-reuse-the-baseline-when-no-file-changed.md).
 
 ### Iterate
 

@@ -1063,9 +1063,10 @@
     (fn [root inputs]
       (let [file (cache/baseline-file (io/file root "cache") {})
             inputs (inputs {})]
-        (cache/write-baseline! file inputs saved-baseline)
+        (cache/write-baseline! file inputs (assoc saved-baseline :baseline-write-check-ms 3))
         (is (= (merge inputs saved-baseline) (cache/read-baseline file)))
-        (is (not (contains? (cache/read-baseline file) :baseline-ms)))))))
+        (is (not (contains? (cache/read-baseline file) :baseline-ms)))
+        (is (not (contains? (cache/read-baseline file) :baseline-write-check-ms)))))))
 
 (deftest baseline-record-write-failure-warns-and-continues
   (with-baseline-inputs

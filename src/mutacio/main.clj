@@ -84,7 +84,7 @@
 (defn- reusable-baseline [targets test-nss {:keys [cache-root root fresh]} options]
   (when cache-root
     (try
-      (let [inputs (assoc-in (cache/baseline-inputs root test-nss options) [:key :targets] (vec (sort targets)))
+      (let [inputs (assoc-in (cache/baseline-inputs root test-nss options) [:key :targets] (vec targets))
             file (cache/baseline-file cache-root (:key inputs))
             old (when-not fresh (cache/read-baseline file))]
         {:inputs inputs
@@ -104,7 +104,11 @@
                                    {:cache-root cache-root
                                     :root (or (:root cache) guard-root ".")
                                     :fresh fresh} options))
-        old (:old state)
+        write-check (when-let [old (:old state)]
+                      (let [started (System/nanoTime)]
+                        {:matches? (guard/write-hashes-match? (or guard-root (:root cache) ".") (:write-hashes old))
+                         :ms (Math/round (/ (- (System/nanoTime) started) 1e6))}))
+        old (when (:matches? write-check) (:old state))
         reused? (some? old)
         never-entered (when guard-root (guard/skipped-dirs guard-root cache-root))
         before-baseline (when guard-root (guard/snapshot guard-root (into never-entered (:folders guard/editor-files))))
@@ -132,7 +136,8 @@
         _ (when-not reused?
             (println (String/format Locale/ROOT "Baseline passed in %.1f s." (to-array [(/ baseline-ms 1000.0)])))
             (report/print-test-times (run/test-namespace-ms (get-in baseline [:covered :test-ms])) ms))]
-    (assoc baseline :guard file-guard :baseline-ms baseline-ms :baseline-reused? reused?)))
+    (cond-> (assoc baseline :guard file-guard :baseline-ms baseline-ms :baseline-reused? reused?)
+      write-check (assoc :baseline-write-check-ms (:ms write-check)))))
 
 (defn- write-target-report
   "Write the final EDN report and page of one target to the requested paths."
@@ -168,7 +173,7 @@
   [[mutate]] supplies `prepared` scope and cache data and a `baseline-result` shared by the
   targets, and `more-mutants?` says whether a later target has mutants left to run. A direct
   call prepares its own scope and runs a baseline when needed."
-  [target file source test-nss {:keys [defs since timeout report html all-tests cache fresh iterate guard-root prepared
+  [target file source test-nss {:keys [defs since timeout report html all-tests cache fresh iterate prepared
                                        baseline-result more-mutants? defer-output? load-ms]
                                 :as options}]
   (let [started (Instant/now)
@@ -185,9 +190,7 @@
          :as baseline}
         (when baseline?
           (or baseline-result
-              (shared-baseline {target def-names} test-nss {:timeout timeout
-                                                            :guard-root guard-root
-                                                            :cache cache})))
+              (shared-baseline {target def-names} test-nss options)))
         covered (when covered (run/target-coverage covered target))
         file-guard (some-> (:guard baseline) guard/reference)
         timeout-ms (when ms (or timeout (run/default-timeout-ms ms)))
@@ -252,7 +255,7 @@
                       (seq @plan-ms) (assoc :plan-ms @plan-ms :plan-stages @plan-stages)
                       (some? load-ms) (assoc :load-ms load-ms)
                       ; a target whose outcomes all come from the cache still ran beside the shared baseline
-                      (or baseline baseline-result) (merge (select-keys (or baseline baseline-result) [:baseline-ms :baseline-reused?])))
+                      (or baseline baseline-result) (merge (select-keys (or baseline baseline-result) [:baseline-ms :baseline-reused? :baseline-write-check-ms])))
                     (assoc :target target :tests test-nss :since since :exit (report/exit-code summary) :restarts []
                            :test-namespace-ms (run/test-namespace-ms (:test-ms covered))
                            :prepare-ms prepare-ms)
@@ -371,7 +374,7 @@
         guard-root (get options :guard-root ".")]
     (run/with-instrument-recording
       (fn []
-        (let [load-ms (load-namespaces (distinct (concat targets (:baseline-targets options))) test-nss)
+        (let [load-ms (load-namespaces (distinct (concat (:baseline-targets options) targets)) test-nss)
               jobs (mapv (fn [target file]
                            (let [read-start (System/nanoTime)
                                  source (slurp file)

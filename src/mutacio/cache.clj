@@ -241,7 +241,7 @@
   "Make the exact baseline key from all hashed files, the runner, classpath, tests and options."
   [root test-nss options]
   {:key (assoc (project-key root test-nss options)
-               :version 5
+               :version 6
                :classpath (mapv #(.getCanonicalPath (io/file %))
                                 (str/split (System/getProperty "java.class.path")
                                            (re-pattern java.io.File/pathSeparator))))})

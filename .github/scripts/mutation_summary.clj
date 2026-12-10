@@ -47,18 +47,19 @@
       (doseq [[target {:keys [id]}] far]
         (println (str "- `" target "` `" id "`")))))
   (println "\n### Where the time went\n")
-  (println (row ["Target" "Total" "Plan checks" "Mutants" "Other" "Prepare" "Load" "Baseline" "Reused"]))
-  (println (row (repeat 9 "---")))
-  (doseq [{:keys [target duration-ms plan-ms mutants prepare-ms load-ms baseline-ms baseline-reused?]} targets]
+  (println (row ["Target" "Total" "Plan checks" "Mutants" "Other" "Prepare" "Load" "Baseline" "Write check" "Reused"]))
+  (println (row (repeat 10 "---")))
+  (doseq [{:keys [target duration-ms plan-ms mutants prepare-ms load-ms baseline-ms baseline-write-check-ms baseline-reused?]} targets]
     (let [plans (reduce + 0 (vals plan-ms))
           mutant-ms (reduce + 0 (keep :ms mutants))
           other (when duration-ms (max 0 (- duration-ms plans mutant-ms)))]
       (println (row [(str "`" target "`") (seconds duration-ms) (seconds plans) (seconds mutant-ms)
                      (seconds other) (seconds prepare-ms) (seconds load-ms)
                      (if (and baseline-ms (< baseline-ms 1000)) (str baseline-ms " ms") (seconds baseline-ms))
+                     (when baseline-write-check-ms (str baseline-write-check-ms " ms"))
                      (if (some? baseline-reused?) (if baseline-reused? "yes" "no") "")]))))
   (println (str "\nThe baseline step took " (seconds (some :baseline-ms targets)) ". Prepare and Load come before a"
-                " target's total; Baseline includes reuse work. Other is the rest of the total, such as cache writes and the report."))
+                " target's total; Baseline includes reuse work and the write allowance check. Other is the rest of the total, such as cache writes and the report."))
   (let [slowest (->> (concat (for [{:keys [target mutants]} targets
                                    m mutants
                                    :when (:ms m)]

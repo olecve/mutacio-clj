@@ -10,6 +10,23 @@
 
 (defn- set-time! [dir path millis] (.setLastModified (io/file dir path) millis))
 
+(deftest stored-write-allowances-require-every-file-and-its-bytes
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [before (guard/snapshot root #{})]
+        (fixtures/write! root "first.txt" "first bytes")
+        (fixtures/write! root "second.txt" "second bytes")
+        (let [hashes (:hashes (guard/start root #{} before (guard/snapshot root #{}) false))]
+          (is (guard/write-hashes-match? root {}))
+          (is (guard/write-hashes-match? root hashes))
+          (spit (io/file root "second.txt") "other bytes")
+          (is (false? (guard/write-hashes-match? root hashes)))
+          (spit (io/file root "second.txt") "second bytes")
+          (is (.delete (io/file root "second.txt")))
+          (is (false? (guard/write-hashes-match? root hashes)))
+          (.mkdir (io/file root "second.txt"))
+          (is (false? (guard/write-hashes-match? root hashes))))))))
+
 (def ^:private editor-folders
   #{".lsp" ".clj-kondo/.cache" ".clj-kondo/imports" ".clj-kondo/inline-configs" ".idea" ".calva"})
 

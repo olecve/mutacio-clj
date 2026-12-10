@@ -2180,7 +2180,118 @@
         (is (empty? baselines))
         (is (= 1 code) output)
         (is (every? #(nil? (:stop-reason %)) reports))
+        (is (every? nat-int? (map :baseline-write-check-ms reports)))
         (is (every? :baseline-reused? reports))))))
+
+(deftest deleted-allowed-file-runs-a-full-baseline
+  (with-baseline-project
+    (fn [root run]
+      (edit-baseline-file! root 'mutacio.fixtures.target-test
+                           #(str/replace % "(is (= :up" (str "(spit " (pr-str (str (io/file root "note.txt"))) " \"same bytes\") (is (= :up")))
+      (let [first-run (run {})]
+        (is (.delete (io/file root "note.txt")))
+        (forget-baseline-outcomes! root)
+        (let [{:keys [code reports baselines output]
+               :as second-run} (run {})]
+          (is (= 1 (count baselines)))
+          (is (= 1 code) output)
+          (is (every? #(nil? (:stop-reason %)) reports))
+          (is (every? nat-int? (map :baseline-write-check-ms reports)))
+          (is (every? false? (map :baseline-reused? reports)))
+          (is (= (baseline-outcomes first-run) (baseline-outcomes second-run))))))))
+
+(deftest baseline-key-keeps-target-load-order
+  (fixtures/with-temp-dir
+    (fn [root]
+      (with-shared-project "two-targets" root
+        (fn [run]
+          (let [targets '[mutacio.fixtures.target mutacio.fixtures.other]]
+            (run targets {})
+            (is (= targets (get-in (edn/read-string (slurp (baseline-record-file root))) [:key :targets])))
+            (forget-baseline-outcomes! root)
+            (let [[_ output] (run (reverse targets) {})]
+              (is (str/includes? output "to record which tests call each function"))
+              (is (not (str/includes? output "reused the record"))))))))))
+
+(defn- check-direct-baseline-options [changed-options]
+  (fixtures/with-temp-dir
+    (fn [root]
+      (fixtures/with-project "labels"
+        (fn []
+          (let [target 'mutacio.fixtures.target
+                tests '[mutacio.fixtures.target-test]
+                dir (io/file root "cache")
+                run (fn [options]
+                      (run-target (assoc options :cache (cache/project-cache dir root target tests options))))]
+            (is (false? (:baseline-reused? (run {}))))
+            (.delete (cache/cache-file dir target))
+            (is (false? (:baseline-reused? (run changed-options))))))))))
+
+(deftest direct-mutate-source-forwards-fresh-to-the-baseline
+  (check-direct-baseline-options {:fresh true}))
+
+(deftest direct-mutate-source-forwards-all-tests-to-the-baseline-key
+  (check-direct-baseline-options {:all-tests true}))
+
+(deftest plain-baseline-fallback-is-reused-with-times-and-write-allowances
+  (fixtures/with-temp-dir
+    (fn [root]
+      (with-shared-project "stored-function" root
+        (fn [run-project]
+          (edit-baseline-file! root 'mutacio.fixtures.target-test
+                               #(str/replace % "(deftest same-function" (str "(clojure.test/use-fixtures :each (fn [f] (spit " (pr-str (str (io/file root "note.txt"))) " \"same bytes\") (f)))\n(deftest same-function")))
+          (run-project '[mutacio.fixtures.target mutacio.fixtures.other] {})
+          (let [file (baseline-record-file root)
+                saved (when file (edn/read-string (slurp file)))
+                recordings (atom 0)
+                coverage run/coverage]
+            (is (some? saved))
+            (is (= 3 (get-in saved [:covered :test-count])))
+            (is (seq (:write-hashes saved)))
+            (is (seq (get-in saved [:covered :test-ms])))
+            (forget-baseline-outcomes! root)
+            (doseq [n two-targets]
+              (run/load-text n (slurp (io/file root (fixtures/project-path n)))))
+            (with-redefs [run/coverage (fn [& args] (swap! recordings inc) (apply coverage args))]
+              (let [[code output] (run-project '[mutacio.fixtures.target mutacio.fixtures.other] {})]
+                (is (= 1 code) output)
+                (is (zero? @recordings))
+                (is (str/includes? output "reused the record of 3 tests"))
+                (doseq [target '[mutacio.fixtures.target mutacio.fixtures.other]
+                        :let [report (edn/read-string (slurp (io/file root "reports" (str target ".edn"))))]]
+                  (is (true? (:baseline-reused? report)))
+                  (is (= (:note saved) (:note report)))
+                  (is (= (run/test-namespace-ms (get-in saved [:covered :test-ms])) (:test-namespace-ms report)))
+                  (is (every? #{:every} (vals (:tests-run report))))
+                  (is (zero? (get-in report [:totals :no-coverage])))
+                  (is (nil? (:stop-reason report))))))))))))
+
+(deftest shared-baseline-key-uses-explicit-targets-or-the-current-targets
+  (let [targets (array-map 'mutacio.main [] 'clojure.test [])]
+    (doseq [baseline-targets [nil '[clojure.test mutacio.main]]]
+      (let [key-targets (atom nil)]
+        (with-redefs [mutate/reusable-baseline (fn [targets & _] (reset! key-targets (vec targets)) nil)
+                      run/baseline (fn [& _] {:ms 0})]
+          (with-out-str
+            (@#'mutate/shared-baseline targets [] {:cache-dir "unused"
+                                                   :baseline-targets baseline-targets})))
+        (is (= (or baseline-targets (vec (keys targets))) @key-targets))))))
+
+(deftest shared-baseline-writes-only-a-new-cache-record
+  (doseq [[state expected-writes] [[nil []]
+                                   [{:file :file
+                                     :inputs :inputs} [[:file :inputs]]]
+                                   [{:file :file
+                                     :inputs :inputs
+                                     :old {:ms 0}} []]]]
+    (let [writes (atom [])]
+      (with-redefs [mutate/reusable-baseline (fn [& _] state)
+                    guard/write-hashes-match? (constantly true)
+                    run/baseline (fn [& _] {:ms 0})
+                    cache/write-baseline! (fn [file inputs _] (swap! writes conj [file inputs]))]
+        (with-out-str
+          (@#'mutate/shared-baseline {} [] {:cache-dir "unused"})))
+      (is (= expected-writes @writes)))))
 
 (deftest shared-baseline-saves-the-successful-record
   (with-baseline-project
@@ -2827,6 +2938,19 @@
 
 (def ^:private middle-loop-targets
   ["mutacio.fixtures.target/before" "mutacio.fixtures.target/loop1" "mutacio.fixtures.target/after"])
+
+(deftest handoff-loads-baseline-targets-in-the-original-order
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [{:keys [exit out report]} (run-restart-project dir (conj middle-loop-targets "mutacio.fixtures.other") "run.edn" "handoff-load-order")
+            [target other] (:targets report)]
+        (is (= 1 exit) out)
+        (is (= 1 (count (re-seq #"to record which tests call each function" out))) out)
+        (is (true? (:baseline-reused? target)))
+        (is (true? (:baseline-reused? other)))
+        (is (= [:killed :survived] (mapv :outcome (:mutants other))))
+        (is (nil? (:stopped other)))
+        (is (= :timeout (-> target :mutants second :outcome)))))))
 
 (deftest child-resumes-after-a-stuck-middle-mutant
   (fixtures/with-temp-dir
@@ -3481,6 +3605,35 @@
   (fixtures/with-temp-dir
     (fn [dir]
       (is (nil? (child-cache-property dir nil))))))
+
+(deftest mutate-keeps-explicit-baseline-targets-or-the-distinct-target-order
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [file (io/file dir "source.clj")]
+        (spit file "(ns source)")
+        (doseq [baseline-targets [nil '[c b a]]]
+          (let [seen (atom [])]
+            (with-redefs [mutate/source-file (constantly file)
+                          mutate/load-namespaces (fn [targets _] (swap! seen conj (vec targets)))
+                          mutate/prepare-source (fn [& _] {})
+                          mutate/mutate-source (fn [_ _ _ _ options]
+                                                 (swap! seen conj (:baseline-targets options))
+                                                 {:totals (totals-of 0 0 0)})]
+              (with-out-str
+                (is (= 0 (mutate/mutate '[b a b] [] {:baseline-targets baseline-targets})))))
+            (is (= (repeat 4 (or baseline-targets '[b a])) @seen))))))))
+
+(deftest run-child-passes-baseline-targets-only-when-present
+  (doseq [targets [nil '[b a]]]
+    (let [command (atom nil)]
+      (with-redefs [mutate/without-option-variables (fn [builder]
+                                                      (reset! command (vec (.command ^ProcessBuilder builder)))
+                                                      (throw (ex-info "Command captured" {})))]
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Command captured"
+                              (@#'mutate/run-child (assoc (@#'mutate/this-jvm) :baseline-targets targets)
+                                                   ["--help"] (io/file "unused.edn")))))
+      (is (= (when targets [(str "-Dmutacio.baseline-targets=" (pr-str targets))])
+             (seq (filter #(str/starts-with? % "-Dmutacio.baseline-targets=") @command)))))))
 
 (deftest preparation-with-no-time-starts-at-the-source-read-time
   (fixtures/with-temp-dir

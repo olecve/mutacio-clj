@@ -248,8 +248,9 @@ reuses them:
 - **`--fresh`.** Runs every planted bug again and replaces the cache. It keeps the last run for the progress marks.
 
 The cache also keeps the baseline's calls, test times and allowed file writes. When every hashed file and the result
-options match, it reuses the whole record and runs no baseline tests. Any changed byte or `--fresh` runs the full
-baseline. A new JVM after a stuck mutant can reuse the same record.
+options match and every allowed file still has its stored bytes, it reuses the whole record and runs no baseline tests.
+A missing or changed allowed file, any changed hashed byte or `--fresh` runs the full baseline. A new JVM after a stuck
+mutant can reuse the same record.
 
 Run one runner at a time on a target: each run writes the whole cache, so the last write wins.
 
