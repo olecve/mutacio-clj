@@ -120,8 +120,11 @@ git ref. A body mutant counts when any of its lines changed.
 ## How it runs the tests
 
 A first run of the tests, the baseline, records which tests call each function of every target and the time of each
-test. All targets in one JVM share this baseline. Then, for each mutant, the runner evaluates the mutated form over the
-namespace, runs the tests that call that function until the first failure, and evaluates the original back.
+test. All targets in one JVM share this baseline. Later runs reuse the whole record when its full key matches and
+`--fresh` is absent. Otherwise every baseline test runs. Tests are assumed isolated and deterministic. Stage checks
+still run selected tests without a mutation before any kill counts. Then, for each mutant, the runner evaluates the
+mutated form over the namespace, runs the tests that call that function until the first failure, and evaluates the
+original back.
 
 The selected tests run from fastest to slowest by their baseline times. `clojure.test/test-vars` groups tests by
 namespace, with once-fixtures around each group. So the runner orders namespaces by the sum of their selected tests'
@@ -278,17 +281,18 @@ first run still writes straight to the console. If other code later replaces a p
 replacement in place.
 
 While a run goes, the console prints the number of tests and namespaces of the baseline and how long it took. With
-several targets, it also names the targets that share the baseline. After the baseline, it lists only test namespaces
-that each take at least 20% of the successful baseline attempt's time. It shows at most five, slowest first, with their
-summed test times and shares. If none reaches 20%, it prints no list. These sums exclude fixture time and setup outside
-tests, so the shares need not add up to 100%. Each target's EDN report has all recorded namespace times in milliseconds
-under `:test-namespace-ms`, a map from namespace symbols to times. This map is empty when no baseline ran. Then it
-prints one line for each definition: its name, a mark for each mutant that runs (`.` killed, `S` survived, `N` no
-coverage, `T` timed out, `U` did not compile), its counts when it ends, and `[done/total]` for the run. A legend follows
-the last line. A definition whose mutants do not run one after the other, such as a stuck mutant that runs last, gets a
-new line each time, and the counts of its later line cover all of its mutants so far. The counts follow the report: in a
-definition that the tests reach, a mutant with no coverage counts as survived, though its mark stays `N`. The output is
-plain text, so CI logs read the same as a terminal.
+several targets, it also names the targets that share a full baseline. Reuse prints a line such as
+`Baseline: reused the record of 559 tests.` and runs no baseline tests. After a full baseline, it lists only test
+namespaces that each take at least 20% of the successful baseline attempt's time. It shows at most five, slowest first,
+with their summed test times and shares. If none reaches 20%, it prints no list. These sums exclude fixture time and
+setup outside tests, so the shares need not add up to 100%. Each target's EDN report has all recorded namespace times in
+milliseconds under `:test-namespace-ms`, a map from namespace symbols to times. Reuse preserves these stored test times.
+This map is empty when no baseline record was needed. Then it prints one line for each definition: its name, a mark for
+each mutant that runs (`.` killed, `S` survived, `N` no coverage, `T` timed out, `U` did not compile), its counts when
+it ends, and `[done/total]` for the run. A legend follows the last line. A definition whose mutants do not run one after
+the other, such as a stuck mutant that runs last, gets a new line each time, and the counts of its later line cover all
+of its mutants so far. The counts follow the report: in a definition that the tests reach, a mutant with no coverage
+counts as survived, though its mark stays `N`. The output is plain text, so CI logs read the same as a terminal.
 
 The console report has a row per definition with its counts and the two scores. It names what was not mutated or has no
 coverage and why, and lists every survivor, unviable and timed-out mutant with its source line.
@@ -312,7 +316,11 @@ and `-r` for them, or to the files the run writes.
 `:definitions`, `:mutants`, `:totals` and the other counts and gaps. It also has `:exit`, that target's exit code, and
 `:duration-ms`, its time in milliseconds. Each mutant that ran has `:ms`, from loading it through putting the original
 back, rounded to whole milliseconds. A cached mutant has no `:ms`. When a baseline ran, each target report has
-`:baseline-ms`, its full time in whole milliseconds, including retries. With no baseline, this key is absent. Each
+`:baseline-ms`, the actual elapsed time of the full baseline or reuse step in whole milliseconds, including key
+preparation, file guard snapshots and cache work. Stored test time does not count. `:baseline-reused?` is true when the
+whole record was reused, false after a full baseline. Both keys are absent when every outcome was cached and no baseline
+was needed. When a matching record is found, `:baseline-write-check-ms` gives the time to check its allowed files, in
+whole milliseconds and included in `:baseline-ms`. The coverage record stays in the cache, outside the EDN report. Each
 target report has `:prepare-ms` for reading its source and building its scope and cache data, and `:load-ms` for loading
 its namespace when the runner loads it, both in whole milliseconds. Its `:plan-ms` map gives each definition's name and
 the total whole milliseconds of its stage checks without a mutation. Its `:plan-stages` map gives each definition a
@@ -417,19 +425,48 @@ The key is a hash of:
 A run with the same key reuses each cached outcome, timeouts with or without stuck threads included, and runs only the
 other mutants. `-d` and `-s` runs share one cache. When every mutant in scope of every target is cached under the same
 key, no test runs, the baseline included. If any target needs a baseline, one baseline records the calls for all
-targets. Another key makes the run start over. `--fresh` runs every mutant again.
+targets. The baseline record can be reused only with an exact key match. `--fresh` runs every mutant and the full
+baseline again.
 
 An outcome found by the second run is cached as that outcome, with its second limit and retry flag. A second timeout is
 cached as a timeout. The hash of the runner's sources changes with the timeout rule, so timeouts cached by an older
 runner cannot skip the second run, also with `--iterate`.
 
+### Baseline reuse
+
+The cache keeps `.baseline-<hash>.edn`, one record per baseline key, with at most eight records. After a successful
+write, keep the current record and the seven newest others. A record holds calls by definition, fixture calls, recording
+flags, hooks, test counts, test times, a duration for the default timeout and the guard's write allowances. It records
+all definitions of each target so different `-d` and `-s` selections can reuse it. A successful plain baseline after two
+failed recordings is stored too. Its empty recorded-definition set keeps test selection off, with its note, count, times
+and allowances retained.
+
+The key holds the runner version, normalized classpath, ordered target namespaces, ordered test namespaces, `-a`,
+`--timeout` and the whole hash of every file under the outcome key's source, test and resource paths. This includes
+`deps.edn`, resources and test projects, with the same git ignore rules. A changed byte in any hashed file changes the
+key.
+
+With the same key, reuse the whole record only if every file named by its write allowances still exists with its stored
+hash. Otherwise run the full baseline. Restore the stored test times for planning and the stored write allowances for
+the guard. A mutant can repeat an allowed write only with identical bytes. Otherwise, with `--fresh`, or with a missing
+or invalid record, run every baseline test and store the new record. An unreadable record prints a warning and is
+ignored. A failed write warns and lets the run continue. No dependency analysis or partial baseline runs. When every
+mutant outcome is cached, no baseline record is read or written.
+
+A direct `mutate-source` call forwards `:fresh` and every option the baseline key reads.
+
+A new JVM after a stuck mutant loads the original baseline targets in their original order and gets every option the key
+reads, so it can reuse the record. The children of `--jvm-per-target` reuse their records on repeated commands too.
+`--fresh` applies only to the first JVM after a stuck mutant. See
+[ADR 0018](adr/0018-reuse-the-baseline-when-no-file-changed.md).
+
 ### Iterate
 
 `--iterate` needs only the same `-t` namespaces, runner and options. It reuses the killed, timed-out and unviable
-outcomes by place. After a change, it runs the baseline, and it runs again every other mutant in scope: the mutants of
-the definitions the change touched, and the survivors and no-coverage mutants of the others. A definition whose outcomes
-are all reused shows the tests the baseline saw call it. The cache keeps the test lists the report used, so a later run
-with no baseline still shows them.
+outcomes by place. After a change, it runs the full baseline, and it runs again every other mutant in scope: the mutants
+of the definitions the change touched, and the survivors and no-coverage mutants of the others. A definition whose
+outcomes are all reused shows the tests the baseline saw call it. The cache keeps the test lists the report used, so a
+later run with no baseline still shows them.
 
 On unchanged sources, `--iterate` resumes: it keeps reusing the outcomes it trusts and runs no baseline when nothing is
 left. It marks those outcomes `:trusted?` and drops the name of the test that caught them, and whether only a test of

@@ -81,36 +81,63 @@
                        :def-names def-names
                        :baseline? baseline?})))
 
+(defn- reusable-baseline [targets test-nss {:keys [cache-root root fresh]} options]
+  (when cache-root
+    (try
+      (let [inputs (assoc-in (cache/baseline-inputs root test-nss options) [:key :targets] (vec targets))
+            file (cache/baseline-file cache-root (:key inputs))
+            old (when-not fresh (cache/read-baseline file))]
+        {:inputs inputs
+         :file file
+         :old (when (= (:key inputs) (:key old)) old)})
+      (catch Exception e
+        (println (str "Warning: the baseline key could not be made, so the run uses a full baseline: " (ex-message e)))))))
+
 (defn- shared-baseline
-  "Run one baseline for `targets`, and keep its coverage and file guard for each target."
-  [targets test-nss {:keys [timeout guard-root cache cache-dir]}]
-  (let [cache-root (or cache-dir (some-> cache :file io/file .getParentFile))
-        never-entered (when guard-root
-                        (guard/skipped-dirs guard-root cache-root))
-        before-baseline (when guard-root
-                          (guard/snapshot guard-root (into never-entered (:folders guard/editor-files))))
-        _ (println (str "Baseline: " (counted (count (run/test-vars-of test-nss)) "test") " in "
-                        (counted (count test-nss) "namespace")
-                        (when (< 1 (count targets))
-                          (str ", for " (str/join ", " (keys targets))))
-                        ", to record which tests call each function …"))
+  "Reuse an exact baseline record, or run every test and store the calls, times and write allowances."
+  [targets test-nss {:keys [timeout guard-root cache cache-dir fresh baseline-targets]
+                     :as options}]
+  (let [baseline-start (System/nanoTime)
+        cache-root (or cache-dir (some-> cache :file io/file .getParentFile))
+        state (when (or cache-dir (:root cache))
+                (reusable-baseline (or baseline-targets (keys targets)) test-nss
+                                   {:cache-root cache-root
+                                    :root (or (:root cache) guard-root ".")
+                                    :fresh fresh} options))
+        write-check (when-let [old (:old state)]
+                      (let [started (System/nanoTime)]
+                        {:matches? (guard/write-hashes-match? (or guard-root (:root cache) ".") (:write-hashes old))
+                         :ms (Math/round (/ (- (System/nanoTime) started) 1e6))}))
+        old (when (:matches? write-check) (:old state))
+        reused? (some? old)
+        never-entered (when guard-root (guard/skipped-dirs guard-root cache-root))
+        before-baseline (when guard-root (guard/snapshot guard-root (into never-entered (:folders guard/editor-files))))
+        _ (if reused?
+            (println (str "Baseline: reused the record of " (counted (get-in old [:covered :test-count]) "test") "."))
+            (println (str "Baseline: " (counted (count (run/test-vars-of test-nss)) "test") " in "
+                          (counted (count test-nss) "namespace")
+                          (when (< 1 (count targets)) (str ", for " (str/join ", " (keys targets))))
+                          ", to record which tests call each function …")))
         _ (flush)
-        baseline-start (System/nanoTime)
+        record-targets (into {} (for [n (or baseline-targets (keys targets))]
+                                  [n (mapv str (keys (ns-interns n)))]))
         {:keys [ms retry-note]
-         :as baseline} (run/baseline targets test-nss timeout)
-        baseline-ms (/ (- (System/nanoTime) baseline-start) 1e6)
-        _ (when retry-note (println retry-note))
-        _ (when ms
-            (println (String/format Locale/ROOT "Baseline passed in %.1f s."
-                                    (to-array [(/ baseline-ms 1000.0)]))))
-        _ (report/print-test-times (run/test-namespace-ms (get-in baseline [:covered :test-ms])) ms)
+         :as baseline} (or old (run/baseline record-targets test-nss timeout))
         git-ignored (when before-baseline (git/ignored-paths guard-root))
         _ (when (and before-baseline (nil? git-ignored)) (println guard/no-git-note))
         file-guard (when before-baseline
-                     (let [skipped (guard/with-ignored never-entered git-ignored)]
-                       (guard/start guard-root skipped before-baseline (guard/snapshot guard-root skipped)
-                                    (some? git-ignored))))]
-    (assoc baseline :guard file-guard :baseline-ms (Math/round baseline-ms))))
+                     (let [skipped (guard/with-ignored never-entered git-ignored)
+                           current (guard/start guard-root skipped before-baseline (guard/snapshot guard-root skipped) (some? git-ignored))]
+                       (if reused? (update current :hashes merge (:write-hashes old)) current)))
+        baseline (assoc baseline :write-hashes (:hashes file-guard {}))
+        _ (when (and state (not reused?)) (cache/write-baseline! (:file state) (:inputs state) baseline))
+        baseline-ms (Math/round (/ (- (System/nanoTime) baseline-start) 1e6))
+        _ (when retry-note (println retry-note))
+        _ (when-not reused?
+            (println (String/format Locale/ROOT "Baseline passed in %.1f s." (to-array [(/ baseline-ms 1000.0)])))
+            (report/print-test-times (run/test-namespace-ms (get-in baseline [:covered :test-ms])) ms))]
+    (cond-> (assoc baseline :guard file-guard :baseline-ms baseline-ms :baseline-reused? reused?)
+      write-check (assoc :baseline-write-check-ms (:ms write-check)))))
 
 (defn- write-target-report
   "Write the final EDN report and page of one target to the requested paths."
@@ -146,7 +173,7 @@
   [[mutate]] supplies `prepared` scope and cache data and a `baseline-result` shared by the
   targets, and `more-mutants?` says whether a later target has mutants left to run. A direct
   call prepares its own scope and runs a baseline when needed."
-  [target file source test-nss {:keys [defs since timeout report html all-tests cache fresh iterate guard-root prepared
+  [target file source test-nss {:keys [defs since timeout report html all-tests cache fresh iterate prepared
                                        baseline-result more-mutants? defer-output? load-ms]
                                 :as options}]
   (let [started (Instant/now)
@@ -163,9 +190,7 @@
          :as baseline}
         (when baseline?
           (or baseline-result
-              (shared-baseline {target def-names} test-nss {:timeout timeout
-                                                            :guard-root guard-root
-                                                            :cache cache})))
+              (shared-baseline {target def-names} test-nss options)))
         covered (when covered (run/target-coverage covered target))
         file-guard (some-> (:guard baseline) guard/reference)
         timeout-ms (when ms (or timeout (run/default-timeout-ms ms)))
@@ -230,7 +255,7 @@
                       (seq @plan-ms) (assoc :plan-ms @plan-ms :plan-stages @plan-stages)
                       (some? load-ms) (assoc :load-ms load-ms)
                       ; a target whose outcomes all come from the cache still ran beside the shared baseline
-                      (or baseline baseline-result) (assoc :baseline-ms (:baseline-ms (or baseline baseline-result))))
+                      (or baseline baseline-result) (merge (select-keys (or baseline baseline-result) [:baseline-ms :baseline-reused? :baseline-write-check-ms])))
                     (assoc :target target :tests test-nss :since since :exit (report/exit-code summary) :restarts []
                            :test-namespace-ms (run/test-namespace-ms (:test-ms covered))
                            :prepare-ms prepare-ms)
@@ -342,14 +367,14 @@
                            :write-whole apply/write-whole}
         resume-target (:resume-target handoff-functions)
         this-jvm (:this-jvm handoff-functions)
-        options (assoc options ::handoff-functions handoff-functions)
+        options (assoc options ::handoff-functions handoff-functions :baseline-targets (or (:baseline-targets options) (vec (distinct targets))))
         files (mapv source-file targets)
         one-target? (= 1 (count targets))
         combined-report (combined-report-path report one-target?)
         guard-root (get options :guard-root ".")]
     (run/with-instrument-recording
       (fn []
-        (let [load-ms (load-namespaces targets test-nss)
+        (let [load-ms (load-namespaces (distinct (concat (:baseline-targets options) targets)) test-nss)
               jobs (mapv (fn [target file]
                            (let [read-start (System/nanoTime)
                                  source (slurp file)
@@ -526,9 +551,10 @@
   [[exit-wait-ms]] after the child ended, the run goes on without the rest of it. A JVM that
   cannot start stops the run with a setup error. When this JVM ends first, such as on Ctrl-C, the
   child ends with it."
-  [{:keys [java jvm-options classpath dir cache-dir]} args ^File report]
+  [{:keys [java jvm-options classpath dir cache-dir baseline-targets]} args ^File report]
   (let [command (concat [java] jvm-options encoding-options child-options
                         (when cache-dir [(str "-Dmutacio.cache-dir=" (.getCanonicalPath (io/file cache-dir)))])
+                        (when baseline-targets [(str "-Dmutacio.baseline-targets=" (pr-str baseline-targets))])
                         ["-cp" classpath "clojure.main" "-m" "mutacio.main"]
                         args)
         process (try
@@ -609,7 +635,7 @@
     ; a report left from an earlier run would hide a child that wrote none
     (when (and (.exists report-file) (not (.delete report-file)))
       (throw (error/setup-error (str "Could not delete the report of an earlier run, " report-file "."))))
-    (let [{:keys [exit ended?]} (run-child (assoc jvm :cache-dir cache-dir)
+    (let [{:keys [exit ended?]} (run-child (assoc jvm :cache-dir cache-dir :baseline-targets (:baseline-targets options))
                                            (child-args target test-nss options (.getAbsolutePath report-file))
                                            report-file)
           result (read-report report-file)
@@ -938,7 +964,7 @@
   started, and `tests-selected?` when its parent chose the test namespaces. A test that calls this
   function in such a JVM does not take them on."
   ([args kept cache-dir] (run-cli args kept cache-dir {}))
-  ([args kept cache-dir {:keys [in-child? tests-selected?]}]
+  ([args kept cache-dir {:keys [in-child? tests-selected? baseline-targets]}]
    (let [{:keys [options arguments errors summary]} (cli/parse-opts args cli-options)
         ;; The raw arguments also count, so help wins over an option that takes "--help" as its value.
          help? (or (:help options) (some #{"-h" "--help"} args))
@@ -974,7 +1000,8 @@
                                     :fresh (:fresh options)
                                     :iterate (:iterate options)
                                     :cache-dir cache-dir
-                                    :in-child? (boolean in-child?)}]
+                                    :in-child? (boolean in-child?)
+                                    :baseline-targets baseline-targets}]
                    (if (:jvm-per-target options)
                      (mutate-in-children (this-jvm) targets test-nss run-options)
                      (binding [run/*show-test-output* (:show-test-output options)]
@@ -989,4 +1016,5 @@
   [& args]
   (System/exit (run-cli args apply/applied-file (System/getProperty "mutacio.cache-dir" cache/default-dir)
                         {:in-child? (Boolean/getBoolean "mutacio.child")
-                         :tests-selected? (Boolean/getBoolean "mutacio.tests-selected")})))
+                         :tests-selected? (Boolean/getBoolean "mutacio.tests-selected")
+                         :baseline-targets (some-> (System/getProperty "mutacio.baseline-targets") edn/read-string)})))

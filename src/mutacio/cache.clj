@@ -237,6 +237,68 @@
         (warn (str "the cache " path " could not be written, so the run goes on without it: " (ex-message e)))
         (reset! file nil)))))
 
+(defn baseline-inputs
+  "Make the exact baseline key from all hashed files, the runner, classpath, tests and options."
+  [root test-nss options]
+  {:key (assoc (project-key root test-nss options)
+               :version 6
+               :classpath (mapv #(.getCanonicalPath (io/file %))
+                                (str/split (System/getProperty "java.class.path")
+                                           (re-pattern java.io.File/pathSeparator))))})
+
+(defn baseline-file [dir key]
+  (io/file dir (str ".baseline-" (text-hash (binding [*print-length* nil *print-level* nil] (pr-str key))) ".edn")))
+
+(defn- definition-key? [x]
+  (and (vector? x) (= 2 (count x)) (every? symbol? x)))
+
+(defn- baseline-entry? [{:keys [key write-hashes covered ms]}]
+  (and (map? key)
+       (map? write-hashes) (every? string? (keys write-hashes)) (every? string? (vals write-hashes))
+       (number? ms) (<= 0 ms) (map? covered)
+       (map? (:tests covered))
+       (every? definition-key? (keys (:tests covered)))
+       (every? #(and (set? %) (every? qualified-symbol? %)) (vals (:tests covered)))
+       (every? #(and (set? (get covered %)) (every? definition-key? (get covered %))) [:recorded :reached-outside])
+       (boolean? (:hooked? covered)) (nat-int? (:test-count covered))
+       (map? (:test-ms covered)) (every? qualified-symbol? (keys (:test-ms covered)))
+       (every? #(and (number? %) (<= 0 %)) (vals (:test-ms covered)))))
+
+(defn read-baseline
+  "Read the baseline record, or ignore an unreadable record with a warning."
+  [file]
+  (when (.exists (io/file file))
+    (try
+      (let [entry (edn/read-string (slurp file))]
+        (if (baseline-entry? entry)
+          entry
+          (throw (ex-info "it holds no baseline record" {}))))
+      (catch Exception e
+        (warn (str "the baseline record " file " could not be read, so the run ignores it: " (ex-message e)))))))
+
+(defn- prune-baselines! [file]
+  ;; Per-target JVMs need separate keys, but old selections and classpaths must not grow the cache forever.
+  (doseq [old (->> (.listFiles (.getParentFile (io/file file)))
+                   (filter #(re-matches #"\.baseline-[0-9a-f]{64}\.edn" (.getName ^java.io.File %)))
+                   (remove #(= (io/file file) %))
+                   ; mutate: skip >: tied write times have no oldest order; either tied record may be removed
+                   (sort-by #(.lastModified ^java.io.File %) >)
+                   (drop 7))]
+    (java.nio.file.Files/deleteIfExists (.toPath ^java.io.File old))))
+
+(defn write-baseline!
+  "Save a successful coverage record with its inputs, using the cache's safe write and warning."
+  [file inputs baseline]
+  (let [entry (merge inputs (select-keys baseline [:covered :ms :note :write-hashes]))]
+    (when (baseline-entry? entry)
+      (let [destination (atom file)]
+        (write-file! destination entry apply/write-whole)
+        (when @destination
+          (try
+            (prune-baselines! file)
+            (catch Exception e
+              (warn (str "old baseline records could not be removed: " (ex-message e))))))))))
+
 (defn- write!
   "Write what the store holds to its file, with `last-run` as the last run's outcomes, unless an earlier write failed."
   [{:keys [file entry write-whole]} last-run tests]
@@ -471,6 +533,7 @@
   [dir root target test-nss options]
   (when dir
     {:file (cache-file dir target)
+     :root root
      :make-key #(project-key root test-nss options)}))
 
 (defn with-progress

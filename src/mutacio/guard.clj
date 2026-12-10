@@ -158,6 +158,11 @@
     (-> root root-path (.resolve ^String path) Files/readAllBytes cache/bytes-hash)
     (catch IOException _ nil)))
 
+(defn write-hashes-match?
+  "Return true when every stored write allowance still names a file with the same bytes."
+  [root hashes]
+  (every? (fn [[path hash]] (= hash (content-hash root path))) hashes))
+
 (defn changes
   "Return the files that snapshot `after` adds, changes or deletes against `before`, sorted, as [path change] pairs.
 

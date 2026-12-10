@@ -413,9 +413,8 @@
   A multimethod is no plain function, and a function with a primitive type hint is called
   through an interface a wrapper does not have."
   [v]
-  (let [value @v]
-    (and (fn? value)
-         (not (some #(some (comp #{'long 'double} :tag meta) (cons % %)) (:arglists (meta v)))))))
+  (and (var? v) (bound? v) (fn? @v)
+       (not (some #(some (comp #{'long 'double} :tag meta) (cons % %)) (:arglists (meta v))))))
 
 (defn test-vars-of [test-nss]
   (for [test-ns test-nss
@@ -867,7 +866,11 @@
        (let [plain-run (timed #(run-tests test-nss limit nil nil (into (vec test-nss) (keys targets))))]
          (case (:outcome plain-run)
            :passed {:ms (:ms plain-run)
-                    :covered {:recorded #{}
+                    :covered {:tests {}
+                              :recorded #{}
+                              :reached-outside #{}
+                              :hooked? false
+                              :test-count (:test-count recorded-run)
                               :test-ms (:test-ms plain-run)}
                     :note (str "Recording which tests call each function failed twice."
                                "\nFirst run: " (recording-failure first-run limit)

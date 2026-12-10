@@ -1,5 +1,6 @@
 (ns mutacio.fixtures.target-test
   (:require
+   [clojure.edn :as edn]
    [clojure.java.io :as io]
    [clojure.test :refer [deftest is]]
    [mutacio.apply :as apply]
@@ -30,5 +31,6 @@
   (is (= :after (target/after)))
   (is (= :other (other/other)))
   (when (and (.isFile (io/file "change-during-handoff"))
-             (.isFile (cache/cache-file cache/default-dir 'mutacio.fixtures.target)))
+             (.isFile (cache/cache-file cache/default-dir 'mutacio.fixtures.target))
+             (contains? (:results (edn/read-string (slurp (cache/cache-file cache/default-dir 'mutacio.fixtures.target)))) "done?/3:16/true->false"))
     (spit "changed.txt" "the child's baseline ran during the handoff")))
