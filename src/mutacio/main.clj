@@ -701,28 +701,34 @@
   `options` keeps shared setup already done for a target handed off before its mutations began."
   [jvm target test-nss options one-target? summary]
   (let [mutate-in-child (get-in options [::handoff-functions :mutate-in-child] mutate-in-child)
-        handoff-stop (get-in options [::handoff-functions :handoff-stop] handoff-stop)]
+        handoff-stop (get-in options [::handoff-functions :handoff-stop] handoff-stop)
+        handoff-ms (atom 0)
+        check-handoff (fn [summary]
+                        (let [started (Instant/now)
+                              stopped (handoff-stop summary target options)]
+                          (swap! handoff-ms + (:duration-ms (report/with-duration {} started)))
+                          stopped))]
     (loop [summary (or summary
-                       (some-> (handoff-stop {:totals no-totals
-                                              :target target
-                                              :tests test-nss
-                                              :since (:since options)}
-                                             target
-                                             options)
+                       (some-> (check-handoff {:totals no-totals
+                                               :target target
+                                               :tests test-nss
+                                               :since (:since options)})
                                (report/with-duration (Instant/now)))
                        (mutate-in-child jvm target test-nss options one-target?))
            restarts []
            jvms (:prior-jvms options [])]
       (let [summary (if (::guard-stop (meta summary))
                       summary
-                      (or (handoff-stop summary target options) summary))
+                      (or (check-handoff summary) summary))
             jvms (into jvms (:jvms summary))
             no-progress? (and (stuck-stop? summary) (= (:stuck-mutant summary) (peek restarts)))]
         (if (and (stuck-stop? summary) (not no-progress?) (< (count restarts) max-target-restarts))
           (recur (update (mutate-in-child jvm target test-nss (dissoc options :fresh) one-target?) :jvms (fn [entries] (mapv #(assoc % :start :stuck-mutant) entries)))
                  (conj restarts (:stuck-mutant summary))
                  jvms)
-          (let [summary (cond-> (assoc summary :restarts restarts :jvms jvms :duration-ms (reduce + 0 (map :ms jvms)))
+          (let [; Parent checks belong to the first JVM; child wall times already include the wait.
+                jvms (cond-> jvms (seq jvms) (update-in [0 :ms] + @handoff-ms))
+                summary (cond-> (assoc summary :restarts restarts :jvms jvms :duration-ms (reduce + 0 (map :ms jvms)))
                           no-progress? (assoc :exit 2
                                               :stopped (str "the run made no progress: two JVMs in a row stopped at stuck"
                                                             " mutant " (:stuck-mutant summary) ". The cache could not be"

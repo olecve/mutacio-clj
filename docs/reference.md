@@ -315,9 +315,10 @@ and `-r` for them, or to the files the run writes.
 `-r PATH` writes every mutant and its outcome to EDN. Each target report has `:target`, `:tests`, `:since`,
 `:definitions`, `:mutants`, `:totals` and the other counts and gaps. It also has `:exit`, that target's exit code, and
 `:duration-ms`, its total wall-clock time across every JVM it ran in, in whole milliseconds. This includes the command
-JVM's setup and baseline before a handoff, and child startup, execution and shutdown. Shared setup and the shared
-baseline count for each target that used them, including a later target handed off before its mutations began, so target
-totals can overlap. A target's `:jvms` is a vector in run order, with one map per JVM:
+JVM's setup and baseline before a handoff, the parent's handoff guard checks and cache rewrites, and child startup,
+execution and shutdown. Parent handoff work counts in the first JVM entry. Shared setup and the shared baseline count
+for each target that used them, including a later target handed off before its mutations began, so target totals can
+overlap. A target's `:jvms` is a vector in run order, with one map per JVM:
 
 | Key                 | Meaning                                                                                                                                                |
 | ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |

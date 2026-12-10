@@ -3084,6 +3084,71 @@
             (is (= 1 (count (re-seq #"Baseline:" out))))
             (is (not (str/includes? out "new JVM")))))))))
 
+(deftest a-stopping-handoff-counts-the-guard-and-cache-rewrite-in-the-command-jvm
+  (let [jvm {:ms 120
+             :baseline-ms 70
+             :baseline-reused? false
+             :start :first}
+        stuck {:totals (totals-of 1 0 0)
+               :stop-reason :stuck
+               :stuck-mutant "a"
+               :duration-ms 120
+               :jvms [jvm]}
+        forgotten (atom [])
+        children (atom 0)
+        options {:handoff-guard {:root "."}
+                 :handoff-mutant "a"
+                 :cache-dir "unused-cache"
+                 ::mutate/handoff-functions
+                 {:forget! (fn [_ mutant]
+                             (Thread/sleep 100)
+                             (swap! forgotten conj mutant))
+                  :mutate-in-child (fn [& _] (swap! children inc))}}]
+    (with-redefs [guard/look (fn [_]
+                               (Thread/sleep 150)
+                               [["changed.txt" :added]])]
+      (let [summary (binding [*out* (StringWriter.)]
+                      (@#'mutate/resume-target :jvm 'a '[a-test] options true stuck))
+            [entry] (:jvms summary)]
+        (is (= :files-changed (:stop-reason summary)))
+        (is (= [{:id "a"}] @forgotten))
+        (is (zero? @children))
+        (is (= [] (:restarts summary)))
+        (is (= 1 (count (:jvms summary))))
+        (is (= jvm (assoc entry :ms 120)))
+        (is (<= 370 (:ms entry)))
+        (is (= (:ms entry) (:duration-ms summary)))))))
+
+(deftest a-handoff-counts-parent-checks-without-counting-the-child-wait-again
+  (let [parent {:ms 120
+                :baseline-ms 70
+                :baseline-reused? false
+                :start :first}
+        child {:ms 400
+               :baseline-ms 5
+               :baseline-reused? true
+               :start :stuck-mutant}
+        stuck {:totals (totals-of 1 0 0)
+               :stop-reason :stuck
+               :stuck-mutant "a"
+               :duration-ms 120
+               :jvms [parent]}
+        checks (atom 0)
+        children (atom 0)
+        options {::mutate/handoff-functions
+                 {:handoff-stop (fn [& _] (swap! checks inc) nil)
+                  :mutate-in-child (fn [& _]
+                                     (swap! children inc)
+                                     {:totals (totals-of 1 1 0)
+                                      :jvms [child]})}}]
+    (with-redefs [report/with-duration (fn [summary _] (assoc summary :duration-ms 25))]
+      (let [summary (@#'mutate/resume-target :jvm 'a '[a-test] options true stuck)]
+        (is (= 2 @checks))
+        (is (= 1 @children))
+        (is (= ["a"] (:restarts summary)))
+        (is (= [(update parent :ms + 50) child] (:jvms summary)))
+        (is (= 570 (:duration-ms summary)))))))
+
 (deftest resumed-target-keeps-only-the-last-report-and-records-each-replacement
   (fixtures/with-temp-dir
     (fn [dir]
