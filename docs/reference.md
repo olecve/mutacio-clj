@@ -443,11 +443,15 @@ flags, hooks, test counts, test times and a duration estimate for the default ti
 and `-s`, including helper sources outside the targets.
 
 The graph reads the `ns` forms of every Clojure file under the hashed source and test paths without evaluating code. It
-includes unloaded namespaces and follows `:require`, `:use`, `:require-macros` and imports of generated project classes.
-A changed or new test namespace runs every test again. So does a test namespace that requires a changed namespace,
-directly or through other namespaces, including test namespaces. All other tests reuse their calls and times. A changed
-namespace with no test namespace depending on it reruns no test. Removed tests lose their calls and times. Current vars
-refresh recording flags without running tests, so a new uncalled function still reports no coverage.
+includes unloaded namespaces and follows `:require`, `:use`, `:require-macros` (including list and vector prefix specs),
+imports of generated project classes and each `:gen-class :impl-ns`. Only files under `--src-dir` and `--test-dir` enter
+the graph, defaulting to `src` and `test`. Other classpath roots remain resource inputs in the key, even when a `.clj`
+file there contains an `ns` form. Code in another classpath directory is also kept in the key unless that directory is
+explicitly selected as a source or test directory. A changed or new test namespace runs every test again. So does a test
+namespace that requires a changed namespace, directly or through other namespaces, including test namespaces. All other
+tests reuse their calls and times. A changed namespace with no test namespace depending on it reruns no test. Removed
+tests lose their calls and times. Current vars refresh recording flags without running tests, so a new uncalled function
+still reports no coverage.
 
 The coverage key holds the runner sources, classpath, target namespaces, ordered test namespaces, `-a`, `--timeout` and
 all other outcome-key inputs, including `deps.edn`, resources and test projects. Use the same git ignore rules as the
@@ -455,15 +459,31 @@ outcome key. Files that the graph cannot place stay in the key. Editing runner s
 also requires a full baseline.
 
 Run the full baseline with no record, a different key, `--fresh`, a removed or renamed namespace, or a changed file that
-the graph cannot place. This includes data or resource files and Clojure files without a readable `ns` form. A top-level
-`require`, `use`, `load`, `load-file` or `load-string` outside an `ns` form also requires a full baseline after a
-change, even when that loading file is unchanged: the graph cannot identify the hidden dependency. Macros, multimethods,
-protocols, literal vars and load-time values need no form classification; their namespace dependencies select the tests.
+the graph cannot place. This includes data or resource files and Clojure files without a readable `ns` form. Additional
+conservative rules apply:
 
-The file guard stores write hashes by test namespace. Reused tests keep their identical-write allowances. Rerun
-namespaces lose all old allowances and keep only the writes their current baseline records. Namespace fixtures and hooks
-run with their tests. The merged record supplies the same test planning interface as a full baseline. Tests must remain
-isolated and deterministic as required by ADR 0017, and staged checks still run without a mutation before a kill counts.
+- Scan every Clojure file under the hashed paths, including function bodies, without loading code. A call outside an
+  `ns` form to `require`, `use`, `load`, `load-file`, `load-string`, `requiring-resolve`, `resolve`, `ns-resolve`,
+  `find-var` or `find-ns` requires the full baseline after any change, even when the file with the call is unchanged.
+  Both the stored and current markers count.
+- Tagged literals outside `ns` forms also require the full baseline after any change. The scanner never executes their
+  readers. Changes to `data_readers.clj`, `data_readers.cljc`, or a reader namespace those maps name require the full
+  baseline too.
+- Keep `user.clj` and files containing `defmethod`, `extend`, `extend-type`, `extend-protocol`, `alter-var-root`,
+  `intern` or `set!` in the key. Changing one requires the full baseline, since a registration can affect consumers that
+  never require its namespace. This rule also covers local registrations; it does not try to resolve their targets.
+  Startup files and registrations also require the full baseline after any other code change: an unchanged registration
+  can depend on the changed namespace, while its consumers never require the registration namespace.
+
+Other macros, protocols, literal vars and load-time values follow the namespace graph. The partial baseline must never
+select fewer test calls than a full baseline. When the graph cannot establish a dependency, use the full baseline.
+
+The file guard stores write hashes by test namespace. Reused test namespaces keep their identical-write allowances,
+including an unchanged namespace with only `test-ns-hook`. A namespace that loses its last test and hook loses its old
+allowances. Rerun namespaces lose all old allowances and keep only the writes their current baseline records. Namespace
+fixtures and hooks run with their tests. The merged record supplies the same test planning interface as a full baseline.
+Tests must remain isolated and deterministic as required by ADR 0017, and staged checks still run without a mutation
+before a kill counts.
 
 A failed partial recording restores wrapped vars and runs the full baseline. A stuck partial recording discards the
 record and hands the full baseline and mutation work to fresh JVMs, one per target. An unreadable or invalid record

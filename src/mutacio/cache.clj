@@ -242,15 +242,9 @@
 (defn- lib-names [spec]
   (cond
     (symbol? spec) #{spec}
-    (vector? spec) #{(first spec)}
-    (seq? spec) (into #{} (mapcat (fn [child] (map #(symbol (str (first spec) "." %)) (lib-names child)))) (rest spec))
+    (and (vector? spec) (or (nil? (second spec)) (keyword? (second spec)))) #{(first spec)}
+    (sequential? spec) (into #{} (mapcat (fn [child] (map #(symbol (str (first spec) "." %)) (lib-names child)))) (rest spec))
     :else #{}))
-
-(defn- load-time-children [loc]
-  (when-not (or (contains? #{:quote :syntax-quote :fn :uneval} (z/tag loc))
-                (contains? #{"defn" "defn-" "defmacro" "fn" "fn*" "comment" "quote"}
-                           (some-> loc (parser/written-child 0) parser/sym-name)))
-    (parser/written-child-locs loc)))
 
 (defn- namespace-dependencies [source]
   (try
@@ -261,23 +255,25 @@
           declaration (when ns-loc (binding [*read-eval* false *data-readers* {} *default-data-reader-fn* nil] (read-string {:read-cond :allow
                                                                                                                              :features #{:clj}} (z/string ns-loc))))
           clauses (filter seq? (drop 2 declaration))
-          dependencies (into #{} (mapcat #(mapcat lib-names (rest %))) (filter #(contains? #{:require :use :require-macros} (first %)) clauses))
+          generators (map #(apply hash-map (rest %)) (filter #(= :gen-class (first %)) clauses))
+          dependencies (into (set (keep :impl-ns generators)) (mapcat #(mapcat lib-names (rest %))) (filter #(contains? #{:require :use :require-macros} (first %)) clauses))
           imports (into #{} (mapcat (fn [clause]
                                       (mapcat (fn [spec]
                                                 (if (symbol? spec) [spec]
                                                     (map #(symbol (str (first spec) "." %)) (rest spec)))) (rest clause))))
                         (filter #(= :import (first %)) clauses))
           outside (remove #(= ns-loc %) forms)
-          loads? (some #(and (= :list (z/tag %))
-                             (contains? #{"require" "use" "load" "load-file" "load-string"}
-                                        (some-> % (parser/written-child 0) parser/sym-name)))
-                       (mapcat #(tree-seq (comp seq load-time-children) load-time-children %) outside))]
-      (when (symbol? (second declaration))
-        {:namespace (second declaration)
-         :requires dependencies
-         :imports imports
-         :classes (into #{} (keep (fn [clause] (when (= :gen-class (first clause)) (symbol (str (or (:name (apply hash-map (rest clause))) (str/replace (str (second declaration)) "-" "_"))))))) clauses)
-         :loads? (boolean loads?)}))
+          nodes (mapcat #(tree-seq (comp seq parser/written-child-locs) parser/written-child-locs %) outside)
+          calls (into #{} (keep #(when (contains? #{:list :fn} (z/tag %)) (some-> % (parser/written-child 0) parser/sym-name))) nodes)
+          loads? (or (some calls ["require" "use" "load" "load-file" "load-string" "requiring-resolve" "resolve" "ns-resolve" "find-var" "find-ns"])
+                     (some #(and (= :reader-macro (z/tag %)) (not (contains? #{"?" "?@"} (some-> % z/down z/string)))) nodes))
+          registrations? (some calls ["defmethod" "extend" "extend-type" "extend-protocol" "alter-var-root" "intern" "set!"])]
+      {:namespace (when (symbol? (second declaration)) (second declaration))
+       :requires dependencies
+       :imports imports
+       :classes (into #{} (map #(symbol (str (or (:name %) (str/replace (str (second declaration)) "-" "_"))))) generators)
+       :registrations? (boolean registrations?)
+       :loads? (boolean loads?)})
     (catch Exception _ nil)))
 
 (defn baseline-inputs
@@ -288,28 +284,35 @@
   (let [class-path (System/getProperty "java.class.path")
         paths (source-files root (distinct (concat source-roots (classpath-roots class-path root))))
         files (into (sorted-map) (map (fn [path] [(.getCanonicalPath (io/file root path)) (java.nio.file.Files/readAllBytes (.toPath (io/file root path)))])) paths)
-        namespace-roots (map #(.toPath (.getCanonicalFile (io/file root %))) (distinct (concat ["src" "test"] (classpath-roots class-path root))))
-        declarations (into {} (keep (fn [[path bytes]]
-                                      (when (and (re-find #"\.cljc?$" path) (some #(.startsWith (.toPath (io/file path)) ^java.nio.file.Path %) namespace-roots))
-                                        (when-let [declaration (namespace-dependencies (String. ^bytes bytes "UTF-8"))]
-                                          [path declaration])))) files)
+        namespace-roots (map #(let [file (io/file %)] (.toPath (.getCanonicalFile (if (.isAbsolute file) file (io/file root %))))) (concat (or (not-empty (:src-dir options)) ["src"]) (or (not-empty (:test-dir options)) ["test"])))
+        analyzed (into {} (keep (fn [[path bytes]]
+                                  (when (re-find #"\.cljc?$" path)
+                                    [path (namespace-dependencies (String. ^bytes bytes "UTF-8"))]))) files)
+        declarations (into {} (filter (fn [[path declaration]]
+                                        (and (:namespace declaration) (some #(.startsWith (.toPath (io/file path)) ^java.nio.file.Path %) namespace-roots)))) analyzed)
         file-namespaces (update-vals declarations :namespace)
         namespaces (into (sorted-map) (map (fn [[path n]] [n path])) file-namespaces)
         classes (into {} (mapcat (fn [[_ {:keys [namespace classes]}]] (map #(vector % namespace) classes))) declarations)
         graph (reduce (fn [graph [_ {:keys [namespace requires imports]}]]
-                        (update graph namespace (fnil into #{}) (into requires (keep classes imports)))) {} declarations)]
-    ; mutate: skip 3: any new version separates this schema from earlier records
-    {:key {:version 3
+                        (update graph namespace (fnil into #{}) (into requires (keep classes imports)))) {} declarations)
+        reader-nss (into #{} (mapcat (fn [[path bytes]]
+                                       (when (contains? #{"data_readers.clj" "data_readers.cljc"} (.getName (io/file path)))
+                                         (keep #(some-> % namespace symbol) (vals (edn/read-string (String. ^bytes bytes "UTF-8"))))))) files)
+        keyed? (fn [path]
+                 (let [declaration (get declarations path)]
+                   (or (nil? declaration) (:registrations? declaration) (contains? reader-nss (:namespace declaration)) (= "user.clj" (.getName (io/file path))))))]
+    ; mutate: skip 4: any new version separates this schema from earlier records
+    {:key {:version 4
            :runner (runner-version)
            :classpath class-path
            :test-nss (vec test-nss)
            :options (:options (run-key options))
-           :inputs (files-hash (remove (comp (set (keys declarations)) key) files))}
+           :inputs (files-hash (filter (comp keyed? key) files))}
      :namespaces namespaces
      :file-namespaces file-namespaces
      :graph graph
      :files (update-vals (select-keys files (keys declarations)) bytes-hash)
-     :untracked-loads (into #{} (keep (fn [[path declaration]] (when (:loads? declaration) path))) declarations)}))
+     :untracked-loads (into #{} (keep (fn [[path declaration]] (when (or (:loads? declaration) (:registrations? declaration) (= "user.clj" (.getName (io/file path)))) path))) analyzed)}))
 
 (defn baseline-file [dir key]
   (io/file dir (str ".baseline-" (text-hash (binding [*print-length* nil *print-level* nil] (pr-str key))) ".edn")))

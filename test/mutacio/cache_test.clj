@@ -1291,11 +1291,13 @@
         (fixtures/write! root "src/dynamic.clj" (str "(ns dynamic) (do (" call " \"source\"))"))
         (is (= #{(.getCanonicalPath (io/file root "src/dynamic.clj"))} (:untracked-loads (inputs {}))))))))
 
-(deftest namespace-graph-does-not-treat-function-bodies-as-load-time-calls
-  (with-baseline-inputs
-    (fn [root inputs]
-      (fixtures/write! root "src/delayed.clj" "(ns delayed) (defn f [] (require 'a)) (def f2 #(load-file %)) (comment (use 'b)) (def quoted '(load \"c\"))")
-      (is (empty? (:untracked-loads (inputs {})))))))
+(deftest namespace-graph-detects-hidden-dependencies-inside-function-bodies
+  (doseq [call ["require" "clojure.core/use" "load" "load-file" "load-string" "requiring-resolve" "resolve" "ns-resolve" "find-var" "find-ns"]
+          body [(str "(defn f [] (" call " 'a))") (str "(def f #(" call " %))")]]
+    (with-baseline-inputs
+      (fn [root inputs]
+        (fixtures/write! root "src/dynamic.clj" (str "(ns dynamic) " body))
+        (is (= #{(.getCanonicalPath (io/file root "src/dynamic.clj"))} (:untracked-loads (inputs {}))) body)))))
 
 (deftest namespace-graph-does-not-execute-custom-data-readers
   (with-baseline-inputs
@@ -1337,3 +1339,88 @@
       (fixtures/write! root "src/generator.clj" "(ns generator (:gen-class :name project.First) (:gen-class :name \"project.Second\"))")
       (fixtures/write! root "src/consumer.clj" "(ns consumer (:import project.Second))")
       (is (= '#{generator} (get-in (inputs {}) [:graph 'consumer]))))))
+
+(deftest namespace-graph-expands-vector-prefixes-and-keeps-plain-libspecs
+  (with-baseline-inputs
+    (fn [root inputs]
+      (fixtures/write! root "src/graph.clj" "(ns graph (:require [project [routing :as routing] helpers] [alone] [plain :as plain] (other [nested :refer [f]] child)))")
+      (is (= '#{project.routing project.helpers alone plain other.nested other.child} (get-in (inputs {}) [:graph 'graph]))))))
+
+(deftest namespace-graph-follows-the-implementation-of-every-generated-class
+  (with-baseline-inputs
+    (fn [root inputs]
+      (fixtures/write! root "src/generator.clj" "(ns generator (:gen-class :name project.First :impl-ns project.first) (:gen-class :name project.Second :impl-ns project.second))")
+      (is (= '#{project.first project.second} (get-in (inputs {}) [:graph 'generator]))))))
+
+(deftest baseline-key-keeps-clojure-resources-on-the-classpath
+  (with-baseline-inputs
+    (fn [root inputs]
+      (let [cp (System/getProperty "java.class.path")]
+        (fixtures/write! root "resources/template.clj" "(ns template) :before")
+        (try
+          (System/setProperty "java.class.path" (str cp java.io.File/pathSeparator (io/file root "resources")))
+          (let [before (inputs {})]
+            (fixtures/write! root "resources/template.clj" "(ns template) :after")
+            (is (not= (:key before) (:key (inputs {}))))
+            (is (not (contains? (:namespaces before) 'template))))
+          (finally (System/setProperty "java.class.path" cp)))))))
+
+(deftest namespace-graph-uses-explicit-code-directories
+  (with-baseline-inputs
+    (fn [root inputs]
+      (fixtures/write! root "dev/helper.clj" "(ns helper)")
+      (fixtures/write! root "test-projects/checks/check.clj" "(ns check (:require helper))")
+      (let [options {:src-dir ["dev"]
+                     :test-dir ["test-projects/checks"]}
+            before (inputs options)]
+        (fixtures/write! root "dev/helper.clj" "(ns helper) ; changed")
+        (is (= (:key before) (:key (inputs options))))
+        (is (= '#{helper check} (set (keys (:namespaces before)))))
+        (is (= '#{helper} (get-in before [:graph 'check])))
+        (is (= (:key (inputs options)) (:key (inputs {:src-dir [(str (io/file root "dev"))]
+                                                      :test-dir [(str (io/file root "test-projects/checks"))]}))))))))
+
+(deftest namespace-graph-detects-reader-tags-without-calling-the-reader
+  (with-baseline-inputs
+    (fn [root inputs]
+      (let [reads (atom 0)]
+        (fixtures/write! root "src/tagged.clj" "(ns tagged) (def value #sample/value 1)")
+        (binding [*data-readers* {'sample/value (fn [x] (swap! reads inc) x)}]
+          (is (= #{(.getCanonicalPath (io/file root "src/tagged.clj"))} (:untracked-loads (inputs {})))))
+        (is (zero? @reads))))))
+
+(deftest baseline-key-keeps-reader-implementations-and-mappings
+  (doseq [mapping ["data_readers.clj" "data_readers.cljc"]]
+    (with-baseline-inputs
+      (fn [root inputs]
+        (fixtures/write! root (str "src/" mapping) "{sample/value reader/expand}")
+        (fixtures/write! root "src/reader.clj" "(ns reader) (defn expand [x] x)")
+        (let [before (inputs {})]
+          (fixtures/write! root "src/reader.clj" "(ns reader) (defn expand [x] [x])")
+          (is (not= (:key before) (:key (inputs {})))))
+        (let [before (inputs {})]
+          (fixtures/write! root (str "src/" mapping) "{sample/value reader/other}")
+          (is (not= (:key before) (:key (inputs {})))))))))
+
+(deftest baseline-key-keeps-startup-files-and-registration-code
+  (doseq [form ["(defmethod other/route :key [] :value)" "(extend Other Protocol {})" "(extend-type Other Protocol)" "(extend-protocol Protocol Other)" "(alter-var-root #'other/value inc)" "(intern 'other 'value 1)" "(set! other/value 1)" "(defn register [] (clojure.core/alter-var-root #'other/value inc))"]]
+    (with-baseline-inputs
+      (fn [root inputs]
+        (fixtures/write! root "src/registration.clj" (str "(ns registration) " form))
+        (is (contains? (:untracked-loads (inputs {})) (.getCanonicalPath (io/file root "src/registration.clj"))) form)
+        (let [before (inputs {})]
+          (fixtures/write! root "src/registration.clj" "(ns registration)")
+          (is (not= (:key before) (:key (inputs {}))) form)))))
+  (with-baseline-inputs
+    (fn [root inputs]
+      (fixtures/write! root "src/user.clj" "(ns user) (def route :g)")
+      (is (contains? (:untracked-loads (inputs {})) (.getCanonicalPath (io/file root "src/user.clj"))))
+      (let [before (inputs {})]
+        (fixtures/write! root "src/user.clj" "(ns user) (def route :f)")
+        (is (not= (:key before) (:key (inputs {}))))))))
+
+(deftest namespace-graph-scans-hidden-loads-outside-code-directories
+  (with-baseline-inputs
+    (fn [root inputs]
+      (fixtures/write! root "resources/startup.clj" "(require 'hidden)")
+      (is (= #{(.getCanonicalPath (io/file root "resources/startup.clj"))} (:untracked-loads (inputs {})))))))

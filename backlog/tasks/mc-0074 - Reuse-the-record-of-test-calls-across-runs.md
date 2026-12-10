@@ -28,10 +28,11 @@ transitively requires a changed namespace. Reuse every other test's calls and ti
 definitions without running tests.
 
 Use the full baseline with no record, a different key, `--fresh`, unplaced changed files such as data or files without
-an `ns` form, removed or renamed namespaces, or code loaded outside the graph through top-level `require`, `use`,
-`load`, `load-file` or `load-string`. Dynamic loads require the full baseline after any change. A failed partial
-baseline restores wrapped vars and retries every test; a stuck partial baseline discards the record and uses fresh
-target JVMs.
+an `ns` form, removed or renamed namespaces, or hidden code loading or resolution outside `ns` forms, including function
+bodies. Reader tags also require the full baseline after any change. Changes to reader implementations, startup files or
+registration forms require every test. Only configured source and test directories enter the graph; other classpath
+roots remain in the full-baseline key. A failed partial baseline restores wrapped vars and retries every test; a stuck
+partial baseline discards the record and uses fresh target JVMs.
 
 Keep the key inputs, record merge, outcome-cache skip and warning behavior. Store guard write allowances by test
 namespace and retain old allowances only for reused tests. Report actual baseline time, tests run again and reused, and
@@ -207,3 +208,83 @@ Final checks against the namespace design:
 - `.mutate-cache/` was deleted after checks and measurement. `html.clj` matches its saved original bytes. Changes remain
   uncommitted on `feature/mc-0074-incremental-baseline`; no push, branch switch or Codex review was made. ADR 0018
   remains Proposed.
+
+## Round 3 review fixes
+
+All seven findings are valid. Each regression is isolated and compares real incremental runs with full baselines where
+practical.
+
+1. Hidden dependencies inside functions: scan every Clojure file under the hashed paths, including named and anonymous
+   function bodies, for `require`, `use`, `load`, `load-file`, `load-string`, `requiring-resolve`, `resolve`,
+   `ns-resolve`, `find-var` and `find-ns` outside `ns`. Any such call requires the full baseline after any change. The
+   scan also covers Clojure files outside code directories. Both old and current markers count.
+2. Vector prefix requires: distinguish ordinary libspec vectors by a missing or keyword second item. Expand prefix
+   vectors just like prefix lists. A real routing regression and parser cases cover vector children, bare children and
+   ordinary libspecs.
+3. Reader dependencies: read `data_readers.clj` and `data_readers.cljc` as EDN and keep their implementation namespaces
+   in the full-baseline key. Tagged literals outside `ns` also force the full baseline after any change. This broader
+   fallback covers readers installed outside those maps and never executes a reader during analysis. The real regression
+   changes a reader expansion from `g` to `f`.
+4. Startup registrations: keep `user.clj` and files containing `defmethod`, `extend`, `extend-type`, `extend-protocol`,
+   `alter-var-root`, `intern` or `set!` in the full-baseline key. This includes local registrations and function bodies;
+   no target resolution is needed. Startup files and registrations also force the full baseline after any other code
+   change, since an unchanged registration can read changed routing data and its consumers have no reverse require edge.
+   A separate startup namespace installs a method used by tests that never require it. The regression covers both
+   editing the registration and editing its routing dependency.
+5. Generated classes: add every `:gen-class :impl-ns` dependency. The real regression defines a generated class in an
+   isolated classloader and changes its implementation from `g` to `f`.
+6. Resource templates: code directories come only from `--src-dir` and `--test-dir`, defaulting to `src` and `test`.
+   Other classpath directories remain fully keyed, even for readable Clojure namespace forms. Unknown code directories
+   conservatively use the same full-baseline rule. The real regression reads a classpath template with `slurp` and
+   `io/resource`; after an edit both incremental and fresh runs reject the failing baseline.
+7. Hook-only namespaces: retain allowances for a reused namespace that still has tests or `test-ns-hook`. Rerun
+   namespaces get only their current writes. Removing the last test and hook drops old allowances. Separate regressions
+   cover retaining an unchanged hook's identical writes and removing its allowances.
+
+Schema 4 separates these rules from the previous records. The existing `:baseline-ms` includes static analysis and cache
+work. No new unmeasured run phase was added. ADR 0018 remains Proposed.
+
+### Round 3 verification
+
+- All seven real-run regressions fail against temporary copies of the pre-fix `d48a948518b86a31fefe97ae5f8f1c7ba4bcb96d`
+  sources: 21 assertion failures and zero errors. The worktree stayed on its branch and no source was reverted for this
+  check.
+- Parser and key tests cover all ten hidden calls in named and anonymous functions, vector prefixes, multiple generated
+  implementations, reader tags without reader execution, both reader map filenames, registration removal, startup files,
+  explicit code directories and resource classpath roots.
+- `mutacio.main` contains `requiring-resolve`; other runner and test files also have hidden dependency markers. The
+  previous 0.8 s saving after an HTML comment edit is therefore invalid with the safe rules. The replacement measurement
+  and final checks follow below.
+
+- A final conservative extension covers dependencies of unchanged registrations. Before that extension, the added
+  routing-var scenario failed two assertions with no errors and reproduced false survivors. Registration and `user.clj`
+  markers now require a full baseline after any code change. Unit assertions cover every registration marker and
+  `user.clj`.
+- CLI runs now pass `--src-dir` and `--test-dir` to baseline analysis. Classpath roots alone never establish code
+  consumption; unrecognized custom code roots, including those in child runs without explicit directory options, remain
+  in the full-baseline key.
+- The requested measurement ran exactly twice, sequentially, after removing the cache. The first baseline took **278.3
+  s** for **658 tests in 12 namespaces**. After a comment edit in `src/mutacio/html.clj`, the second took **295.8 s**,
+  again for **658 tests in 12 namespaces**, with **zero reused tests**. Both runs killed the same five mutants, with no
+  survivors or timeouts. The sandbox rejected `nice`'s priority adjustment but both commands continued. The comment was
+  restored byte for byte and `.mutate-cache/` was deleted. This pair preceded the final assertions and fallback for
+  dependencies of unchanged registrations and forwarding custom CLI directories. Those changes preserve the
+  full-baseline selection of this default-directory command; no extra timing or mutation command was run.
+
+- Passing custom directories from the CLI exposed an absolute-path warning in an existing real-run test. Baseline
+  analysis now resolves absolute paths directly and relative paths against the project root. A unit assertion verifies
+  that equivalent absolute and relative code directories give the same key. The affected real-run test and the
+  directory, registration and CLI assertions pass together: four tests, 25 assertions, zero failures and errors.
+
+Final checks against the round 3 fixes:
+
+- `clojure -M:test`: 658 tests, 2635 assertions, zero failures and errors. No timing test needed an isolated retry in
+  the final run.
+- `clojure -M:cljfmt check src test test-projects`: all source files formatted. All Clojure formatting fixes used
+  cljfmt.
+- `clojure -M:clj-kondo --lint src test test-projects`: zero errors and warnings.
+- `npm exec --yes prettier@3.9.9 -- --check "**/*.md"`: all Markdown formatted, with the requested Node path. The
+  installed formatter used npm offline mode to avoid registry metadata delays.
+- `html.clj` matches its saved original bytes and `.mutate-cache/` is absent. Changes remain uncommitted on
+  `feature/mc-0074-incremental-baseline`. No commit, push, branch switch, Codex review or local mutation check was run.
+  Only the two requested timing mutation commands ran.
