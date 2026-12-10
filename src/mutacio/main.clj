@@ -472,11 +472,13 @@
 ;; One JVM for each target
 
 (defn jvm-options
-  "Return the JVM options of `input-arguments` that a child JVM can take: all but those that start a debugger or JMX.
+  "Return the JVM options of `input-arguments` that a child JVM can take.
 
-  Such an option, or the management config file it names, can hold a port that the parent JVM already holds."
+  It leaves out the options that start a debugger or JMX: such an option, or the management config file it names, can
+  hold a port that the parent JVM already holds. It also leaves out the runner's own `mutacio.*` properties: the runner
+  sets them for each child, so a parent's value must not reach it."
   [input-arguments]
-  (vec (remove #(re-find #"^-(agentlib:jdwp|agentpath:[^=]*jdwp|Xrunjdwp|Xdebug|Dcom\.sun\.management\.)" %) input-arguments)))
+  (vec (remove #(re-find #"^-(agentlib:jdwp|agentpath:[^=]*jdwp|Xrunjdwp|Xdebug|Dcom\.sun\.management\.|Dmutacio\.)" %) input-arguments)))
 
 (defn absolute-classpath
   "Return `classpath` with each of its entries as an absolute path, so it works in any folder.
