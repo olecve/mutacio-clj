@@ -7,6 +7,9 @@
 (defn- seconds [ms]
   (if ms (format "%.0f s" (/ ms 1000.0)) ""))
 
+(defn- baseline-time [ms]
+  (if (and ms (< ms 1000)) (str ms " ms") (seconds ms)))
+
 (defn- percent [score]
   (if score (format "%.1f%%" (* 100.0 score)) ""))
 
@@ -47,19 +50,22 @@
       (doseq [[target {:keys [id]}] far]
         (println (str "- `" target "` `" id "`")))))
   (println "\n### Where the time went\n")
-  (println (row ["Target" "Total" "Plan checks" "Mutants" "Other" "Prepare" "Load" "Baseline" "Write check" "Reused"]))
-  (println (row (repeat 10 "---")))
-  (doseq [{:keys [target duration-ms plan-ms mutants prepare-ms load-ms baseline-ms baseline-write-check-ms baseline-reused?]} targets]
+  (println (row ["Target" "Total" "JVMs" "All baselines" "Plan checks" "Mutants" "Other" "Prepare" "Load" "Baseline" "Write check" "Reused"]))
+  (println (row (repeat 12 "---")))
+  (doseq [{:keys [target duration-ms jvms plan-ms mutants prepare-ms load-ms baseline-ms baseline-write-check-ms baseline-reused?]} targets]
     (let [plans (reduce + 0 (vals plan-ms))
           mutant-ms (reduce + 0 (keep :ms mutants))
+          baselines (if (some? jvms) (reduce + 0 (map :baseline-ms jvms)) baseline-ms)
           other (when duration-ms (max 0 (- duration-ms plans mutant-ms)))]
-      (println (row [(str "`" target "`") (seconds duration-ms) (seconds plans) (seconds mutant-ms)
+      (println (row [(str "`" target "`") (seconds duration-ms) (when (some? jvms) (count jvms)) (baseline-time baselines) (seconds plans) (seconds mutant-ms)
                      (seconds other) (seconds prepare-ms) (seconds load-ms)
-                     (if (and baseline-ms (< baseline-ms 1000)) (str baseline-ms " ms") (seconds baseline-ms))
+                     (baseline-time baseline-ms)
                      (when baseline-write-check-ms (str baseline-write-check-ms " ms"))
                      (if (some? baseline-reused?) (if baseline-reused? "yes" "no") "")]))))
-  (println (str "\nThe baseline step took " (seconds (some :baseline-ms targets)) ". Prepare and Load come before a"
-                " target's total; Baseline includes reuse work and the write allowance check. Other is the rest of the total, such as cache writes and the report."))
+  (println (str "\nTotal includes every JVM, including child startup and shutdown. All baselines sums their baseline and reuse steps."
+                " Shared setup and a shared baseline count for each target that used them."
+                " Prepare, Load, Baseline, Write check and Reused describe the last JVM."
+                " Baseline includes reuse work and the write allowance check. Other is the total less Plan checks and Mutants; it includes baselines and JVM startup."))
   (let [slowest (->> (concat (for [{:keys [target mutants]} targets
                                    m mutants
                                    :when (:ms m)]

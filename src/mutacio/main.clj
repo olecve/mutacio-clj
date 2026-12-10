@@ -155,6 +155,13 @@
                                                             :since (:since summary)})))
     (println (str "HTML report written to " html))))
 
+(defn- with-jvm
+  [summary start]
+  (assoc summary :jvms [{:ms (:duration-ms summary)
+                         :baseline-ms (:baseline-ms summary 0)
+                         :baseline-reused? (:baseline-reused? summary false)
+                         :start start}]))
+
 (defn mutate-source
   "Mutate `target` from the text `source` against `test-nss`, print the report, and return it.
 
@@ -174,7 +181,7 @@
   targets, and `more-mutants?` says whether a later target has mutants left to run. A direct
   call prepares its own scope and runs a baseline when needed."
   [target file source test-nss {:keys [defs since timeout report html all-tests cache fresh iterate prepared
-                                       baseline-result more-mutants? defer-output? load-ms]
+                                       baseline-result more-mutants? defer-output? load-ms setup-ms]
                                 :as options}]
   (let [started (Instant/now)
         forget! (get-in options [::handoff-functions :forget!] cache/forget!)
@@ -258,8 +265,7 @@
                       (or baseline baseline-result) (merge (select-keys (or baseline baseline-result) [:baseline-ms :baseline-reused? :baseline-write-check-ms])))
                     (assoc :target target :tests test-nss :since since :exit (report/exit-code summary) :restarts []
                            :test-namespace-ms (run/test-namespace-ms (:test-ms covered))
-                           :prepare-ms prepare-ms)
-                    (report/with-duration started))
+                           :prepare-ms prepare-ms))
         summary (with-meta summary {:page-context {:target target
                                                    :file (apply/relative-path file)
                                                    :source source
@@ -274,9 +280,13 @@
                                   :source-lines (str/split-lines source)
                                   :target target})
     (cache/finish! store (into {} (map (juxt (comp places :id) :outcome)) (:mutants summary)) report-plans)
-    (when-not defer-output?
-      (write-target-report summary options))
-    summary))
+    (let [summary (-> summary
+                      (report/with-duration started)
+                      (update :duration-ms + (or setup-ms 0))
+                      (with-jvm :first))]
+      (when-not defer-output?
+        (write-target-report summary options))
+      summary)))
 
 (defn load-namespaces
   "Load `targets`, then `test-nss`, and return each target's load time in whole milliseconds.
@@ -398,6 +408,7 @@
                                 (shared-baseline (into (array-map) (map (fn [{:keys [target prepared]}]
                                                                           [target (:def-names prepared)])) jobs)
                                                  test-nss (assoc options :guard-root guard-root)))
+              setup-ms (:duration-ms (report/with-duration {} started))
               handoff-guard (atom (:guard baseline-result))
               summaries (loop [[{:keys [target file source prepared]
                                  job-options :options} & later] jobs
@@ -409,18 +420,20 @@
                             (let [_ (when-not handoff-mutant
                                       (reset! handoff-guard (some-> (:guard baseline-result) guard/reference)))
                                   in-children? (some? handoff-mutant)
-                                  child-options (assoc options
-                                                       :defs (:defs job-options)
-                                                       :report (:report job-options)
-                                                       :html (:html job-options)
-                                                       :handoff-guard @handoff-guard
-                                                       :handoff-mutant handoff-mutant
-                                                       :handoff-target handoff-target)
+                                  child-options (cond-> (assoc options
+                                                               :defs (:defs job-options)
+                                                               :report (:report job-options)
+                                                               :html (:html job-options)
+                                                               :handoff-guard @handoff-guard
+                                                               :handoff-mutant handoff-mutant
+                                                               :handoff-target handoff-target)
+                                                  in-children? (assoc :prior-jvms (:jvms (with-jvm (merge {:duration-ms setup-ms} (select-keys baseline-result [:baseline-ms :baseline-reused?])) :first))))
                                   summary (if in-children?
                                             (resume-target (this-jvm) target test-nss child-options true nil)
                                             (mutate-source target file source test-nss
                                                            (assoc job-options
                                                                   :prepared prepared
+                                                                  :setup-ms setup-ms
                                                                   :defer-output? true
                                                                   :baseline-result baseline-result
                                                                   :more-mutants? (some (comp seq :to-run :prepared) later))))
@@ -641,12 +654,13 @@
           result (read-report report-file)
           summary (when result
                     (with-meta (dissoc result :page-context) {:page-context (:page-context result)}))]
-      (if-let [stopped (child-stop exit ended? summary)]
-        (do (println (str "The run of " target " stopped: " stopped "."))
-            (-> (update (dissoc (or summary {:totals no-totals}) :stuck-mutant) :stopped #(or % stopped))
-                (assoc :target target :tests test-nss :since (:since options) :exit 2)
-                (report/with-duration started)))
-        summary))))
+      (-> (if-let [stopped (child-stop exit ended? summary)]
+            (do (println (str "The run of " target " stopped: " stopped "."))
+                (-> (update (dissoc (or summary {:totals no-totals}) :stuck-mutant) :stopped #(or % stopped))
+                    (assoc :target target :tests test-nss :since (:since options) :exit 2)))
+            summary)
+          (report/with-duration started)
+          (with-jvm (if (:handoff-mutant options) :stuck-mutant :jvm-per-target))))))
 
 (def ^:private max-target-restarts
   "The most new JVMs a target may start after stuck mutants."
@@ -683,7 +697,8 @@
   "Run `target` in children until it finishes, stops for another reason, or reaches [[max-target-restarts]].
 
   Start from `summary` when this JVM already ran the target. Each replacement reuses the cache,
-  also after --fresh. Only the last child's report supplies the final outcomes."
+  also after --fresh. Only the last child's report supplies the final outcomes. `:prior-jvms` in
+  `options` keeps shared setup already done for a target handed off before its mutations began."
   [jvm target test-nss options one-target? summary]
   (let [mutate-in-child (get-in options [::handoff-functions :mutate-in-child] mutate-in-child)
         handoff-stop (get-in options [::handoff-functions :handoff-stop] handoff-stop)]
@@ -696,15 +711,18 @@
                                              options)
                                (report/with-duration (Instant/now)))
                        (mutate-in-child jvm target test-nss options one-target?))
-           restarts []]
+           restarts []
+           jvms (:prior-jvms options [])]
       (let [summary (if (::guard-stop (meta summary))
                       summary
                       (or (handoff-stop summary target options) summary))
+            jvms (into jvms (:jvms summary))
             no-progress? (and (stuck-stop? summary) (= (:stuck-mutant summary) (peek restarts)))]
         (if (and (stuck-stop? summary) (not no-progress?) (< (count restarts) max-target-restarts))
-          (recur (mutate-in-child jvm target test-nss (dissoc options :fresh) one-target?)
-                 (conj restarts (:stuck-mutant summary)))
-          (let [summary (cond-> (assoc summary :restarts restarts)
+          (recur (update (mutate-in-child jvm target test-nss (dissoc options :fresh) one-target?) :jvms (fn [entries] (mapv #(assoc % :start :stuck-mutant) entries)))
+                 (conj restarts (:stuck-mutant summary))
+                 jvms)
+          (let [summary (cond-> (assoc summary :restarts restarts :jvms jvms :duration-ms (reduce + 0 (map :ms jvms)))
                           no-progress? (assoc :exit 2
                                               :stopped (str "the run made no progress: two JVMs in a row stopped at stuck"
                                                             " mutant " (:stuck-mutant summary) ". The cache could not be"
