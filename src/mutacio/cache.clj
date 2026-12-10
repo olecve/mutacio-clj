@@ -239,6 +239,37 @@
         (warn (str "the cache " path " could not be written, so the run goes on without it: " (ex-message e)))
         (reset! file nil)))))
 
+(defn- literal-form? [loc]
+  (case (z/tag loc)
+    (:string :regex :quote) true
+    :token (let [value (z/sexpr loc)] (not (symbol? value)))
+    (:vector :map :set) (every? literal-form? (parser/written-child-locs loc))
+    false))
+
+(defn- recordable-source? [source]
+  ;; Wrappers see calls through plain function vars, but not macro expansion, dispatch or load-time work.
+  ;; An allowlist also rejects defprotocol, extend*, defrecord, deftype, reify and unknown top-level macros.
+  ;; Metadata and function attribute maps can enable inlining or primitive calls; reader forms stay conservative too.
+  (try
+    (every? (fn [loc]
+              (let [head (some-> loc (parser/written-child 0) z/sexpr str)
+                    value (parser/last-written-child loc)]
+                (and (= :list (z/tag loc))
+                     (not-any? #(= :meta (z/tag %)) (tree-seq (comp seq parser/child-locs) parser/child-locs loc))
+                     (case head
+                       ("ns" "clojure.core/ns" "declare" "clojure.core/declare" "comment" "clojure.core/comment") true
+                       ("defn" "clojure.core/defn" "defn-" "clojure.core/defn-")
+                       (let [declaration (drop-while #(string? (z/sexpr %)) (drop 2 (parser/written-child-locs loc)))]
+                         (not (or (= :map (some-> declaration first z/tag))
+                                  (and (= :list (some-> declaration first z/tag)) (= :map (some-> declaration last z/tag))))))
+                       ("def" "clojure.core/def") (or (literal-form? value)
+                                                      (= :fn (z/tag value))
+                                                      (and (= :list (z/tag value))
+                                                           (contains? #{'fn 'fn* 'clojure.core/fn} (some-> value (parser/written-child 0) z/sexpr))))
+                       false))))
+            (let [loc (z/of-string source)] (parser/written-child-locs (or (z/up loc) loc))))
+    (catch Exception _ false)))
+
 (defn baseline-inputs
   "Hash the baseline's source and test files separately from inputs that require every test again.
 
@@ -257,24 +288,31 @@
                                    (catch Exception _ nil))))
                          (all-ns))
         placed (set (vals namespaces))]
-    {:key {:version 1
+    ; mutate: skip 2: any new version separates this schema from earlier records
+    {:key {:version 2
            :runner (runner-version)
            :classpath class-path
            :test-nss (vec test-nss)
            :options (:options (run-key options))
            :inputs (files-hash (remove (comp placed key) files))}
      :namespaces namespaces
-     :files (update-vals (select-keys files placed) bytes-hash)}))
+     :files (update-vals (select-keys files placed) bytes-hash)
+     :unrecordable (into #{} (keep (fn [[n path]]
+                                     (when (and (not (some #{n} test-nss))
+                                                (not (recordable-source? (String. ^bytes (get files path) "UTF-8"))))
+                                       path))) namespaces)}))
 
-(defn baseline-file [dir]
-  (io/file dir ".baseline.edn"))
+(defn baseline-file [dir key]
+  (io/file dir (str ".baseline-" (text-hash (binding [*print-length* nil *print-level* nil] (pr-str key))) ".edn")))
 
 (defn- definition-key? [x]
   (and (vector? x) (= 2 (count x)) (every? symbol? x)))
 
-(defn- baseline-entry? [{:keys [key namespaces files covered ms]}]
+(defn- baseline-entry? [{:keys [key namespaces files unrecordable write-hashes covered ms]}]
   (and (map? key) (map? namespaces) (every? symbol? (keys namespaces)) (every? string? (vals namespaces))
        (map? files) (every? string? (keys files)) (every? string? (vals files))
+       (set? unrecordable) (every? string? unrecordable)
+       (map? write-hashes) (every? string? (keys write-hashes)) (every? string? (vals write-hashes))
        (number? ms) (<= 0 ms) (map? covered)
        (map? (:tests covered))
        (every? definition-key? (keys (:tests covered)))
@@ -296,11 +334,28 @@
       (catch Exception e
         (warn (str "the baseline record " file " could not be read, so the run ignores it: " (ex-message e)))))))
 
+(defn- prune-baselines! [file]
+  ;; Per-target JVMs need separate keys, but old selections and classpaths must not grow the cache forever.
+  (doseq [old (->> (.listFiles (.getParentFile (io/file file)))
+                   (filter #(re-matches #"\.baseline-[0-9a-f]{64}\.edn" (.getName ^java.io.File %)))
+                   (remove #(= (io/file file) %))
+                   ; mutate: skip >: tied write times have no oldest order; either tied record may be removed
+                   (sort-by #(.lastModified ^java.io.File %) >)
+                   (drop 7))]
+    (java.nio.file.Files/deleteIfExists (.toPath ^java.io.File old))))
+
 (defn write-baseline!
   "Save a successful coverage record with its inputs, using the cache's safe write and warning."
   [file inputs baseline]
-  (when (baseline-entry? (merge inputs (select-keys baseline [:covered :ms])))
-    (write-file! (atom file) (merge inputs (select-keys baseline [:covered :ms])) apply/write-whole)))
+  (let [entry (merge inputs (select-keys baseline [:covered :ms :write-hashes]))]
+    (when (baseline-entry? entry)
+      (let [destination (atom file)]
+        (write-file! destination entry apply/write-whole)
+        (when @destination
+          (try
+            (prune-baselines! file)
+            (catch Exception e
+              (warn (str "old baseline records could not be removed: " (ex-message e))))))))))
 
 (defn discard-baseline!
   "Remove a record whose partial baseline got stuck, so the next run starts with every test."

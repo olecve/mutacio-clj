@@ -30,7 +30,9 @@ flowchart TD
   start([A run that needs a baseline]) --> stored{A stored record with the same key, and no --fresh?}
   stored -- no --> full[Full baseline: every test, then store the record]
   stored -- yes --> diff[Hash each source and test file and compare with the record]
-  diff --> pick[Tests to run again: those that called into a changed source file, and those in changed or new test files]
+  diff --> visible{Changed sources contain only forms the record can see, before and after the edit?}
+  visible -- no --> full
+  visible -- yes --> pick[Tests to run again: those that called into a changed source file, and those in changed or new test files]
   pick --> part[Partial baseline: only those tests]
   part --> ok{It passes?}
   ok -- no --> full
@@ -42,14 +44,23 @@ flowchart TD
 The parts:
 
 - **The record** holds, for each test, the definitions it called, the source file of each, and its time, with the hash
-  of each source and test file.
+  of each source and test file. It also holds the file guard's byte hashes for files the baseline wrote. Reused tests
+  keep these write allowances; a partial baseline adds or replaces the allowances it records.
 - **The key** holds what else changes what a test calls: the runner's own sources, `deps.edn` and the classpath, the
-  test namespaces of the run, and the options that change coverage. A different key runs the full baseline.
+  test namespaces of the run, and the options that change coverage. A different key runs the full baseline. Each key has
+  its own `.baseline-<hash>.edn` file, so targets in separate JVMs keep their own records. Keep at most eight records,
+  and remove the oldest others after a successful write.
 - **Which tests run again:** each test whose record shows a call into a changed source file, and each test in a changed
   or new test file. A removed test leaves the record.
-- **Safe by design:** a test that reached no changed file runs the same code as before, since tests are isolated and
-  deterministic (ADR 0017). A wrong record can only cost time: the staged plan checks still check the selected tests of
-  a definition without a mutation before any kill counts.
+- **Files the record cannot see:** a changed source requires every test if either its old or new version has forms
+  outside the allowlist. The allowlist is `ns`, `declare`, `comment`, plain `defn` and `defn-`, and `def` with a
+  function form or a literal value. Literal collections must contain only literals. Metadata and reader forms require
+  every test as well, since they can enable calls that bypass wrappers. This covers macros, multimethods, protocols,
+  extensions, records, types, top-level `reify`, computed `def` values and other load-time work. Calls recorded during
+  tests cannot show compile-time dependencies, captured values or unwrappable dispatch.
+- **Safe selection:** partial reuse assumes isolated, deterministic tests (ADR 0017) and sources within that allowlist.
+  Staged plan checks still check selected tests without a mutation before a kill counts. Those checks prevent a false
+  kill, but cannot recover a missing caller; the conservative source rule prevents these known omissions.
 - **`--fresh` runs the full baseline,** so the nightly run measures everything.
 
 ## Options
@@ -58,12 +69,19 @@ The parts:
 
 - Good, because a rerun after a small edit runs a few tests, not all of them.
 - Good, because a wrong record can cost time but cannot make a false kill.
-- Bad, because the cache holds one more file, and the runner needs to know which file each definition is in.
+- Bad, because the cache holds up to eight more files, and the runner needs to classify each source file.
+- Bad, because changing a source with macros, dispatch or load-time work still runs every test.
 - Bad, because it relies on deterministic tests: a test whose calls depend on time or chance can keep an old record.
 
 ### Reuse the record only when no file changed (rejected)
 
 Rejected because after an edit the record is never reused, and an edit is the usual reason to run again.
+
+### Track compile-time and dispatch dependencies (deferred)
+
+- Good, because edits to macros, protocols and multimethods could rerun fewer tests.
+- Bad, because wrappers do not record expansion, captured values or dispatch changes. Tracking those dependencies needs
+  a separate design and regression suite. The conservative full baseline handles these files now.
 
 ### Keep the runner alive between runs (deferred)
 
@@ -89,6 +107,10 @@ Rejected because after an edit the record is never reused, and an edit is the us
 - A second run with no change runs no baseline test, with the same outcomes.
 - An edit to one source file runs again only the tests that call into it, with the same outcomes as a full baseline.
 - A changed test file, a new test, `--fresh`, a different key and a broken record behave as described.
+- Macro, load-time value and multimethod edits give the same outcomes as a full baseline, including the newly reached
+  caller. Removing an unrecordable form also requires every test.
+- Separate target JVMs keep their records across an edited run, and pruning bounds the number of records at eight.
+- A reused test that rewrites a file with identical bytes keeps the full baseline's guard allowance.
 
 ## Implementation
 
@@ -98,6 +120,8 @@ Rejected because after an edit the record is never reused, and an edit is the us
 
 - Partial baselines often fail and fall back to the full one.
 - Users report outcomes that differ between a reused and a full baseline.
+- Measurements show that full baselines after macro or dispatch edits dominate rerun time. Then design explicit
+  compile-time and dispatch dependency tracking.
 - The runner is kept alive between runs (MC-0080).
 
 ## More Information

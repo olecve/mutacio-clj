@@ -1054,6 +1054,7 @@
 
 (def ^:private saved-baseline
   {:ms 10
+   :write-hashes {}
    :covered {:tests {['mutacio.fixtures.target 'label] #{'mutacio.fixtures.target-test/labels}}
              :recorded #{['mutacio.fixtures.target 'label]}
              :reached-outside #{}
@@ -1064,7 +1065,7 @@
 (deftest baseline-record-round-trips-through-edn
   (with-baseline-inputs
     (fn [root inputs]
-      (let [file (cache/baseline-file (io/file root "cache"))
+      (let [file (cache/baseline-file (io/file root "cache") {})
             inputs (inputs {})]
         (cache/write-baseline! file inputs saved-baseline)
         (is (= (merge inputs saved-baseline) (cache/read-baseline file)))
@@ -1075,13 +1076,13 @@
     (fn [root inputs]
       (let [folder (io/file root "is-a-file")]
         (spit folder "")
-        (let [output (with-out-str (cache/write-baseline! (cache/baseline-file folder) (inputs {}) saved-baseline))]
+        (let [output (with-out-str (cache/write-baseline! (cache/baseline-file folder {}) (inputs {}) saved-baseline))]
           (is (re-find #"Warning: the cache .* could not be written" output)))))))
 
 (deftest baseline-record-is-discarded-after-a-stuck-partial-run
   (with-baseline-inputs
     (fn [root inputs]
-      (let [file (cache/baseline-file (io/file root "cache"))]
+      (let [file (cache/baseline-file (io/file root "cache") {})]
         (cache/write-baseline! file (inputs {}) saved-baseline)
         (cache/discard-baseline! file)
         (is (nil? (cache/read-baseline file)))
@@ -1092,9 +1093,179 @@
     (fn [root inputs]
       (let [dir (io/file root "cache")
             outcomes (cache/cache-file dir 'baseline)
-            record (cache/baseline-file dir)]
+            record (cache/baseline-file dir {})]
         (fixtures/write! dir "baseline.edn" "{:key {} :results {}}")
         (cache/write-baseline! record (inputs {}) saved-baseline)
         (is (= {:key {}
                 :results {}} (edn/read-string (slurp outcomes))))
         (is (= (:covered saved-baseline) (:covered (cache/read-baseline record))))))))
+
+(deftest plain-functions-and-literal-defs-have-recordable-dependencies
+  (doseq [source ["" "(ns sample)" "(defn f [] (g))" "(defn- f [x] x)" "(defn f \"doc\" [x] {:tag x})" "(defn f ([x] x) ([x y] y))"
+                  "(declare f)" "(comment (defmacro unseen [] nil))"
+                  "(def f (fn [x] x))" "(def f (fn* [x] x))" "(def f (clojure.core/fn [x] x))" "(def f #(g %))"
+                  "(def x nil)" "(def x false)" "(def x 42)" "(def x \"text\")"
+                  "(def x :key)" "(def x \\a)"
+                  "(def x '[a (b)])" "(def x [1 {:a #{2 :b}}])" "(def x {:inline 1 :tag 2 :arglists []})"
+                  "(clojure.core/defn f [] 1)" "(clojure.core/def x 1)"]]
+    (is (true? (@#'cache/recordable-source? source)) source)))
+
+(deftest compile-time-dispatch-and-load-time-work-require-every-test
+  (doseq [source ["(defmacro m [] `(f))" "(defmulti m identity)" "(defmethod m :x [_] (f))"
+                  "(defprotocol P (f [x]))" "(extend-type Object P (f [_] 1))"
+                  "(extend-protocol P Object (f [_] 1))" "(extend Object P {:f identity})"
+                  "(defrecord R [])" "(deftype T [])" "(reify Object)"
+                  "(def x (f))" "(def x f)" "(def x [f])" "(def x [fn])" "(def x {:a (f)})" "(def x #{f})"
+                  "(defonce x 1)" "(f)" "(do (defn f [] 1))" "(custom/defn f [] 1)"
+                  "(def ^:const x 1)" "(defn f ^long [^long x] x)" "(defn f {:inline (fn [x] x)} [x] x)" "(defn f \"doc\" {:inline (fn [x] x)} [x] x)" "(defn f ([x] x) {:inline (fn [x] x)})"
+                  "#?(:clj (defmacro m [] nil))" "#=(f)" "(def x #'f)" "(def x (reify Object))"
+                  "(defn f [] 1) (defmacro m [] nil)" "(def x #unknown 1)" "(unclosed"]]
+    (is (false? (@#'cache/recordable-source? source)) source)))
+
+(deftest baseline-inputs-identify-unrecordable-source-files-but-not-test-files
+  (with-baseline-inputs
+    (fn [root inputs]
+      (let [source (io/file root (fixtures/project-path 'mutacio.fixtures.target))]
+        (spit source "(ns mutacio.fixtures.target) (defn f [] 1)")
+        (is (empty? (:unrecordable (inputs {}))))
+        (spit source "(ns mutacio.fixtures.target) (defmacro m [] nil)")
+        (is (= #{(.getCanonicalPath source)} (:unrecordable (inputs {}))))))))
+
+(deftest baseline-record-files-are-specific-to-the-coverage-key
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [a (cache/baseline-file root {:targets ['a]})
+            b (cache/baseline-file root {:targets ['b]})]
+        (is (not= a b))
+        (is (= a (cache/baseline-file root {:targets ['a]})))
+        (is (= root (.getParentFile a)))))))
+
+(deftest baseline-record-pruning-keeps-eight-records-and-the-current-one
+  (with-baseline-inputs
+    (fn [root inputs]
+      (let [dir (io/file root "cache")
+            inputs (inputs {})
+            records (mapv #(cache/baseline-file dir {:key %}) (range 10))
+            current (first records)]
+        (doseq [[i file] (map-indexed vector records)]
+          (fixtures/write! dir (.getName file) "old")
+          (.setLastModified file (+ 1000 i)))
+        (fixtures/write! dir "outcomes.edn" "keep")
+        (fixtures/write! dir ".baseline-unrelated.edn" "keep")
+        (cache/write-baseline! current inputs saved-baseline)
+        (is (= #{current (nth records 3) (nth records 4) (nth records 5) (nth records 6) (nth records 7) (nth records 8) (nth records 9)}
+               (set (filter #(.exists ^java.io.File %) records))))
+        (is (= "keep" (slurp (io/file dir "outcomes.edn"))))
+        (is (= "keep" (slurp (io/file dir ".baseline-unrelated.edn"))))))))
+
+(deftest baseline-record-preserves-file-write-hashes
+  (with-baseline-inputs
+    (fn [root inputs]
+      (let [file (cache/baseline-file root {})
+            baseline (assoc saved-baseline :write-hashes {"note.txt" "bytes-hash"})]
+        (cache/write-baseline! file (inputs {}) baseline)
+        (is (= (:write-hashes baseline) (:write-hashes (cache/read-baseline file))))))))
+
+(deftest invalid-baseline-records-are-rejected
+  (with-baseline-inputs
+    (fn [root inputs]
+      (let [entry (merge (inputs {}) saved-baseline)
+            file (cache/baseline-file root {})]
+        (doseq [[path value] [[[:key] nil] [[:namespaces] nil] [[:namespaces] {"bad" "path"}] [[:namespaces] {'a 1}] [[:namespaces] {'a "path"
+                                                                                                                                     "b" "path"}] [[:namespaces] {'a "path"
+                                                                                                                                                                  'b 1}]
+                              [[:files] nil] [[:files] {:bad "hash"}] [[:files] {"path" 1}] [[:files] {"a" "hash"
+                                                                                                       :b "hash"}] [[:files] {"a" "hash"
+                                                                                                                              "b" 1}]
+                              [[:unrecordable] []] [[:unrecordable] #{1}] [[:unrecordable] #{"path" 1}]
+                              [[:write-hashes] nil] [[:write-hashes] {:bad "hash"}] [[:write-hashes] {"path" 1}] [[:write-hashes] {"a" "hash"
+                                                                                                                                   :b "hash"}] [[:write-hashes] {"a" "hash"
+                                                                                                                                                                 "b" 1}]
+                              [[:ms] "slow"] [[:ms] -1] [[:covered] nil]
+                              [[:covered :tests] nil] [[:covered :tests] {'bad #{}}]
+                              [[:covered :tests] {['a] #{}}] [[:covered :tests] {['a "b"] #{}}]
+                              [[:covered :tests] {['a 'b] []}] [[:covered :tests] {['a 'b] #{'unqualified}}]
+                              [[:covered :recorded] []] [[:covered :recorded] #{'bad}]
+                              [[:covered :reached-outside] []] [[:covered :reached-outside] #{'bad}]
+                              [[:covered :hooked?] nil] [[:covered :test-count] -1]
+                              [[:covered :test-ms] nil] [[:covered :test-ms] {'unqualified 0}]
+                              [[:covered :test-ms] {'a/b "slow"}] [[:covered :test-ms] {'a/b -1}] [[:covered :test-ms] {'a/b 0
+                                                                                                                        'unqualified 0}]
+                              [[:covered :test-ms] {'a/b 0
+                                                    'c/d "slow"}] [[:covered :test-ms] {'a/b 0
+                                                                                        'c/d -1}]
+                              [[:covered :tests] {['a 'b] #{'a/t}
+                                                  ['a 'c] #{'unqualified}}]
+                              [[:covered :tests] {['a 'b] #{'a/t 'unqualified}}]
+                              [[:covered :recorded] #{['a 'b] 'bad}] [[:covered :reached-outside] #{['a 'b] 'bad}]]]
+          (spit file (pr-str (assoc-in entry path value)))
+          (let [read (atom :not-read)
+                output (with-out-str (reset! read (cache/read-baseline file)))]
+            (is (nil? @read) (str path " " value))
+            (is (str/includes? output "it holds no baseline record") (str path " " value))))))))
+
+(deftest baseline-inputs-exclude-each-selected-test-namespace-from-source-classification
+  (with-baseline-inputs
+    (fn [root _]
+      (spit (io/file root (fixtures/project-path 'mutacio.fixtures.target)) "(ns mutacio.fixtures.target) (defn f [] 1)")
+      (let [inputs (cache/baseline-inputs root ['mutacio.fixtures.target-test 'another-test] {}
+                                          #(io/file root (fixtures/project-path %)))]
+        (is (empty? (:unrecordable inputs)))))))
+
+(deftest a-failed-baseline-write-keeps-older-records
+  (with-baseline-inputs
+    (fn [root inputs]
+      (let [pruned (atom false)
+            output (with-out-str
+                     (with-redefs [apply/write-whole (fn [& _] (throw (java.io.IOException. "cannot write")))
+                                   cache/prune-baselines! (fn [_] (reset! pruned true))]
+                       (cache/write-baseline! (cache/baseline-file root {}) (inputs {}) saved-baseline)))]
+        (is (not @pruned))
+        (is (str/includes? output "could not be written"))))))
+
+(deftest a-pruning-failure-keeps-the-new-baseline-record
+  (with-baseline-inputs
+    (fn [root inputs]
+      (let [file (cache/baseline-file root {})
+            output (with-out-str
+                     (with-redefs [cache/prune-baselines! (fn [_] (throw (java.io.IOException. "cannot remove")))]
+                       (cache/write-baseline! file (inputs {}) saved-baseline)))]
+        (is (= (:covered saved-baseline) (:covered (cache/read-baseline file))))
+        (is (str/includes? output "old baseline records could not be removed: cannot remove"))))))
+
+(deftest a-baseline-can-record-zero-time
+  (with-baseline-inputs
+    (fn [root inputs]
+      (let [file (cache/baseline-file root {})
+            baseline (-> saved-baseline (assoc :ms 0) (assoc-in [:covered :test-ms 'mutacio.fixtures.target-test/labels] 0))]
+        (cache/write-baseline! file (inputs {}) baseline)
+        (is (= 0 (:ms (cache/read-baseline file))))
+        (is (= 0 (get-in (cache/read-baseline file) [:covered :test-ms 'mutacio.fixtures.target-test/labels])))))))
+
+(deftest baseline-record-file-names-ignore-print-limits
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [key {:a {:nested [1 2]}
+                 :b 3}
+            expected (cache/baseline-file root key)]
+        (binding [*print-length* 1 *print-level* 1]
+          (is (= expected (cache/baseline-file root key))))))))
+
+(deftest baseline-record-accepts-no-recorded-calls
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [file (cache/baseline-file root {})
+            inputs {:key {}
+                    :namespaces {}
+                    :files {}
+                    :unrecordable #{}}
+            baseline {:ms 0
+                      :write-hashes {}
+                      :covered {:tests {}
+                                :recorded #{}
+                                :reached-outside #{}
+                                :hooked? false
+                                :test-count 0
+                                :test-ms {}}}]
+        (cache/write-baseline! file inputs baseline)
+        (is (= (merge inputs baseline) (cache/read-baseline file)))))))

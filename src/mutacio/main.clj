@@ -112,10 +112,12 @@
   (when cache-root
     (try
       (let [inputs (assoc-in (cache/baseline-inputs root test-nss options source-file) [:key :targets] (vec (sort (keys targets))))
-            file (cache/baseline-file cache-root)
+            file (cache/baseline-file cache-root (:key inputs))
             old (when-not fresh (cache/read-baseline file))
             hooked? (boolean (some #(contains? (ns-interns %) 'test-ns-hook) test-nss))
-            reusable? (and old (= (:key inputs) (:key old)) (= (:namespaces inputs) (:namespaces old))
+            changed (set (keep (fn [[path hash]] (when (not= hash (get-in old [:files path])) path)) (:files inputs)))
+            unseen? (some changed (into (:unrecordable old) (:unrecordable inputs)))
+            reusable? (and old (not unseen?) (= (:key inputs) (:key old)) (= (:namespaces inputs) (:namespaces old))
                            (= hooked? (get-in old [:covered :hooked?]))
                            (or (not hooked?)
                                (and (= (:files inputs) (:files old))
@@ -174,19 +176,21 @@
                          (do
                            (when incremental? (println "The partial baseline failed; running every test in a full baseline."))
                            (run/baseline (or (:targets state) targets) test-nss timeout)))
+        git-ignored (when before-baseline (git/ignored-paths guard-root))
+        _ (when (and before-baseline (nil? git-ignored)) (println guard/no-git-note))
+        file-guard (when before-baseline
+                     (let [skipped (guard/with-ignored never-entered git-ignored)
+                           current (guard/start guard-root skipped before-baseline (guard/snapshot guard-root skipped)
+                                                (some? git-ignored))]
+                       (update current :hashes #(merge (when reuse? (:write-hashes (:old state))) %))))
+        baseline (assoc baseline :write-hashes (:hashes file-guard {}))
         _ (when state (cache/write-baseline! (:file state) (:inputs state) baseline))
         baseline-ms (/ (- (System/nanoTime) baseline-start) 1e6)
         _ (when retry-note (println retry-note))
         _ (when ms
             (println (String/format Locale/ROOT "Baseline passed in %.1f s."
                                     (to-array [(/ baseline-ms 1000.0)]))))
-        _ (report/print-test-times (run/test-namespace-ms (get-in baseline [:covered :test-ms])) ms)
-        git-ignored (when before-baseline (git/ignored-paths guard-root))
-        _ (when (and before-baseline (nil? git-ignored)) (println guard/no-git-note))
-        file-guard (when before-baseline
-                     (let [skipped (guard/with-ignored never-entered git-ignored)]
-                       (guard/start guard-root skipped before-baseline (guard/snapshot guard-root skipped)
-                                    (some? git-ignored))))]
+        _ (report/print-test-times (run/test-namespace-ms (get-in baseline [:covered :test-ms])) ms)]
     (assoc baseline :guard file-guard :baseline-ms (Math/round baseline-ms)
            :baseline-tests-run (if reuse? rerun total)
            :baseline-tests-reused (if reuse? (- total rerun) 0))))

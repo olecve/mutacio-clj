@@ -4,7 +4,7 @@ title: "Reuse the record of test calls across runs"
 status: Review
 labels: ["cache", "run"]
 created_date: "2026-12-04"
-updated_date: "2026-12-08"
+updated_date: "2026-12-09"
 references: []
 ---
 
@@ -26,17 +26,24 @@ change, and merge their calls and times with the unchanged tests' record. Tests 
 The staged plan checks of ADR 0017 still run selected tests without a mutation before a kill counts, so a stale record
 can cost time but cannot create a false kill.
 
-- Keep `.baseline.edn` beside the outcome caches. Record the loaded project namespaces and their source or test files,
-  file hashes, calls by definition, test times, fixture calls, recording status, hooks and test count. Cover all
+- Keep one `.baseline-<hash>.edn` record per coverage key beside the outcome caches. Keep at most eight records,
+  removing the oldest others after a successful write. Record the loaded project namespaces and their source or test
+  files, file hashes, calls by definition, test times, fixture calls, recording status, hooks and test count. Cover all
   definitions in those namespaces, including helper sources outside the mutation targets and definitions outside `-d` or
   `-s`.
 - Keep source and test hashes separate from a coverage key. The key holds the target namespaces, ordered test
   namespaces, runner source hash, classpath, `-a`, `--timeout`, and every other input file of the outcome key. This
   includes `deps.edn`, resources, docs and test projects. Use the existing git ignore rules. A file that cannot be
   placed in a loaded namespace stays in the key, since recorded calls cannot identify its readers.
-- After a source edit, rerun tests recorded as calling that file. After a test edit, run that file's current tests,
-  including new ones. Drop removed tests' calls and times. Keep all other calls and times. Fixture calls into changed
-  sources require every test again; a hook requires a full baseline after a covered file changes.
+- After a source edit, rerun tests recorded as calling that file only when its old and new versions contain plain
+  function definitions and literal defs, with `ns`, `declare` and `comment`. Other forms, metadata and reader forms
+  require the full baseline. This includes macros, multimethods, protocols, extensions, records, types, top-level
+  `reify`, computed values and other load-time work. Wrappers cannot record those dependencies.
+- Keep the file guard's write hashes in the record and restore them when tests are reused. Add or replace hashes from a
+  partial baseline.
+- After a source edit within the allowlist, rerun tests recorded as calling that file. After a test edit, run that
+  file's current tests, including new ones. Drop removed tests' calls and times. Keep all other calls and times. Fixture
+  calls into changed sources require every test again; a hook requires a full baseline after a covered file changes.
 - Use a full baseline with no record, a changed key or namespace-to-file mapping, or `--fresh`. A failed partial run
   restores the wrapped vars before the full baseline. A stuck partial run discards the record and starts fresh JVMs for
   the full baseline and mutation work, one per target, as a live test thread cannot share their vars.
@@ -45,8 +52,8 @@ can cost time but cannot create a false kill.
 - Print the number of baseline tests run and reused. Keep `:baseline-ms` as this run's actual time, including failed
   attempts, and add `:baseline-tests-run` and `:baseline-tests-reused`. The EDN report holds no coverage record.
 
-An edit to the runner itself still requires a full baseline because it changes the runner hash. ADR 0018 belongs to the
-owner and is not part of this implementation.
+An edit to the runner itself still requires a full baseline because it changes the runner hash. ADR 0018 remains
+Proposed; its round 1 update records the conservative rule, separate records and guard allowances.
 
 <!-- SECTION:DESCRIPTION:END -->
 
@@ -92,5 +99,54 @@ owner and is not part of this implementation.
   - `clojure -M:cljfmt check src test test-projects`: all files formatted.
   - `clojure -M:clj-kondo --lint src test test-projects`: zero errors and warnings.
   - `npm exec --yes prettier@3.9.9 -- --check "**/*.md"`: all Markdown formatted, with the requested Node path.
-- Changes remain uncommitted on `feature/mc-0074-incremental-baseline`. No push, branch switch, Codex review or ADR was
-  made.
+- Changes remain uncommitted on `feature/mc-0074-incremental-baseline`. No push, branch switch or Codex review was made.
+  ADR 0018 remains Proposed; its round 1 update is described below.
+
+## Round 1 fixes
+
+- `cache.clj` classifies project sources with an allowlist, saves that classification and the guard's write hashes,
+  names records by coverage key, and prunes to eight records. Unknown forms and read failures require every test. Both
+  old and new classifications count, so removing an unrecordable form is safe.
+- `main.clj` requires the full baseline after changes outside that allowlist and restores reused guard allowances before
+  mutation work. Baseline timing includes classification, guard setup, record writes and pruning.
+- Main regressions cover macro expansion, load-time function values, multimethod routing, removal of an unrecordable
+  form, separate target JVMs and identical file writes. Cache tests cover classification, separate record paths,
+  validation, write hashes and pruning. Focused main tests cover the nine CI survivors.
+
+### Round 1 verification
+
+- Against a temporary export of HEAD `e24f0cd1c8e0da283a8b4735a59cdebbc54e0efb`, all six new bug regressions fail: macro
+  expansion, load-time values, multimethod routing, removal of an unrecordable form, separate target JVM records and
+  identical file writes. Together they give 15 assertion failures and zero errors. The worktree stayed on its branch.
+- Each named CI mutant was also applied alone in that export. Its focused test passes without the mutant and fails with
+  it, with zero errors:
+
+| CI survivor                                                                                                | Test in `mutacio.main-test`                                             |
+| ---------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| `baseline-tests/91:47/seq->empty?`                                                                         | `baseline-with-an-unchanged-hook-reuses-every-test`                     |
+| `merge-baselines/102:38/0->1`, `merge-baselines/102:51/0->1`                                               | `merging-baselines-keeps-a-zero-duration`                               |
+| `reusable-baseline/121:33/and->or`, `reusable-baseline/121:38/=->not=`, `reusable-baseline/122:38/=->not=` | `reused-hook-requires-the-same-files-and-tests`                         |
+| `shared-baseline/167:24/when->when-not`                                                                    | `a-stuck-partial-baseline-discards-its-record-before-starting-children` |
+| `mutate/517:83/true->false`                                                                                | `a-stuck-partial-baseline-requests-fresh-child-baselines`               |
+| `mutate-in-children/793:103/0->1`                                                                          | `child-baseline-retry-time-starts-at-zero-when-a-child-has-no-baseline` |
+
+- The requested six-definition main mutation check against `mutacio.main-test` was repeated with `--fresh` after
+  strengthening the load-time capture fixture. It killed all 109 mutants, with zero survivors, coverage gaps, unviable
+  mutants or timeouts. Two default-timeout retries ended with test failures; no timeout counted as a kill.
+- The seven changed cache definitions were checked against `mutacio.cache-test`. The first run killed 66 of 69 mutants.
+  A test for a baseline with no recorded calls closed `baseline-entry?`'s `every? -> some` survivor. The `--iterate` run
+  killed all 67 selected mutants, and a final run with `--fresh` and without `--iterate` also killed all 67, with zero
+  survivors, coverage gaps, unviable mutants or timeouts.
+- Two cache mutants have explicit skip reasons. Changing schema version 2 to 3 still separates the schema from earlier
+  records; the number has no other meaning. Changing the timestamp comparator from `>` to `>=` only chooses a different
+  record when write times tie; either tied record may be removed.
+- All mutation commands ran one at a time under `nice`. The sandbox rejected the priority adjustment, and the commands
+  continued.
+
+- Final checks pass against the final code and fixtures:
+  - `clojure -M:test`: 623 tests, 2522 assertions, zero failures and errors. No timing test needed an isolated retry.
+  - `clojure -M:cljfmt check src test test-projects`: all files formatted. Formatting fixes used cljfmt.
+  - `clojure -M:clj-kondo --lint src test test-projects`: zero errors and warnings.
+  - `npm exec --yes prettier@3.9.9 -- --check "**/*.md"`: all Markdown formatted, with the requested Node path.
+- `.mutate-cache/` was deleted after the mutation checks. All changes remain uncommitted on
+  `feature/mc-0074-incremental-baseline`. No push, branch switch or Codex review was made.

@@ -435,10 +435,14 @@ runner cannot skip the second run, also with `--iterate`.
 
 ### Incremental baseline
 
-The cache also keeps `.baseline.edn`, one record shared by the targets of the run. It holds the calls by definition and
-source file, each test's time, fixture calls, recording status, hooks, test count and a duration estimate for the
-default timeout. Each loaded project namespace has its source or test file's path and byte hash. The record covers all
-definitions in those namespaces, beyond the `-d` or `-s` scope, including helper sources that are not targets.
+The cache also keeps `.baseline-<hash>.edn`, one record per coverage key. Targets in one JVM share a record; targets in
+separate JVMs keep their own records. After a successful write, the cache keeps the current record and the seven newest
+others and removes older baseline records. Outcome caches are kept. Each record holds the calls by definition and source
+file, each test's time, fixture calls, recording status, hooks, test count and a duration estimate for the default
+timeout. It also keeps the file guard's write hashes: a reused test can rewrite a file with identical bytes, just as
+after a full baseline. A partial baseline adds or replaces the hashes it records. Each loaded project namespace has its
+source or test file's path and byte hash. The record covers all definitions in those namespaces, beyond the `-d` or `-s`
+scope, including helper sources that are not targets.
 
 A separate coverage key holds the runner's sources, the classpath, the target namespaces, the ordered test namespaces,
 `-a`, `--timeout`, and all other files of the outcome key, including `deps.edn`, resources and test inputs. Files use
@@ -448,13 +452,19 @@ already requires a full baseline when they change. This also means an edit to th
 requires a full baseline.
 
 With the same coverage key and namespace-to-file mapping, a changed source file reruns the tests whose recorded calls
-reach it. A changed test file reruns its current tests, including new ones. Removed tests lose their calls and times.
-Every other test keeps its calls and time. The recording flags are refreshed from the current vars even when no test
-needs to rerun, so a new uncalled function still reports no coverage. Calls from fixtures that reach a changed source
-require every test again. A hook requires a full baseline after any covered file changes. Adding or removing a hook also
-requires a full baseline, so partial selection never bypasses it. The merged record supplies the same test planning
-interface as a full baseline. Each definition's staged checks still run without a mutation before a kill counts: a stale
-record can cost time, but cannot create a false kill under the isolated, deterministic test assumption.
+reach it, provided both the old and new source contain only `ns`, `declare`, `comment`, plain `defn` or `defn-`, and
+`def` with a function form or literal value. Literal collections must contain only literals. Any other source form
+requires every test: macros, multimethods, protocols and extensions, records, types, top-level `reify`, computed `def`
+values and other load-time work cannot be inferred from calls. Metadata, function attribute maps and reader forms also
+require every test because they can bypass wrappers. Removing such a form still requires every test. A changed test file
+reruns its current tests, including new ones. Removed tests lose their calls and times. Every other test keeps its calls
+and time. The recording flags are refreshed from the current vars even when no test needs to rerun, so a new uncalled
+function still reports no coverage. Calls from fixtures that reach a changed source require every test again. A hook
+requires a full baseline after any covered file changes. Adding or removing a hook also requires a full baseline, so
+partial selection never bypasses it. The merged record supplies the same test planning interface as a full baseline.
+Each definition's staged checks still run without a mutation before a kill counts: a stale record can cost time, but
+cannot create a false kill under the isolated, deterministic test assumption. A plan check cannot recover a missing
+caller, so files outside the source allowlist need the full baseline.
 
 No record, a changed coverage key, `--fresh`, or a namespace added, removed or moved requires a full baseline. A failed
 partial recording restores its wrapped vars and runs the full baseline. A stuck partial recording discards the record
