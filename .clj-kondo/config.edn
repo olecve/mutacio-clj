@@ -19,7 +19,7 @@
   :redundant-primitive-coercion {:level :warning}
   :redundant-str-call {:level :warning}
   :unresolved-excluded-var {:level :warning}
-  :unresolved-var {:exclude [mutacio.fixtures.target mutacio.fixtures.target-test mutacio.fixtures.other]}
+  :unresolved-var {:exclude [mutacio.fixtures.target mutacio.fixtures.target-test mutacio.fixtures.other mutacio.fixtures.other-test]}
   :unused-excluded-var {:level :warning}
 
   ;; Idiom

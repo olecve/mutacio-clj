@@ -232,6 +232,10 @@
   [out err f]
   (with-scope (scope out err false) f))
 
+(def ^:dynamic *baseline-namespace*
+  "Wrap a baseline namespace, including its fixtures and hook, to record its file writes."
+  nil)
+
 (defn run-tests
   "Run the test namespaces quietly in a thread of their own, and return {:outcome … :killed-by … :output … :thread …}.
 
@@ -266,6 +270,8 @@
          stream (PrintStream. output true StandardCharsets/UTF_8)
          writer (output-writer stream)
          show-test-output? *show-test-output*
+         baseline? (some? *baseline-namespace*)
+         namespace-wrapper (or *baseline-namespace* (fn [_ f] (f)))
          console-out (if show-test-output? *out* writer)
          console-err (if show-test-output? *err* writer)
          default-report (.getRawRoot #'t/report)
@@ -297,8 +303,13 @@
                                                   (if (seq tests)
                                                     ;; test-vars groups by namespace in a hash map, which loses the order of more
                                                     ;; than eight namespaces, so each namespace group gets a call of its own.
-                                                    (run! t/test-vars (partition-by (comp :ns meta) (mapv test-var tests)))
-                                                    (apply t/run-tests test-nss)))
+                                                    (run! (fn [vars]
+                                                            (let [n (-> vars first meta :ns ns-name)]
+                                                              (namespace-wrapper n #(t/test-vars vars))))
+                                                          (partition-by (comp :ns meta) (mapv test-var tests)))
+                                                    (if baseline?
+                                                      (run! (fn [n] (namespace-wrapper n #(t/run-tests n))) test-nss)
+                                                      (apply t/run-tests test-nss))))
                                                 (if @failed :failed :passed)
                                                 (catch Throwable _ :failed)))))]
      (letfn [(run-thread []
@@ -897,12 +908,12 @@
                                           (:output plain-run))))))))))
 
 (defn partial-baseline
-  "Record only `tests`, or return nil when a full baseline must replace the partial run.
+  "Record every test in `test-nss`, or return nil when a full baseline must replace the partial run.
 
   A stuck thread requires the full baseline to run in a new JVM."
-  [targets test-nss timeout-ms tests]
+  [targets test-nss timeout-ms]
   (let [snapshot (var-snapshot targets)
-        run (timed #(coverage-tests targets test-nss (or timeout-ms baseline-limit-ms) tests))]
+        run (timed #(coverage targets test-nss (or timeout-ms baseline-limit-ms)))]
     (cond
       (stuck? run) (throw (ex-info "The partial baseline's tests still run after the timeout."
                                    {::partial-baseline-stuck true}))

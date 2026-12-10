@@ -239,68 +239,77 @@
         (warn (str "the cache " path " could not be written, so the run goes on without it: " (ex-message e)))
         (reset! file nil)))))
 
-(defn- literal-form? [loc]
-  (case (z/tag loc)
-    (:string :regex :quote) true
-    :token (let [value (z/sexpr loc)] (not (symbol? value)))
-    (:vector :map :set) (every? literal-form? (parser/written-child-locs loc))
-    false))
+(defn- lib-names [spec]
+  (cond
+    (symbol? spec) #{spec}
+    (vector? spec) #{(first spec)}
+    (seq? spec) (into #{} (mapcat (fn [child] (map #(symbol (str (first spec) "." %)) (lib-names child)))) (rest spec))
+    :else #{}))
 
-(defn- recordable-source? [source]
-  ;; Wrappers see calls through plain function vars, but not macro expansion, dispatch or load-time work.
-  ;; An allowlist also rejects defprotocol, extend*, defrecord, deftype, reify and unknown top-level macros.
-  ;; Metadata and function attribute maps can enable inlining or primitive calls; reader forms stay conservative too.
+(defn- load-time-children [loc]
+  (when-not (or (contains? #{:quote :syntax-quote :fn :uneval} (z/tag loc))
+                (contains? #{"defn" "defn-" "defmacro" "fn" "fn*" "comment" "quote"}
+                           (some-> loc (parser/written-child 0) parser/sym-name)))
+    (parser/written-child-locs loc)))
+
+(defn- namespace-dependencies [source]
   (try
-    (every? (fn [loc]
-              (let [head (some-> loc (parser/written-child 0) z/sexpr str)
-                    value (parser/last-written-child loc)]
-                (and (= :list (z/tag loc))
-                     (not-any? #(= :meta (z/tag %)) (tree-seq (comp seq parser/child-locs) parser/child-locs loc))
-                     (case head
-                       ("ns" "clojure.core/ns" "declare" "clojure.core/declare" "comment" "clojure.core/comment") true
-                       ("defn" "clojure.core/defn" "defn-" "clojure.core/defn-")
-                       (let [declaration (drop-while #(string? (z/sexpr %)) (drop 2 (parser/written-child-locs loc)))]
-                         (not (or (= :map (some-> declaration first z/tag))
-                                  (and (= :list (some-> declaration first z/tag)) (= :map (some-> declaration last z/tag))))))
-                       ("def" "clojure.core/def") (or (literal-form? value)
-                                                      (= :fn (z/tag value))
-                                                      (and (= :list (z/tag value))
-                                                           (contains? #{'fn 'fn* 'clojure.core/fn} (some-> value (parser/written-child 0) z/sexpr))))
-                       false))))
-            (let [loc (z/of-string source)] (parser/written-child-locs (or (z/up loc) loc))))
-    (catch Exception _ false)))
+    (let [loc (z/of-string source)
+          forms (parser/written-child-locs (or (z/up loc) loc))
+          ns-forms (filter #(= "ns" (some-> % (parser/written-child 0) parser/sym-name)) forms)
+          ns-loc (when (= 1 (count ns-forms)) (nth ns-forms 0))
+          declaration (when ns-loc (binding [*read-eval* false *data-readers* {} *default-data-reader-fn* nil] (read-string {:read-cond :allow
+                                                                                                                             :features #{:clj}} (z/string ns-loc))))
+          clauses (filter seq? (drop 2 declaration))
+          dependencies (into #{} (mapcat #(mapcat lib-names (rest %))) (filter #(contains? #{:require :use :require-macros} (first %)) clauses))
+          imports (into #{} (mapcat (fn [clause]
+                                      (mapcat (fn [spec]
+                                                (if (symbol? spec) [spec]
+                                                    (map #(symbol (str (first spec) "." %)) (rest spec)))) (rest clause))))
+                        (filter #(= :import (first %)) clauses))
+          outside (remove #(= ns-loc %) forms)
+          loads? (some #(and (= :list (z/tag %))
+                             (contains? #{"require" "use" "load" "load-file" "load-string"}
+                                        (some-> % (parser/written-child 0) parser/sym-name)))
+                       (mapcat #(tree-seq (comp seq load-time-children) load-time-children %) outside))]
+      (when (symbol? (second declaration))
+        {:namespace (second declaration)
+         :requires dependencies
+         :imports imports
+         :classes (into #{} (keep (fn [clause] (when (= :gen-class (first clause)) (symbol (str (or (:name (apply hash-map (rest clause))) (str/replace (str (second declaration)) "-" "_"))))))) clauses)
+         :loads? (boolean loads?)}))
+    (catch Exception _ nil)))
 
 (defn baseline-inputs
-  "Hash the baseline's source and test files separately from inputs that require every test again.
+  "Hash every namespace file separately and read its dependencies without loading code.
 
-  `namespace-file` resolves a loaded namespace to its classpath file. Unplaced files, including
-  resources and test projects, stay in the key: their readers cannot be inferred from calls."
-  [root test-nss options namespace-file]
+  Files without a readable namespace stay in the key, so a change requires a full baseline."
+  [root test-nss options]
   (let [class-path (System/getProperty "java.class.path")
         paths (source-files root (distinct (concat source-roots (classpath-roots class-path root))))
-        files (into (sorted-map) (map (fn [path] [(.getCanonicalPath (io/file root path))
-                                                  (java.nio.file.Files/readAllBytes (.toPath (io/file root path)))])) paths)
-        namespaces (into (sorted-map)
-                         (keep (fn [n]
-                                 (try
-                                   (let [path (.getCanonicalPath (io/file (namespace-file (ns-name n))))]
-                                     (when (contains? files path) [(ns-name n) path]))
-                                   (catch Exception _ nil))))
-                         (all-ns))
-        placed (set (vals namespaces))]
-    ; mutate: skip 2: any new version separates this schema from earlier records
-    {:key {:version 2
+        files (into (sorted-map) (map (fn [path] [(.getCanonicalPath (io/file root path)) (java.nio.file.Files/readAllBytes (.toPath (io/file root path)))])) paths)
+        namespace-roots (map #(.toPath (.getCanonicalFile (io/file root %))) (distinct (concat ["src" "test"] (classpath-roots class-path root))))
+        declarations (into {} (keep (fn [[path bytes]]
+                                      (when (and (re-find #"\.cljc?$" path) (some #(.startsWith (.toPath (io/file path)) ^java.nio.file.Path %) namespace-roots))
+                                        (when-let [declaration (namespace-dependencies (String. ^bytes bytes "UTF-8"))]
+                                          [path declaration])))) files)
+        file-namespaces (update-vals declarations :namespace)
+        namespaces (into (sorted-map) (map (fn [[path n]] [n path])) file-namespaces)
+        classes (into {} (mapcat (fn [[_ {:keys [namespace classes]}]] (map #(vector % namespace) classes))) declarations)
+        graph (reduce (fn [graph [_ {:keys [namespace requires imports]}]]
+                        (update graph namespace (fnil into #{}) (into requires (keep classes imports)))) {} declarations)]
+    ; mutate: skip 3: any new version separates this schema from earlier records
+    {:key {:version 3
            :runner (runner-version)
            :classpath class-path
            :test-nss (vec test-nss)
            :options (:options (run-key options))
-           :inputs (files-hash (remove (comp placed key) files))}
+           :inputs (files-hash (remove (comp (set (keys declarations)) key) files))}
      :namespaces namespaces
-     :files (update-vals (select-keys files placed) bytes-hash)
-     :unrecordable (into #{} (keep (fn [[n path]]
-                                     (when (and (not (some #{n} test-nss))
-                                                (not (recordable-source? (String. ^bytes (get files path) "UTF-8"))))
-                                       path))) namespaces)}))
+     :file-namespaces file-namespaces
+     :graph graph
+     :files (update-vals (select-keys files (keys declarations)) bytes-hash)
+     :untracked-loads (into #{} (keep (fn [[path declaration]] (when (:loads? declaration) path))) declarations)}))
 
 (defn baseline-file [dir key]
   (io/file dir (str ".baseline-" (text-hash (binding [*print-length* nil *print-level* nil] (pr-str key))) ".edn")))
@@ -308,10 +317,14 @@
 (defn- definition-key? [x]
   (and (vector? x) (= 2 (count x)) (every? symbol? x)))
 
-(defn- baseline-entry? [{:keys [key namespaces files unrecordable write-hashes covered ms]}]
+(defn- baseline-entry? [{:keys [key namespaces files file-namespaces graph untracked-loads write-hashes namespace-write-hashes covered ms]}]
   (and (map? key) (map? namespaces) (every? symbol? (keys namespaces)) (every? string? (vals namespaces))
        (map? files) (every? string? (keys files)) (every? string? (vals files))
-       (set? unrecordable) (every? string? unrecordable)
+       (map? file-namespaces) (every? string? (keys file-namespaces)) (every? symbol? (vals file-namespaces))
+       (map? graph) (every? symbol? (keys graph)) (every? #(and (set? %) (every? symbol? %)) (vals graph))
+       (set? untracked-loads) (every? string? untracked-loads)
+       (map? namespace-write-hashes) (every? symbol? (keys namespace-write-hashes))
+       (every? #(and (map? %) (every? string? (keys %)) (every? string? (vals %))) (vals namespace-write-hashes))
        (map? write-hashes) (every? string? (keys write-hashes)) (every? string? (vals write-hashes))
        (number? ms) (<= 0 ms) (map? covered)
        (map? (:tests covered))
@@ -347,7 +360,7 @@
 (defn write-baseline!
   "Save a successful coverage record with its inputs, using the cache's safe write and warning."
   [file inputs baseline]
-  (let [entry (merge inputs (select-keys baseline [:covered :ms :write-hashes]))]
+  (let [entry (merge inputs (select-keys baseline [:covered :ms :write-hashes :namespace-write-hashes]))]
     (when (baseline-entry? entry)
       (let [destination (atom file)]
         (write-file! destination entry apply/write-whole)

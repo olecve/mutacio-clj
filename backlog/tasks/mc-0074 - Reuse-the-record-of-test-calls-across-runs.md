@@ -4,7 +4,7 @@ title: "Reuse the record of test calls across runs"
 status: Review
 labels: ["cache", "run"]
 created_date: "2026-12-04"
-updated_date: "2026-12-09"
+updated_date: "2026-12-10"
 references: []
 ---
 
@@ -21,39 +21,21 @@ from a consumer project, 2026-12-04). The baseline is skipped only when every ou
 
 ### Design
 
-Keep an incremental baseline in the cache. After the first baseline, rerun only tests affected by a source or test file
-change, and merge their calls and times with the unchanged tests' record. Tests are assumed isolated and deterministic.
-The staged plan checks of ADR 0017 still run selected tests without a mutation before a kill counts, so a stale record
-can cost time but cannot create a false kill.
+Store one baseline record per coverage key, with at most eight records. Select complete test namespaces from the static
+namespace dependency graph of all Clojure files under the hashed source and test paths. Read `:require`, `:use`,
+`:require-macros` and imports of generated project classes. A changed or new test namespace runs again, as does one that
+transitively requires a changed namespace. Reuse every other test's calls and times. Refresh recording flags for new
+definitions without running tests.
 
-- Keep one `.baseline-<hash>.edn` record per coverage key beside the outcome caches. Keep at most eight records,
-  removing the oldest others after a successful write. Record the loaded project namespaces and their source or test
-  files, file hashes, calls by definition, test times, fixture calls, recording status, hooks and test count. Cover all
-  definitions in those namespaces, including helper sources outside the mutation targets and definitions outside `-d` or
-  `-s`.
-- Keep source and test hashes separate from a coverage key. The key holds the target namespaces, ordered test
-  namespaces, runner source hash, classpath, `-a`, `--timeout`, and every other input file of the outcome key. This
-  includes `deps.edn`, resources, docs and test projects. Use the existing git ignore rules. A file that cannot be
-  placed in a loaded namespace stays in the key, since recorded calls cannot identify its readers.
-- After a source edit, rerun tests recorded as calling that file only when its old and new versions contain plain
-  function definitions and literal defs, with `ns`, `declare` and `comment`. Other forms, metadata and reader forms
-  require the full baseline. This includes macros, multimethods, protocols, extensions, records, types, top-level
-  `reify`, computed values and other load-time work. Wrappers cannot record those dependencies.
-- Keep the file guard's write hashes in the record and restore them when tests are reused. Add or replace hashes from a
-  partial baseline.
-- After a source edit within the allowlist, rerun tests recorded as calling that file. After a test edit, run that
-  file's current tests, including new ones. Drop removed tests' calls and times. Keep all other calls and times. Fixture
-  calls into changed sources require every test again; a hook requires a full baseline after a covered file changes.
-- Use a full baseline with no record, a changed key or namespace-to-file mapping, or `--fresh`. A failed partial run
-  restores the wrapped vars before the full baseline. A stuck partial run discards the record and starts fresh JVMs for
-  the full baseline and mutation work, one per target, as a live test thread cannot share their vars.
-- Keep the existing skip when every mutant outcome is already cached. Then no baseline record is read or written.
-- Ignore an unreadable or invalid record with a warning. A write failure warns and lets the run continue.
-- Print the number of baseline tests run and reused. Keep `:baseline-ms` as this run's actual time, including failed
-  attempts, and add `:baseline-tests-run` and `:baseline-tests-reused`. The EDN report holds no coverage record.
+Use the full baseline with no record, a different key, `--fresh`, unplaced changed files such as data or files without
+an `ns` form, removed or renamed namespaces, or code loaded outside the graph through top-level `require`, `use`,
+`load`, `load-file` or `load-string`. Dynamic loads require the full baseline after any change. A failed partial
+baseline restores wrapped vars and retries every test; a stuck partial baseline discards the record and uses fresh
+target JVMs.
 
-An edit to the runner itself still requires a full baseline because it changes the runner hash. ADR 0018 remains
-Proposed; its round 1 update records the conservative rule, separate records and guard allowances.
+Keep the key inputs, record merge, outcome-cache skip and warning behavior. Store guard write allowances by test
+namespace and retain old allowances only for reused tests. Report actual baseline time, tests run again and reused, and
+test namespaces run again. ADR 0018 remains Proposed.
 
 <!-- SECTION:DESCRIPTION:END -->
 
@@ -150,3 +132,78 @@ Proposed; its round 1 update records the conservative rule, separate records and
   - `npm exec --yes prettier@3.9.9 -- --check "**/*.md"`: all Markdown formatted, with the requested Node path.
 - `.mutate-cache/` was deleted after the mutation checks. All changes remain uncommitted on
   `feature/mc-0074-incremental-baseline`. No push, branch switch or Codex review was made.
+
+## Namespace dependency redesign
+
+This design replaces the round 1 form allowlist and the round 2 per-test fixes. Namespace dependencies cover macro
+expansion, protocols, multimethods, literal vars and load-time computations, including dependencies between test
+namespaces.
+
+- `cache.clj` reads the graph statically from all namespace files, including unloaded namespaces, and saves file
+  mappings, hashes and dynamic-load markers in schema 3. Data and unplaced files remain in the key. Existing separate
+  records, pruning and safe writes remain.
+- `main.clj` follows transitive namespace dependencies, selects all tests in affected test namespaces and merges calls
+  and times. New definitions refresh their recording flags without running tests. Old write allowances survive only for
+  reused namespaces.
+- `run.clj` observes complete baseline namespaces, including fixtures and hooks, so guard allowances can be attributed
+  to their namespace.
+- New real-run cases compare literal vars, computed load-time values and macros in test namespaces against full
+  baselines. Existing macro, captured-value and multimethod cases remain. Real runs also cover data-file and
+  top-level-require fallbacks, unrelated namespaces, and dropping rerun tests' write allowances.
+- Removed tests: `plain-functions-and-literal-defs-have-recordable-dependencies`,
+  `compile-time-dispatch-and-load-time-work-require-every-test`,
+  `baseline-inputs-identify-unrecordable-source-files-but-not-test-files`,
+  `baseline-inputs-exclude-each-selected-test-namespace-from-source-classification`, and
+  `incremental-baseline-reruns-after-removing-an-unrecordable-form`. They asserted the removed classification.
+  `reused-hook-requires-the-same-files-and-tests` is also removed: affected namespaces now execute their hooks directly.
+  Fixture, hook and added-namespace expectations now follow the namespace graph.
+
+### Namespace redesign verification
+
+- All 40 incremental scenarios pass together: 109 assertions, zero failures and errors. Partial runs now execute
+  selected namespaces directly, including a changed namespace with a hook and no test vars. Tests for partial failures,
+  timeouts and stuck threads identify the selected namespace instead of an explicit test list.
+- Guard regressions cover reused writes during a partial run, dropping a rerun test's old allowances, and dropping
+  allowances when a namespace loses its last test. Allowances are retained only for current tests that are actually
+  reused.
+- Static parser tests cover prefix requires, `:use`, `:require-macros`, Clojure reader conditionals, unloaded
+  namespaces, grouped imports, default and named generated classes, multiple generated classes, unreadable and
+  multiple-namespace files, and source-path boundaries. Reading a declaration executes neither custom data readers nor
+  reader evaluation.
+- The initial main check found three behavioral survivors: the two changed-file predicates with unchanged top-level
+  loads, and helper recording outside the mutation targets. New real-run assertions kill them. An unused Boolean
+  argument to the guard snapshot produced an equivalent mutant; the snapshot now passes `nil` because it uses only the
+  returned hashes.
+- The final main check selected `baseline-tests`, `merge-baselines`, `reusable-baseline` and `shared-baseline` against
+  `mutacio.main-test`. It checked all 69 mutants: 68 killed, one timed out, zero survivors, coverage gaps or unviable
+  mutants. After the stuck timeout, the run completed the remaining mutants in a fresh JVM. The timed-out mutant,
+  `shared-baseline/152:16/when->when-not`, was checked separately in memory against
+  `incremental-baseline-reuses-every-test-when-only-outcomes-are-missing`: the original passed all six assertions, and
+  the mutant failed three assertions with zero errors in 280 ms. No source file was changed for this proof. The other
+  default-timeout retry ended with a test failure.
+- The final cache check selected `lib-names`, `load-time-children`, `namespace-dependencies`, `baseline-inputs`,
+  `baseline-entry?` and `write-baseline!` against `mutacio.cache-test`. It killed all 82 mutants, with zero survivors,
+  coverage gaps, unviable mutants or timeouts. The earlier five survivors led to grouped-import and reader-evaluation
+  tests, a test-project key regression, rejecting multiple `ns` forms, and collecting every generated class. The
+  schema-version mutation keeps its existing skip reason: any new version separates old records.
+- Mutation checks ran one at a time under `nice`. Final `--iterate` checks reran every selected mutant because the
+  runner sources changed. The environment rejected the priority adjustment, but the commands continued.
+- The requested repository measurement ran `nice clojure -M:test:mutate mutacio.parser -d sym-name` exactly twice, after
+  removing the check cache. The first baseline took 269.8 s for 642 tests in 12 test namespaces. After a comment edit in
+  `src/mutacio/html.clj`, the second took 0.8 s for 54 rerun tests in one test namespace, with 588 tests reused. Both
+  runs killed the same five mutants with no survivors or timeouts. The comment was restored byte for byte.
+- This measurement is favorable for the require graph: only `mutacio.html-test` depends on HTML through `ns` forms. The
+  full baseline spent 175.0 s in `mutacio.main-test`, which requires most other project namespaces. An edit that reaches
+  it reruns all 223 tests there, so this pair does not establish the saving for that case.
+- Final required checks are recorded below. Earlier verification sections describe the previous design only.
+
+Final checks against the namespace design:
+
+- `clojure -M:test`: 642 tests, 2553 assertions, zero failures and errors. No timing test needed an isolated retry.
+- `clojure -M:cljfmt check src test test-projects`: all files formatted. Source formatting fixes used cljfmt.
+- `clojure -M:clj-kondo --lint src test test-projects`: zero errors and warnings.
+- `npm exec --yes prettier@3.9.9 -- --check "**/*.md"`: all Markdown formatted, with the requested Node path. The
+  installed formatter was also run with npm offline mode to avoid registry metadata delays.
+- `.mutate-cache/` was deleted after checks and measurement. `html.clj` matches its saved original bytes. Changes remain
+  uncommitted on `feature/mc-0074-incremental-baseline`; no push, branch switch or Codex review was made. ADR 0018
+  remains Proposed.

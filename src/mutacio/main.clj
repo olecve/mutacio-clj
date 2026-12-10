@@ -82,15 +82,19 @@
                        :baseline? baseline?})))
 
 (defn- baseline-tests [old inputs test-nss]
-  (let [changed (set (keep (fn [[path hash]] (when (not= hash (get-in old [:files path])) path)) (:files inputs)))
-        changed-nss (set (keep (fn [[n path]] (when (changed path) n)) (:namespaces inputs)))
-        covered (:covered old)
-        affected (into #{} (mapcat (fn [[[n _] tests]] (when (changed-nss n) tests))) (:tests covered))
-        outside? (some (comp changed-nss first) (:reached-outside covered))
-        all (mapv symbol (run/test-vars-of test-nss))]
-    (if (or outside? (and (:hooked? covered) (seq changed)))
-      all
-      (filterv #(or (changed-nss (symbol (namespace %))) (affected %) (not (contains? (:test-ms covered) %))) all))))
+  (let [changed (set (keep (fn [[path hash]] (when (not= hash (get-in old [:files path])) (get-in inputs [:file-namespaces path]))) (:files inputs)))
+        graph (:graph inputs)
+        affected? (fn [n]
+                    (loop [pending [n] seen #{}]
+                      (when-let [n (peek pending)]
+                        (if (changed n) true
+                            (recur (into (pop pending) (remove seen (get graph n))) (conj seen n))))))
+        affected (set (filter affected? test-nss))
+        new-tests (set (keep #(when-not (contains? (get-in old [:covered :test-ms]) (symbol %)) (-> % meta :ns ns-name)) (run/test-vars-of test-nss)))
+        rerun (into affected new-tests)
+        selected (filterv rerun test-nss)]
+    {:test-nss selected
+     :tests (mapv symbol (run/test-vars-of selected))}))
 
 (defn- merge-baselines [old partial tests test-nss targets]
   (let [current (set (map symbol (run/test-vars-of test-nss)))
@@ -103,7 +107,7 @@
      :covered {:tests calls
                :recorded (or (:recorded fresh) (run/recordable-definitions targets))
                :reached-outside (into (:reached-outside previous) (:reached-outside fresh))
-               :hooked? (:hooked? previous)
+               :hooked? (boolean (some #(contains? (ns-interns %) 'test-ns-hook) test-nss))
                :test-count (count current)
                :test-ms times}}))
 
@@ -111,22 +115,18 @@
                                             :as options}]
   (when cache-root
     (try
-      (let [inputs (assoc-in (cache/baseline-inputs root test-nss options source-file) [:key :targets] (vec (sort (keys targets))))
+      (let [inputs (assoc-in (cache/baseline-inputs root test-nss options) [:key :targets] (vec (sort (keys targets))))
             file (cache/baseline-file cache-root (:key inputs))
             old (when-not fresh (cache/read-baseline file))
-            hooked? (boolean (some #(contains? (ns-interns %) 'test-ns-hook) test-nss))
             changed (set (keep (fn [[path hash]] (when (not= hash (get-in old [:files path])) path)) (:files inputs)))
-            unseen? (some changed (into (:unrecordable old) (:unrecordable inputs)))
-            reusable? (and old (not unseen?) (= (:key inputs) (:key old)) (= (:namespaces inputs) (:namespaces old))
-                           (= hooked? (get-in old [:covered :hooked?]))
-                           (or (not hooked?)
-                               (and (= (:files inputs) (:files old))
-                                    (= (set (map symbol (run/test-vars-of test-nss)))
-                                       (set (keys (get-in old [:covered :test-ms])))))))
+            unseen? (and (seq changed) (seq (into (:untracked-loads old) (:untracked-loads inputs))))
+            reusable? (and old (not unseen?) (= (:key inputs) (:key old))
+                           (every? (fn [[path n]] (= n (get-in inputs [:file-namespaces path]))) (:file-namespaces old)))
+            selected (when reusable? (baseline-tests old inputs test-nss))
             runner-nss (set (map #(symbol (str "mutacio." (str/replace (.getName ^File %) #"\.clj$" ""))) (cache/runner-files)))
             sources (keys (:namespaces inputs))
             record-targets (merge (into {} (for [n sources
-                                                 :when (or (contains? targets n) (not (runner-nss n)))]
+                                                 :when (and (find-ns n) (or (contains? targets n) (not (runner-nss n))))]
                                              [n (mapv str (keys (ns-interns n)))]))
                                   (into {} (for [[n defs] targets]
                                              [n (distinct (concat defs (map str (keys (ns-interns n)))))])))]
@@ -134,7 +134,8 @@
          :file file
          :old (when reusable? old)
          :targets record-targets
-         :tests (when reusable? (baseline-tests old inputs test-nss))})
+         :test-nss (:test-nss selected)
+         :tests (:tests selected)})
       (catch Exception e
         (println (str "Warning: the baseline key could not be made, so the run uses a full baseline: " (ex-message e)))))))
 
@@ -154,7 +155,7 @@
         incremental? (some? (:old state))
         rerun (if incremental? (count (:tests state)) total)
         _ (if incremental?
-            (println (str "Baseline: " rerun " of " total " tests run again, the rest reused from the last run …"))
+            (println (str "Baseline: " rerun " of " total " tests run again, " (- total rerun) " reused from the last run; " (counted (count (:test-nss state)) "test namespace") " run again …"))
             (println (str "Baseline: " (counted (count (run/test-vars-of test-nss)) "test") " in "
                           (counted (count test-nss) "namespace")
                           (when (< 1 (count targets))
@@ -162,28 +163,42 @@
                           ", to record which tests call each function …")))
         _ (flush)
         discard-baseline! cache/discard-baseline!
-        partial (when (and incremental? (seq (:tests state)))
+        namespace-hashes (atom {})
+        observe (fn [n f]
+                  (if before-baseline
+                    (let [skipped (into never-entered (:folders guard/editor-files))
+                          before (guard/snapshot guard-root skipped)
+                          result (f)
+                          after (guard/snapshot guard-root skipped)]
+                      (swap! namespace-hashes assoc n (:hashes (guard/start guard-root skipped before after nil)))
+                      result)
+                    (f)))
+        partial (when (and incremental? (seq (:test-nss state)))
                   (try
-                    (run/partial-baseline (:targets state) test-nss timeout (:tests state))
+                    (binding [run/*baseline-namespace* observe] (run/partial-baseline (:targets state) (:test-nss state) timeout))
                     (catch clojure.lang.ExceptionInfo e
                       (when (::run/partial-baseline-stuck (ex-data e))
                         (discard-baseline! (:file state)))
                       (throw (ex-info (ex-message e) (assoc (ex-data e) :baseline-ms (Math/round (/ (- (System/nanoTime) baseline-start) 1e6))) e)))))
-        reuse? (and incremental? (or (empty? (:tests state)) partial))
+        reuse? (and incremental? (or (empty? (:test-nss state)) partial))
         {:keys [ms retry-note]
          :as baseline} (if reuse?
                          (merge-baselines (:old state) partial (:tests state) test-nss (:targets state))
                          (do
                            (when incremental? (println "The partial baseline failed; running every test in a full baseline."))
-                           (run/baseline (or (:targets state) targets) test-nss timeout)))
+                           (reset! namespace-hashes {})
+                           (binding [run/*baseline-namespace* observe] (run/baseline (or (:targets state) targets) test-nss timeout))))
+        reused-tests (remove (set (:tests state)) (map symbol (run/test-vars-of test-nss)))
+        kept-hashes (when reuse? (select-keys (:namespace-write-hashes (:old state)) (map (comp symbol namespace) reused-tests)))
+        namespace-write-hashes (merge kept-hashes @namespace-hashes)
         git-ignored (when before-baseline (git/ignored-paths guard-root))
         _ (when (and before-baseline (nil? git-ignored)) (println guard/no-git-note))
         file-guard (when before-baseline
                      (let [skipped (guard/with-ignored never-entered git-ignored)
                            current (guard/start guard-root skipped before-baseline (guard/snapshot guard-root skipped)
                                                 (some? git-ignored))]
-                       (update current :hashes #(merge (when reuse? (:write-hashes (:old state))) %))))
-        baseline (assoc baseline :write-hashes (:hashes file-guard {}))
+                       (update current :hashes #(merge (apply merge (vals kept-hashes)) %))))
+        baseline (assoc baseline :write-hashes (:hashes file-guard {}) :namespace-write-hashes namespace-write-hashes)
         _ (when state (cache/write-baseline! (:file state) (:inputs state) baseline))
         baseline-ms (/ (- (System/nanoTime) baseline-start) 1e6)
         _ (when retry-note (println retry-note))
@@ -193,7 +208,8 @@
         _ (report/print-test-times (run/test-namespace-ms (get-in baseline [:covered :test-ms])) ms)]
     (assoc baseline :guard file-guard :baseline-ms (Math/round baseline-ms)
            :baseline-tests-run (if reuse? rerun total)
-           :baseline-tests-reused (if reuse? (- total rerun) 0))))
+           :baseline-tests-reused (if reuse? (- total rerun) 0)
+           :baseline-test-namespaces-run (if reuse? (count (:test-nss state)) (count test-nss)))))
 
 (defn- write-target-report
   "Write the final EDN report and page of one target to the requested paths."
@@ -311,7 +327,7 @@
                       (seq @plan-ms) (assoc :plan-ms @plan-ms :plan-stages @plan-stages)
                       (some? load-ms) (assoc :load-ms load-ms)
                       ; a target whose outcomes all come from the cache still ran beside the shared baseline
-                      (or baseline baseline-result) (merge (select-keys (or baseline baseline-result) [:baseline-ms :baseline-tests-run :baseline-tests-reused])))
+                      (or baseline baseline-result) (merge (select-keys (or baseline baseline-result) [:baseline-ms :baseline-tests-run :baseline-tests-reused :baseline-test-namespaces-run])))
                     (assoc :target target :tests test-nss :since since :exit (report/exit-code summary) :restarts []
                            :test-namespace-ms (run/test-namespace-ms (:test-ms covered))
                            :prepare-ms prepare-ms)

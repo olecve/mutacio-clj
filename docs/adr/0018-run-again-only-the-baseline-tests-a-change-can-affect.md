@@ -22,66 +22,76 @@ tests never reach the edited file.
 
 ## Decision
 
-Store the baseline's record in the cache. On the next run, run again only the tests that the change can affect, and
-reuse the record of the rest.
+Store the baseline record in the cache. After an edit, run again every test in each test namespace that depends on a
+changed namespace. Reuse the calls and times of the other test namespaces.
 
 ```mermaid
 flowchart TD
   start([A run that needs a baseline]) --> stored{A stored record with the same key, and no --fresh?}
   stored -- no --> full[Full baseline: every test, then store the record]
-  stored -- yes --> diff[Hash each source and test file and compare with the record]
-  diff --> visible{Changed sources contain only forms the record can see, before and after the edit?}
-  visible -- no --> full
-  visible -- yes --> pick[Tests to run again: those that called into a changed source file, and those in changed or new test files]
-  pick --> part[Partial baseline: only those tests]
-  part --> ok{It passes?}
-  ok -- no --> full
-  ok -- yes --> merge[Merge the new record of those tests with the stored record of the rest]
+  stored -- yes --> graph[Read namespace dependencies and compare file hashes]
+  graph --> changed{Any file changed?}
+  changed -- no --> merge
+  changed -- yes --> safe{All changes placed, no removed or renamed namespace, and no code loads outside ns forms?}
+  safe -- no --> full
+  safe -- yes --> pick[Select changed or new test namespaces and those that transitively require changed namespaces]
+  pick --> part[Run every test in the selected namespaces]
+  part --> ok{The partial baseline passes?}
+  ok -- no --> recovery[Restore wrapped vars; if stuck, discard the record and use fresh target JVMs]
+  recovery --> full
+  ok -- yes --> merge[Merge new calls and times with reused tests; drop old write allowances of rerun namespaces]
   full --> mutants([Mutants, with the staged plan checks])
   merge --> mutants
 ```
 
 The parts:
 
-- **The record** holds, for each test, the definitions it called, the source file of each, and its time, with the hash
-  of each source and test file. It also holds the file guard's byte hashes for files the baseline wrote. Reused tests
-  keep these write allowances; a partial baseline adds or replaces the allowances it records.
-- **The key** holds what else changes what a test calls: the runner's own sources, `deps.edn` and the classpath, the
-  test namespaces of the run, and the options that change coverage. A different key runs the full baseline. Each key has
-  its own `.baseline-<hash>.edn` file, so targets in separate JVMs keep their own records. Keep at most eight records,
-  and remove the oldest others after a successful write.
-- **Which tests run again:** each test whose record shows a call into a changed source file, and each test in a changed
-  or new test file. A removed test leaves the record.
-- **Files the record cannot see:** a changed source requires every test if either its old or new version has forms
-  outside the allowlist. The allowlist is `ns`, `declare`, `comment`, plain `defn` and `defn-`, and `def` with a
-  function form or a literal value. Literal collections must contain only literals. Metadata and reader forms require
-  every test as well, since they can enable calls that bypass wrappers. This covers macros, multimethods, protocols,
-  extensions, records, types, top-level `reify`, computed `def` values and other load-time work. Calls recorded during
-  tests cannot show compile-time dependencies, captured values or unwrappable dispatch.
-- **Safe selection:** partial reuse assumes isolated, deterministic tests (ADR 0017) and sources within that allowlist.
-  Staged plan checks still check selected tests without a mutation before a kill counts. Those checks prevent a false
-  kill, but cannot recover a missing caller; the conservative source rule prevents these known omissions.
-- **`--fresh` runs the full baseline,** so the nightly run measures everything.
+- **The graph** comes from the `ns` forms of every Clojure file under the hashed source and test paths, including
+  namespaces that are not loaded or mutation targets. Read `:require`, `:use`, `:require-macros` and imports of project
+  namespaces with generated classes. Read declarations statically, without evaluating code. Follow transitive
+  dependencies, including dependencies between test namespaces. This is the namespace dependency rule used to refresh
+  code.
+- **Which tests run again:** all tests in a changed or new test namespace, and all tests in a namespace that directly or
+  transitively requires a changed namespace. A changed namespace that no test namespace requires reruns no test. Removed
+  tests lose their calls and times. Recording flags are refreshed from current definitions even when no test runs.
+- **Full baseline fallbacks:** no stored record, a different key, `--fresh`, a changed file without a place in the
+  graph, a removed or renamed namespace, or code loaded outside an `ns` form through a top-level `require`, `use`,
+  `load`, `load-file` or `load-string`. Unknown files include data, resources and Clojure files without a readable `ns`
+  form. A load outside the graph requires a full baseline after any file change, since the graph cannot identify its
+  readers. A failed partial baseline restores wrapped vars and runs every test. A stuck partial baseline discards the
+  record and uses a fresh JVM per target.
+- **The record** holds file hashes, the graph, calls by definition, fixture calls, recording flags, hooks, test counts
+  and test times. Merge the new calls and times with those of reused tests. Store the file guard's write hashes by test
+  namespace. Keep old allowances only for namespaces whose tests are reused. A rerun namespace gets only the allowances
+  its current baseline records.
+- **The key** holds the runner sources, classpath, target namespaces, ordered test namespaces, `-a`, `--timeout` and the
+  other outcome-key inputs, including `deps.edn`, resources and test projects. Use the existing git ignore rules. Keep
+  one `.baseline-<hash>.edn` per key, at most eight records, pruning the oldest others after a successful write.
+- **Test assumptions:** tests are isolated and deterministic, as in ADR 0017. Namespace dependencies cover macros,
+  literal vars, computed load-time values, protocols and multimethods without classifying their forms. Staged plan
+  checks still run selected tests without a mutation before a kill counts.
 
 ## Options
 
-### Run again only the tests a change can affect (chosen)
+### Per namespace, from the require graph (chosen)
 
-- Good, because a rerun after a small edit runs a few tests, not all of them.
-- Good, because a wrong record can cost time but cannot make a false kill.
-- Bad, because the cache holds up to eight more files, and the runner needs to classify each source file.
-- Bad, because changing a source with macros, dispatch or load-time work still runs every test.
-- Bad, because it relies on deterministic tests: a test whose calls depend on time or chance can keep an old record.
+- Good, because the same dependency rule covers compile-time work, runtime calls and load-time values.
+- Good, because a small edit can reuse unrelated test namespaces without maintaining a form allowlist.
+- Bad, because every test in an affected namespace runs, even if only one test reaches the change.
+- Bad, because a test namespace that requires most project namespaces limits the saving.
+- Bad, because dynamic code loads outside `ns` forms require a full baseline after an edit.
+
+### Per test, from the call record (rejected: misses macros, literal and load-time values, multimethods)
+
+- Good, because it can run fewer tests after a source edit.
+- Bad, because recorded function calls miss macro expansion, literal vars, values computed when an unchanged file loads,
+  and multimethod routing. Macros in test namespaces have the same problem.
+- Bad, because two review rounds exposed more missing dependencies after each patch. A form allowlist cannot establish
+  the namespace dependency rule.
 
 ### Reuse the record only when no file changed (rejected)
 
-Rejected because after an edit the record is never reused, and an edit is the usual reason to run again.
-
-### Track compile-time and dispatch dependencies (deferred)
-
-- Good, because edits to macros, protocols and multimethods could rerun fewer tests.
-- Bad, because wrappers do not record expansion, captured values or dispatch changes. Tracking those dependencies needs
-  a separate design and regression suite. The conservative full baseline handles these files now.
+Rejected because an edit is the usual reason to run again, and this option pays for the full baseline after every edit.
 
 ### Keep the runner alive between runs (deferred)
 
@@ -91,26 +101,34 @@ Rejected because after an edit the record is never reused, and an edit is the us
 
 ## Consequences
 
-- A rerun after a small edit spends seconds, not minutes, on its baseline. Measured on the runner's own code
-  (`mutacio.parser -d sym-name`): the full baseline took 269 s and ran 594 tests; after a comment edit in one source
-  file, the baseline took 8.4 s, ran 67 tests and reused 527. Both runs killed the same five mutants.
-- The runner's own sources are part of the key. When the runner checks its own code and an edit touches what the runner
-  runs, the full baseline runs. A project's own edits do not change the runner, so they get the partial baseline.
-- A new `test-ns-hook` runs the full baseline, and a definition added since the last run reports no coverage as after a
-  full baseline, without running a test.
-- The console says how many tests ran again and how many were reused. The report keeps `:baseline-ms` for the time
-  spent.
-- `--fresh`, the nightly run and a change to the runner or its dependencies run the full baseline.
+- Measured on 2026-12-10 with two consecutive `nice clojure -M:test:mutate mutacio.parser -d sym-name` runs in this
+  worktree: the full baseline took 269.8 s for 642 tests in 12 test namespaces. After a comment edit in
+  `src/mutacio/html.clj`, the baseline took 0.8 s, ran 54 tests in one test namespace and reused 588 tests. Both runs
+  killed the same five mutants, with no survivors or timeouts. The comment was restored byte for byte.
+- This HTML edit is a favorable case: its require graph reaches only `mutacio.html-test`. `mutacio.main-test` requires
+  most other project namespaces. A change that reaches it reruns all 223 tests there; that namespace took 175.0 s in the
+  full baseline. The measurement does not show the saving for that case.
+- Editing runner sources changes the coverage key and requires the full baseline when the runner tests itself.
+  `html.clj` is excluded from that runner hash, so its comment edit measures namespace selection.
+- A new uncalled definition still reports no coverage. A test namespace's fixtures and `test-ns-hook` run when its tests
+  run again, even when a namespace has a hook but no test vars.
+- The console names tests run again, tests reused and test namespaces run again. The report records actual elapsed time
+  in `:baseline-ms`, including graph construction, guard snapshots, failed attempts and cache writes. Reused test time
+  does not count. It also records `:baseline-tests-run`, `:baseline-tests-reused` and `:baseline-test-namespaces-run`.
+- The baseline is still skipped when all mutant outcomes are cached. Unreadable records and failed writes keep their
+  warning and fallback behavior.
 
 ## Confirmation
 
-- A second run with no change runs no baseline test, with the same outcomes.
-- An edit to one source file runs again only the tests that call into it, with the same outcomes as a full baseline.
-- A changed test file, a new test, `--fresh`, a different key and a broken record behave as described.
-- Macro, load-time value and multimethod edits give the same outcomes as a full baseline, including the newly reached
-  caller. Removing an unrecordable form also requires every test.
-- Separate target JVMs keep their records across an edited run, and pruning bounds the number of records at eight.
-- A reused test that rewrites a file with identical bytes keeps the full baseline's guard allowance.
+- Unchanged inputs reuse every test, even when outcomes must run again.
+- Changed dependencies rerun complete test namespaces, with the same outcomes as a fresh baseline.
+- Literal vars read through another namespace, load-time computations in unchanged files, macros in source and test
+  namespaces, and multimethod changes give the same outcomes as a full baseline.
+- An unrelated namespace change reruns no test. Data files, unplaced files, dynamic top-level loads and removed or
+  renamed namespaces require the full baseline.
+- A rerun test loses its old write allowances. A reused test keeps allowances for identical writes.
+- Partial failures and stuck threads recover as described. Separate target JVMs keep their own records, and pruning
+  bounds the number at eight.
 
 ## Implementation
 
@@ -120,8 +138,8 @@ Rejected because after an edit the record is never reused, and an edit is the us
 
 - Partial baselines often fail and fall back to the full one.
 - Users report outcomes that differ between a reused and a full baseline.
-- Measurements show that full baselines after macro or dispatch edits dominate rerun time. Then design explicit
-  compile-time and dispatch dependency tracking.
+- Measurements show that one widely dependent test namespace dominates the partial baseline. Then consider splitting
+  that test namespace or measuring a more detailed dependency model.
 - The runner is kept alive between runs (MC-0080).
 
 ## More Information
