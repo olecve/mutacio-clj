@@ -19,7 +19,7 @@
   :redundant-primitive-coercion {:level :warning}
   :redundant-str-call {:level :warning}
   :unresolved-excluded-var {:level :warning}
-  :unresolved-var {:exclude [mutacio.fixtures.target mutacio.fixtures.target-test mutacio.fixtures.other mutacio.fixtures.other-test]}
+  :unresolved-var {:exclude [mutacio.fixtures.target mutacio.fixtures.target-test mutacio.fixtures.other]}
   :unused-excluded-var {:level :warning}
 
   ;; Idiom
@@ -52,6 +52,5 @@
  ;; and one run over all of them mixes their vars and imports up. :unresolved-var does not
  ;; follow :config-in-ns, so it gets these namespaces in the :exclude of its own config.
  :ns-groups [{:pattern "mutacio\\.fixtures\\..+" :name test-projects}]
- :config-in-ns {test-projects {:linters {:invalid-arity {:level :off}
-                                         :unused-import {:level :off}
+ :config-in-ns {test-projects {:linters {:unused-import {:level :off}
                                          :type-mismatch {:level :off}}}}}

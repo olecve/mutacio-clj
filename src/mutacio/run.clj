@@ -232,10 +232,6 @@
   [out err f]
   (with-scope (scope out err false) f))
 
-(def ^:dynamic *baseline-namespace*
-  "Wrap a baseline namespace, including its fixtures and hook, to record its file writes."
-  nil)
-
 (defn run-tests
   "Run the test namespaces quietly in a thread of their own, and return {:outcome … :killed-by … :output … :thread …}.
 
@@ -270,8 +266,6 @@
          stream (PrintStream. output true StandardCharsets/UTF_8)
          writer (output-writer stream)
          show-test-output? *show-test-output*
-         baseline? (some? *baseline-namespace*)
-         namespace-wrapper (or *baseline-namespace* (fn [_ f] (f)))
          console-out (if show-test-output? *out* writer)
          console-err (if show-test-output? *err* writer)
          default-report (.getRawRoot #'t/report)
@@ -303,13 +297,8 @@
                                                   (if (seq tests)
                                                     ;; test-vars groups by namespace in a hash map, which loses the order of more
                                                     ;; than eight namespaces, so each namespace group gets a call of its own.
-                                                    (run! (fn [vars]
-                                                            (let [n (-> vars first meta :ns ns-name)]
-                                                              (namespace-wrapper n #(t/test-vars vars))))
-                                                          (partition-by (comp :ns meta) (mapv test-var tests)))
-                                                    (if baseline?
-                                                      (run! (fn [n] (namespace-wrapper n #(t/run-tests n))) test-nss)
-                                                      (apply t/run-tests test-nss))))
+                                                    (run! t/test-vars (partition-by (comp :ns meta) (mapv test-var tests)))
+                                                    (apply t/run-tests test-nss)))
                                                 (if @failed :failed :passed)
                                                 (catch Throwable _ :failed)))))]
      (letfn [(run-thread []
@@ -424,19 +413,8 @@
   A multimethod is no plain function, and a function with a primitive type hint is called
   through an interface a wrapper does not have."
   [v]
-  (and (var? v)
-       (bound? v)
-       (fn? @v)
+  (and (var? v) (bound? v) (fn? @v)
        (not (some #(some (comp #{'long 'double} :tag meta) (cons % %)) (:arglists (meta v))))))
-
-(defn recordable-definitions
-  "Find the definition keys whose current vars can be recorded, without running a test."
-  [targets]
-  (into #{} (for [[target def-names] targets
-                  def-name def-names
-                  :let [v (ns-resolve target (symbol def-name))]
-                  :when (wrappable? v)]
-              [target (symbol def-name)])))
 
 (defn test-vars-of [test-nss]
   (for [test-ns test-nss
@@ -477,7 +455,7 @@
         (update :recorded names-for)
         (update :reached-outside names-for))))
 
-(defn coverage-tests
+(defn coverage
   "Run the tests once with the functions of `targets` wrapped, and record their calls and test times.
 
   `targets` maps each target symbol to its definition names. The record uses [target definition]
@@ -488,55 +466,50 @@
   Calls from fixtures go to :reached-outside. Calls through stored function values are not
   seen. A background call after a test ends belongs to the test then running. Spec checks
   that a test or fixture adds are put back on the original functions after recording."
-  [targets test-nss timeout-ms selected-tests]
-  (let [calls (atom {})
-        recorders (atom {})
-        reached-outside (atom #{})
-        running-tests (atom [])
-        vars (vec (for [[target def-names] targets
-                        def-name (distinct def-names)
-                        :let [v (ns-resolve target (symbol def-name))]
-                        :when (and v (wrappable? v))]
-                    [[target (symbol def-name)] v @v]))
-        tests (mapv (fn [v] [v (:test (meta v))]) (test-vars-of test-nss))
-        record (fn [def-key]
-                 (let [running @running-tests]
-                   (if (seq running)
-                     (when-not (every? (get @calls def-key #{}) running)
-                       (swap! calls update def-key (fnil into #{}) running))
-                     (when-not (contains? @reached-outside def-key)
-                       (swap! reached-outside conj def-key)))))]
-    (try
-      (doseq [[test-var test-fn] tests]
-        (alter-meta! test-var assoc :test (fn []
-                                            (swap! running-tests conj (symbol test-var))
-                                            (try (test-fn) (finally (swap! running-tests pop))))))
-      (doseq [[def-key v original] vars
-              :let [recorder (fn [& args]
-                               (record def-key)
-                               (apply original args))]]
-        (swap! recorders assoc v recorder)
-        (alter-var-root v (constantly recorder)))
-      (assoc (run-tests test-nss timeout-ms selected-tests nil (into (vec test-nss) (keys targets)))
-             :tests @calls
-             :recorded (set (map first vars))
-             :reached-outside @reached-outside
-             :hooked? (boolean (some #(contains? (ns-interns %) 'test-ns-hook) test-nss))
-             :test-count (count tests))
-      (finally
-        (doseq [[_ v original] vars]
-          (alter-var-root v (constantly original))
-          (when (= (get @recorders v) (:raw (spec-entry v)))
-            (instrument! v)))
-        (doseq [[test-var test-fn] tests]
-          (alter-meta! test-var assoc :test test-fn))))))
-
-(defn coverage
-  "Record calls and times while running every test in `test-nss` against `targets`."
   ([target def-names test-nss timeout-ms]
    (target-coverage (coverage {target def-names} test-nss timeout-ms) target))
   ([targets test-nss timeout-ms]
-   (coverage-tests targets test-nss timeout-ms nil)))
+   (let [calls (atom {})
+         recorders (atom {})
+         reached-outside (atom #{})
+         running-tests (atom [])
+         vars (vec (for [[target def-names] targets
+                         def-name (distinct def-names)
+                         :let [v (ns-resolve target (symbol def-name))]
+                         :when (and v (wrappable? v))]
+                     [[target (symbol def-name)] v @v]))
+         tests (mapv (fn [v] [v (:test (meta v))]) (test-vars-of test-nss))
+         record (fn [def-key]
+                  (let [running @running-tests]
+                    (if (seq running)
+                      (when-not (every? (get @calls def-key #{}) running)
+                        (swap! calls update def-key (fnil into #{}) running))
+                      (when-not (contains? @reached-outside def-key)
+                        (swap! reached-outside conj def-key)))))]
+     (try
+       (doseq [[test-var test-fn] tests]
+         (alter-meta! test-var assoc :test (fn []
+                                             (swap! running-tests conj (symbol test-var))
+                                             (try (test-fn) (finally (swap! running-tests pop))))))
+       (doseq [[def-key v original] vars
+               :let [recorder (fn [& args]
+                                (record def-key)
+                                (apply original args))]]
+         (swap! recorders assoc v recorder)
+         (alter-var-root v (constantly recorder)))
+       (assoc (run-tests test-nss timeout-ms nil nil (into (vec test-nss) (keys targets)))
+              :tests @calls
+              :recorded (set (map first vars))
+              :reached-outside @reached-outside
+              :hooked? (boolean (some #(contains? (ns-interns %) 'test-ns-hook) test-nss))
+              :test-count (count tests))
+       (finally
+         (doseq [[_ v original] vars]
+           (alter-var-root v (constantly original))
+           (when (= (get @recorders v) (:raw (spec-entry v)))
+             (instrument! v)))
+         (doseq [[test-var test-fn] tests]
+           (alter-meta! test-var assoc :test test-fn)))))))
 
 (defn default-timeout-ms
   "Return the timeout for a run that took `ms` without a mutation: 1.5 times as long, plus 2 s."
@@ -633,8 +606,6 @@
                    (or (not (contains? recorded def-name)) (contains? reached-outside def-name)) {:kind :every}
                    (empty? tests) {:kind :uncovered}
                    (or hooked? (not select?) (= test-count (count tests))) {:kind :every}
-                   ; Stages check the selected tests without a mutation before a kill counts.
-                   ; A stale incremental record can thus cost time, but cannot create a false kill.
                    :else (let [prefix (first-stage-tests tests test-ms)
                                checked (check-stage context def-name prefix)]
                            (if (and (= :subset (:kind checked)) (not= prefix tests))
@@ -906,20 +877,6 @@
            :timeout (throw (too-slow))
            (throw (error/setup-error (str "The tests fail before any mutation; fix them first.\n"
                                           (:output plain-run))))))))))
-
-(defn partial-baseline
-  "Record every test in `test-nss`, or return nil when a full baseline must replace the partial run.
-
-  A stuck thread requires the full baseline to run in a new JVM."
-  [targets test-nss timeout-ms]
-  (let [snapshot (var-snapshot targets)
-        run (timed #(coverage targets test-nss (or timeout-ms baseline-limit-ms)))]
-    (cond
-      (stuck? run) (throw (ex-info "The partial baseline's tests still run after the timeout."
-                                   {::partial-baseline-stuck true}))
-      (= :passed (:outcome run)) {:ms (:ms run)
-                                  :covered (select-keys run [:tests :recorded :reached-outside :hooked? :test-count :test-ms])}
-      :else (do (restore-vars! snapshot) nil))))
 
 (defn files-changed-stop
   "Return how the run stops after the mutant `result`, whose tests changed the `changed` files in the guard's root.

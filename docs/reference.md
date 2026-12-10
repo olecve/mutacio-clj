@@ -120,11 +120,11 @@ git ref. A body mutant counts when any of its lines changed.
 ## How it runs the tests
 
 A first run of the tests, the baseline, records which tests call each function of every target and the time of each
-test. All targets in one JVM share this baseline. Later runs reuse the last record and rerun only tests affected by
-changed source or test files, when its coverage key still matches. Tests are assumed isolated and deterministic. The
-stage checks still run selected tests without a mutation before any kill counts. Then, for each mutant, the runner
-evaluates the mutated form over the namespace, runs the tests that call that function until the first failure, and
-evaluates the original back.
+test. All targets in one JVM share this baseline. Later runs reuse the whole record when its full key matches and
+`--fresh` is absent. Otherwise every baseline test runs. Tests are assumed isolated and deterministic. Stage checks
+still run selected tests without a mutation before any kill counts. Then, for each mutant, the runner evaluates the
+mutated form over the namespace, runs the tests that call that function until the first failure, and evaluates the
+original back.
 
 The selected tests run from fastest to slowest by their baseline times. `clojure.test/test-vars` groups tests by
 namespace, with once-fixtures around each group. So the runner orders namespaces by the sum of their selected tests'
@@ -281,20 +281,18 @@ first run still writes straight to the console. If other code later replaces a p
 replacement in place.
 
 While a run goes, the console prints the number of tests and namespaces of the baseline and how long it took. With
-several targets, it also names the targets that share a full baseline. An incremental baseline prints one line such as
-`Baseline: 12 of 559 tests run again, 547 reused from the last run; 2 test namespaces run again …`. A failed partial
-baseline falls back to every test; a stuck partial baseline runs the full baseline in a new JVM for each target. After
-the baseline, it lists only test namespaces that each take at least 20% of the successful baseline attempt's time. It
-shows at most five, slowest first, with their summed test times and shares. If none reaches 20%, it prints no list.
-These sums exclude fixture time and setup outside tests, so the shares need not add up to 100%. Each target's EDN report
-has all recorded namespace times in milliseconds under `:test-namespace-ms`, a map from namespace symbols to times. With
-an incremental baseline, these times include reused test times. This map is empty when no baseline ran. Then it prints
-one line for each definition: its name, a mark for each mutant that runs (`.` killed, `S` survived, `N` no coverage, `T`
-timed out, `U` did not compile), its counts when it ends, and `[done/total]` for the run. A legend follows the last
-line. A definition whose mutants do not run one after the other, such as a stuck mutant that runs last, gets a new line
-each time, and the counts of its later line cover all of its mutants so far. The counts follow the report: in a
-definition that the tests reach, a mutant with no coverage counts as survived, though its mark stays `N`. The output is
-plain text, so CI logs read the same as a terminal.
+several targets, it also names the targets that share a full baseline. Reuse prints a line such as
+`Baseline: reused the record of 559 tests.` and runs no baseline tests. After a full baseline, it lists only test
+namespaces that each take at least 20% of the successful baseline attempt's time. It shows at most five, slowest first,
+with their summed test times and shares. If none reaches 20%, it prints no list. These sums exclude fixture time and
+setup outside tests, so the shares need not add up to 100%. Each target's EDN report has all recorded namespace times in
+milliseconds under `:test-namespace-ms`, a map from namespace symbols to times. Reuse preserves these stored test times.
+This map is empty when no baseline record was needed. Then it prints one line for each definition: its name, a mark for
+each mutant that runs (`.` killed, `S` survived, `N` no coverage, `T` timed out, `U` did not compile), its counts when
+it ends, and `[done/total]` for the run. A legend follows the last line. A definition whose mutants do not run one after
+the other, such as a stuck mutant that runs last, gets a new line each time, and the counts of its later line cover all
+of its mutants so far. The counts follow the report: in a definition that the tests reach, a mutant with no coverage
+counts as survived, though its mark stays `N`. The output is plain text, so CI logs read the same as a terminal.
 
 The console report has a row per definition with its counts and the two scores. It names what was not mutated or has no
 coverage and why, and lists every survivor, unviable and timed-out mutant with its source line.
@@ -318,18 +316,17 @@ and `-r` for them, or to the files the run writes.
 `:definitions`, `:mutants`, `:totals` and the other counts and gaps. It also has `:exit`, that target's exit code, and
 `:duration-ms`, its time in milliseconds. Each mutant that ran has `:ms`, from loading it through putting the original
 back, rounded to whole milliseconds. A cached mutant has no `:ms`. When a baseline ran, each target report has
-`:baseline-ms`, the time actually spent in this baseline in whole milliseconds, including cache preparation, partial
-attempts and retries. Reused test time does not count. `:baseline-tests-run` and `:baseline-tests-reused` give the
-number of distinct tests run for the successful baseline and reused from the record. After a fallback, every test is
-counted as run. `:baseline-test-namespaces-run` gives the number of test namespaces run again. All four keys are absent
-when every outcome was cached and no baseline was needed. The coverage record stays in the cache, outside the EDN
-report. Each target report has `:prepare-ms` for reading its source and building its scope and cache data, and
-`:load-ms` for loading its namespace when the runner loads it, both in whole milliseconds. Its `:plan-ms` map gives each
-definition's name and the total whole milliseconds of its stage checks without a mutation. Its `:plan-stages` map gives
-each definition a vector in check order. Each entry has `:tests`, the ordered test symbols, `:ms`, the check time,
-`:kind`, the decision (`:subset`, `:every` or `:stuck`). Each definition has its own checks. The entries' times sum to
-`:plan-ms`. Definitions with no stage check in this run have no entry. Both keys are absent when no check ran. The cache
-stores no plan times. One target with `-r run.edn` keeps this report at the top level.
+`:baseline-ms`, the actual elapsed time of the full baseline or reuse step in whole milliseconds, including key
+preparation, file guard snapshots and cache work. Stored test time does not count. `:baseline-reused?` is true when the
+whole record was reused, false after a full baseline. Both keys are absent when every outcome was cached and no baseline
+was needed. The coverage record stays in the cache, outside the EDN report. Each target report has `:prepare-ms` for
+reading its source and building its scope and cache data, and `:load-ms` for loading its namespace when the runner loads
+it, both in whole milliseconds. Its `:plan-ms` map gives each definition's name and the total whole milliseconds of its
+stage checks without a mutation. Its `:plan-stages` map gives each definition a vector in check order. Each entry has
+`:tests`, the ordered test symbols, `:ms`, the check time, `:kind`, the decision (`:subset`, `:every` or `:stuck`). Each
+definition has its own checks. The entries' times sum to `:plan-ms`. Definitions with no stage check in this run have no
+entry. Both keys are absent when no check ran. The cache stores no plan times. One target with `-r run.edn` keeps this
+report at the top level.
 
 With several targets, a path that ends in `.edn` writes one file for the whole run. `:targets` is a vector of the target
 reports in run order, each with its `:target`. A target given twice has two reports. `:totals` sums their counts.
@@ -427,76 +424,41 @@ The key is a hash of:
 A run with the same key reuses each cached outcome, timeouts with or without stuck threads included, and runs only the
 other mutants. `-d` and `-s` runs share one cache. When every mutant in scope of every target is cached under the same
 key, no test runs, the baseline included. If any target needs a baseline, one baseline records the calls for all
-targets, with its unchanged tests reused when possible. Another outcome key makes every mutant run again, but the
-baseline can still reuse tests. `--fresh` runs every mutant and the full baseline again.
+targets. The baseline record can be reused only with an exact key match. `--fresh` runs every mutant and the full
+baseline again.
 
 An outcome found by the second run is cached as that outcome, with its second limit and retry flag. A second timeout is
 cached as a timeout. The hash of the runner's sources changes with the timeout rule, so timeouts cached by an older
 runner cannot skip the second run, also with `--iterate`.
 
-### Incremental baseline
+### Baseline reuse
 
-The cache also keeps `.baseline-<hash>.edn`, one record per coverage key. Targets in one JVM share a record; separate
-target JVMs keep their own records. After a successful write, keep the current record and the seven newest others. Each
-record holds source and test file hashes, the namespace dependency graph, calls by definition, fixture calls, recording
-flags, hooks, test counts, test times and a duration estimate for the default timeout. It covers definitions beyond `-d`
-and `-s`, including helper sources outside the targets.
+The cache keeps `.baseline-<hash>.edn`, one record per baseline key, with at most eight records. After a successful
+write, keep the current record and the seven newest others. A record holds calls by definition, fixture calls, recording
+flags, hooks, test counts, test times, a duration for the default timeout and the guard's write allowances. It records
+all definitions of each target so different `-d` and `-s` selections can reuse it.
 
-The graph reads the `ns` forms of every Clojure file under the hashed source and test paths without evaluating code. It
-includes unloaded namespaces and follows `:require`, `:use`, `:require-macros` (including list and vector prefix specs),
-imports of generated project classes and each `:gen-class :impl-ns`. Only files under `--src-dir` and `--test-dir` enter
-the graph, defaulting to `src` and `test`. Other classpath roots remain resource inputs in the key, even when a `.clj`
-file there contains an `ns` form. Code in another classpath directory is also kept in the key unless that directory is
-explicitly selected as a source or test directory. A changed or new test namespace runs every test again. So does a test
-namespace that requires a changed namespace, directly or through other namespaces, including test namespaces. All other
-tests reuse their calls and times. A changed namespace with no test namespace depending on it reruns no test. Removed
-tests lose their calls and times. Current vars refresh recording flags without running tests, so a new uncalled function
-still reports no coverage.
+The key holds the runner version, normalized classpath, target namespaces, ordered test namespaces, `-a`, `--timeout`
+and the whole hash of every file under the outcome key's source, test and resource paths. This includes `deps.edn`,
+resources and test projects, with the same git ignore rules. A changed byte in any hashed file changes the key.
 
-The coverage key holds the runner sources, classpath, target namespaces, ordered test namespaces, `-a`, `--timeout` and
-all other outcome-key inputs, including `deps.edn`, resources and test projects. Use the same git ignore rules as the
-outcome key. Files that the graph cannot place stay in the key. Editing runner sources while testing the runner itself
-also requires a full baseline.
+With the same key, reuse the whole record and run no baseline tests. Restore the stored test times for planning and the
+stored write allowances for the guard. A mutant can repeat an allowed write only with identical bytes. Otherwise, with
+`--fresh`, or with a missing or invalid record, run every baseline test and store the new record. An unreadable record
+prints a warning and is ignored. A failed write warns and lets the run continue. No dependency analysis or partial
+baseline runs. When every mutant outcome is cached, no baseline record is read or written.
 
-Run the full baseline with no record, a different key, `--fresh`, a removed or renamed namespace, or a changed file that
-the graph cannot place. This includes data or resource files and Clojure files without a readable `ns` form. Additional
-conservative rules apply:
-
-- Scan every Clojure file under the hashed paths, including function bodies, without loading code. A call outside an
-  `ns` form to `require`, `use`, `load`, `load-file`, `load-string`, `requiring-resolve`, `resolve`, `ns-resolve`,
-  `find-var` or `find-ns` requires the full baseline after any change, even when the file with the call is unchanged.
-  Both the stored and current markers count.
-- Tagged literals outside `ns` forms also require the full baseline after any change. The scanner never executes their
-  readers. Changes to `data_readers.clj`, `data_readers.cljc`, or a reader namespace those maps name require the full
-  baseline too.
-- Keep `user.clj` and files containing `defmethod`, `extend`, `extend-type`, `extend-protocol`, `alter-var-root`,
-  `intern` or `set!` in the key. Changing one requires the full baseline, since a registration can affect consumers that
-  never require its namespace. This rule also covers local registrations; it does not try to resolve their targets.
-  Startup files and registrations also require the full baseline after any other code change: an unchanged registration
-  can depend on the changed namespace, while its consumers never require the registration namespace.
-
-Other macros, protocols, literal vars and load-time values follow the namespace graph. The partial baseline must never
-select fewer test calls than a full baseline. When the graph cannot establish a dependency, use the full baseline.
-
-The file guard stores write hashes by test namespace. Reused test namespaces keep their identical-write allowances,
-including an unchanged namespace with only `test-ns-hook`. A namespace that loses its last test and hook loses its old
-allowances. Rerun namespaces lose all old allowances and keep only the writes their current baseline records. Namespace
-fixtures and hooks run with their tests. The merged record supplies the same test planning interface as a full baseline.
-Tests must remain isolated and deterministic as required by ADR 0017, and staged checks still run without a mutation
-before a kill counts.
-
-A failed partial recording restores wrapped vars and runs the full baseline. A stuck partial recording discards the
-record and hands the full baseline and mutation work to fresh JVMs, one per target. An unreadable or invalid record
-prints a warning and is ignored. A failed write warns and lets the run continue. When all outcomes are cached, no
-baseline record is read or written.
+A new JVM after a stuck mutant gets the original baseline target set and every option the key reads, so it can reuse the
+record. The children of `--jvm-per-target` reuse their records on repeated commands too. `--fresh` applies only to the
+first JVM after a stuck mutant. See [ADR 0018](adr/0018-reuse-the-baseline-when-no-file-changed.md).
 
 ### Iterate
 
 `--iterate` needs only the same `-t` namespaces, runner and options. It reuses the killed, timed-out and unviable
-outcomes by place. After a change, it prepares the incremental baseline, and it runs again every other mutant in scope:
-the mutants of the definitions the change touched, and the survivors and no-coverage mutants of the others. A definition
-whose outcomes are all reused shows the tests the baseline saw call it. The cache keeps the test lists the report used,
-so a later run with no baseline still shows them.
+outcomes by place. After a change, it runs the full baseline, and it runs again every other mutant in scope: the mutants
+of the definitions the change touched, and the survivors and no-coverage mutants of the others. A definition whose
+outcomes are all reused shows the tests the baseline saw call it. The cache keeps the test lists the report used, so a
+later run with no baseline still shows them.
 
 On unchanged sources, `--iterate` resumes: it keeps reusing the outcomes it trusts and runs no baseline when nothing is
 left. It marks those outcomes `:trusted?` and drops the name of the test that caught them, and whether only a test of

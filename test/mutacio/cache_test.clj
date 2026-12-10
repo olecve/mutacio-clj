@@ -988,24 +988,21 @@
             (fixtures/write! root (fixtures/project-path n) text))
           (f root #(cache/baseline-inputs root ['mutacio.fixtures.target-test] %)))))))
 
-(deftest baseline-key-keeps-source-hashes-separate
+(deftest baseline-key-changes-with-every-source-byte
   (with-baseline-inputs
     (fn [root inputs]
       (let [before (inputs {})]
         (spit (io/file root (fixtures/project-path 'mutacio.fixtures.target)) "\n; source edit\n" :append true)
         (let [after (inputs {})]
-          (is (= (:key before) (:key after)))
-          (is (not= (:files before) (:files after)))
-          (is (= #{'mutacio.fixtures.target 'mutacio.fixtures.target-test} (set (keys (:namespaces after))))))))))
+          (is (not= (:key before) (:key after))))))))
 
-(deftest baseline-key-keeps-test-hashes-separate
+(deftest baseline-key-changes-with-every-test-byte
   (with-baseline-inputs
     (fn [root inputs]
       (let [before (inputs {})]
         (spit (io/file root (fixtures/project-path 'mutacio.fixtures.target-test)) "\n; test edit\n" :append true)
         (let [after (inputs {})]
-          (is (= (:key before) (:key after)))
-          (is (not= (:files before) (:files after))))))))
+          (is (not= (:key before) (:key after))))))))
 
 (deftest baseline-key-changes-with-resources
   (with-baseline-inputs
@@ -1053,7 +1050,6 @@
 
 (def ^:private saved-baseline
   {:ms 10
-   :namespace-write-hashes {}
    :write-hashes {}
    :covered {:tests {['mutacio.fixtures.target 'label] #{'mutacio.fixtures.target-test/labels}}
              :recorded #{['mutacio.fixtures.target 'label]}
@@ -1078,15 +1074,6 @@
         (spit folder "")
         (let [output (with-out-str (cache/write-baseline! (cache/baseline-file folder {}) (inputs {}) saved-baseline))]
           (is (re-find #"Warning: the cache .* could not be written" output)))))))
-
-(deftest baseline-record-is-discarded-after-a-stuck-partial-run
-  (with-baseline-inputs
-    (fn [root inputs]
-      (let [file (cache/baseline-file (io/file root "cache") {})]
-        (cache/write-baseline! file (inputs {}) saved-baseline)
-        (cache/discard-baseline! file)
-        (is (nil? (cache/read-baseline file)))
-        (is (empty? (with-out-str (cache/discard-baseline! file))))))))
 
 (deftest baseline-record-does-not-overwrite-outcomes-for-namespace-baseline
   (with-baseline-inputs
@@ -1140,33 +1127,8 @@
     (fn [root inputs]
       (let [entry (merge (inputs {}) saved-baseline)
             file (cache/baseline-file root {})]
-        (doseq [[path value] [[[:key] nil] [[:namespaces] nil] [[:namespaces] {"bad" "path"}] [[:namespaces] {'a 1}] [[:namespaces] {'a "path"
-                                                                                                                                     "b" "path"}] [[:namespaces] {'a "path"
-                                                                                                                                                                  'b 1}]
-                              [[:files] nil] [[:files] {:bad "hash"}] [[:files] {"path" 1}] [[:files] {"a" "hash"
-                                                                                                       :b "hash"}] [[:files] {"a" "hash"
-                                                                                                                              "b" 1}]
-                              [[:untracked-loads] []] [[:untracked-loads] #{1}] [[:untracked-loads] #{"path" 1}]
-                              [[:write-hashes] nil] [[:write-hashes] {:bad "hash"}] [[:write-hashes] {"path" 1}] [[:write-hashes] {"a" "hash"
-                                                                                                                                   :b "hash"}] [[:write-hashes] {"a" "hash"
-                                                                                                                                                                 "b" 1}]
-                              [[:file-namespaces] nil] [[:file-namespaces] {1 'a}] [[:file-namespaces] {"path" "a"}]
-                              [[:file-namespaces] {"path" 'a
-                                                   :bad 'b}] [[:file-namespaces] {"path" 'a
-                                                                                  "bad" 1}]
-                              [[:graph] nil] [[:graph] {1 #{}}] [[:graph] {'a []}] [[:graph] {'a #{1}}]
-                              [[:graph] {'a #{}
-                                         :bad #{}}] [[:graph] {'a #{}
-                                                               'b #{1}}] [[:graph] {'a #{'b 1}}]
-                              [[:namespace-write-hashes] nil] [[:namespace-write-hashes] {:bad {}}]
-                              [[:namespace-write-hashes] {'a []}] [[:namespace-write-hashes] {'a {:bad "hash"}}]
-                              [[:namespace-write-hashes] {'a {"path" 1}}] [[:namespace-write-hashes] {'a {}
-                                                                                                      :bad {}}]
-                              [[:namespace-write-hashes] {'a {}
-                                                          'b {"bad" 1}}] [[:namespace-write-hashes] {'a {"path" "hash"
-                                                                                                         :bad "hash"}}]
-                              [[:namespace-write-hashes] {'a {"path" "hash"
-                                                              "bad" 1}}]
+        (doseq [[path value] [[[:key] nil]
+                              [[:write-hashes] nil] [[:write-hashes] {:bad "hash"}] [[:write-hashes] {"path" 1}]
                               [[:ms] "slow"] [[:ms] -1] [[:covered] nil]
                               [[:covered :tests] nil] [[:covered :tests] {'bad #{}}]
                               [[:covered :tests] {['a] #{}}] [[:covered :tests] {['a "b"] #{}}]
@@ -1233,14 +1195,8 @@
   (fixtures/with-temp-dir
     (fn [root]
       (let [file (cache/baseline-file root {})
-            inputs {:key {}
-                    :namespaces {}
-                    :files {}
-                    :file-namespaces {}
-                    :graph {}
-                    :untracked-loads #{}}
+            inputs {:key {}}
             baseline {:ms 0
-                      :namespace-write-hashes {}
                       :write-hashes {}
                       :covered {:tests {}
                                 :recorded #{}
@@ -1251,176 +1207,12 @@
         (cache/write-baseline! file inputs baseline)
         (is (= (merge inputs baseline) (cache/read-baseline file)))))))
 
-(deftest namespace-graph-reads-require-use-and-macro-clauses
+(deftest baseline-key-treats-relative-and-absolute-classpaths-equally
   (with-baseline-inputs
-    (fn [root inputs]
-      (fixtures/write! root "src/graph.clj" "(ns graph (:require a [b :as b] (prefix [c :as c] d)) (:use [e]) (:require-macros [f]))")
-      (is (= '#{a b prefix.c prefix.d e f} (get-in (inputs {}) [:graph 'graph]))))))
-
-(deftest namespace-graph-reads-clojure-reader-conditionals
-  (with-baseline-inputs
-    (fn [root inputs]
-      (fixtures/write! root "src/graph.cljc" "(ns graph (:require #?(:clj [a] :cljs [b]) #?@(:clj [[c] [d]])))")
-      (is (= '#{a c d} (get-in (inputs {}) [:graph 'graph]))))))
-
-(deftest namespace-graph-follows-imports-of-generated-classes
-  (with-baseline-inputs
-    (fn [root inputs]
-      (fixtures/write! root "src/generator.clj" "(ns generator (:gen-class :name project.Generated))")
-      (fixtures/write! root "src/default_generator.clj" "(ns default-generator (:gen-class))")
-      (fixtures/write! root "src/consumer.clj" "(ns consumer (:import (project Generated) default_generator (java.io File)))")
-      (is (= '#{generator default-generator} (get-in (inputs {}) [:graph 'consumer]))))))
-
-(deftest namespace-graph-rejects-unreadable-namespace-forms
-  (with-baseline-inputs
-    (fn [root inputs]
-      (let [before (inputs {})]
-        (fixtures/write! root "src/broken.clj" "(ns broken")
-        (is (not= (:key before) (:key (inputs {}))))))))
-
-(deftest namespace-graph-keeps-unloaded-namespaces
-  (with-baseline-inputs
-    (fn [root inputs]
-      (fixtures/write! root "src/unloaded.clj" "(ns unloaded (:require [mutacio.fixtures.target]))")
-      (is (= '#{mutacio.fixtures.target} (get-in (inputs {}) [:graph 'unloaded]))))))
-
-(deftest namespace-graph-detects-loads-outside-the-namespace-form
-  (doseq [call ["require" "clojure.core/use" "load" "load-file" "load-string"]]
-    (with-baseline-inputs
-      (fn [root inputs]
-        (fixtures/write! root "src/dynamic.clj" (str "(ns dynamic) (do (" call " \"source\"))"))
-        (is (= #{(.getCanonicalPath (io/file root "src/dynamic.clj"))} (:untracked-loads (inputs {}))))))))
-
-(deftest namespace-graph-detects-hidden-dependencies-inside-function-bodies
-  (doseq [call ["require" "clojure.core/use" "load" "load-file" "load-string" "requiring-resolve" "resolve" "ns-resolve" "find-var" "find-ns"]
-          body [(str "(defn f [] (" call " 'a))") (str "(def f #(" call " %))")]]
-    (with-baseline-inputs
-      (fn [root inputs]
-        (fixtures/write! root "src/dynamic.clj" (str "(ns dynamic) " body))
-        (is (= #{(.getCanonicalPath (io/file root "src/dynamic.clj"))} (:untracked-loads (inputs {}))) body)))))
-
-(deftest namespace-graph-does-not-execute-custom-data-readers
-  (with-baseline-inputs
-    (fn [root inputs]
-      (let [reads (atom 0)
+    (fn [_ inputs]
+      (let [cp (System/getProperty "java.class.path")
             before (inputs {})]
-        (fixtures/write! root "src/tagged.clj" "(ns tagged {:value #sample/value 1})")
-        (binding [*data-readers* {'sample/value (fn [x] (swap! reads inc) x)}]
-          (is (not= (:key before) (:key (inputs {})))))
-        (is (zero? @reads))))))
-
-(deftest namespace-graph-rejects-files-with-multiple-namespace-forms
-  (with-baseline-inputs
-    (fn [root inputs]
-      (let [before (inputs {})]
-        (fixtures/write! root "src/multiple.clj" "(ns first-ns) (ns second-ns)")
-        (is (not= (:key before) (:key (inputs {}))))))))
-
-(deftest namespace-graph-does-not-execute-reader-evaluation
-  (with-baseline-inputs
-    (fn [root inputs]
-      (let [output (io/file root "evaluated.txt")
-            before (inputs {})]
-        (fixtures/write! root "src/evaluated.clj" (str "(ns evaluated {:value #=(clojure.core/spit " (pr-str (str output)) " \"executed\")})"))
-        (is (not= (:key before) (:key (inputs {}))))
-        (is (not (.exists output)))))))
-
-(deftest baseline-key-keeps-clojure-test-project-inputs-outside-the-namespace-graph
-  (with-baseline-inputs
-    (fn [root inputs]
-      (fixtures/write! root "test-projects/input.clj" "(ns input)")
-      (let [before (inputs {})]
-        (fixtures/write! root "test-projects/input.clj" "(ns input) ; edited")
-        (is (not= (:key before) (:key (inputs {}))))))))
-
-(deftest namespace-graph-keeps-every-generated-class
-  (with-baseline-inputs
-    (fn [root inputs]
-      (fixtures/write! root "src/generator.clj" "(ns generator (:gen-class :name project.First) (:gen-class :name \"project.Second\"))")
-      (fixtures/write! root "src/consumer.clj" "(ns consumer (:import project.Second))")
-      (is (= '#{generator} (get-in (inputs {}) [:graph 'consumer]))))))
-
-(deftest namespace-graph-expands-vector-prefixes-and-keeps-plain-libspecs
-  (with-baseline-inputs
-    (fn [root inputs]
-      (fixtures/write! root "src/graph.clj" "(ns graph (:require [project [routing :as routing] helpers] [alone] [plain :as plain] (other [nested :refer [f]] child)))")
-      (is (= '#{project.routing project.helpers alone plain other.nested other.child} (get-in (inputs {}) [:graph 'graph]))))))
-
-(deftest namespace-graph-follows-the-implementation-of-every-generated-class
-  (with-baseline-inputs
-    (fn [root inputs]
-      (fixtures/write! root "src/generator.clj" "(ns generator (:gen-class :name project.First :impl-ns project.first) (:gen-class :name project.Second :impl-ns project.second))")
-      (is (= '#{project.first project.second} (get-in (inputs {}) [:graph 'generator]))))))
-
-(deftest baseline-key-keeps-clojure-resources-on-the-classpath
-  (with-baseline-inputs
-    (fn [root inputs]
-      (let [cp (System/getProperty "java.class.path")]
-        (fixtures/write! root "resources/template.clj" "(ns template) :before")
         (try
-          (System/setProperty "java.class.path" (str cp java.io.File/pathSeparator (io/file root "resources")))
-          (let [before (inputs {})]
-            (fixtures/write! root "resources/template.clj" "(ns template) :after")
-            (is (not= (:key before) (:key (inputs {}))))
-            (is (not (contains? (:namespaces before) 'template))))
+          (System/setProperty "java.class.path" (str/join java.io.File/pathSeparator (map #(.getCanonicalPath (io/file %)) (str/split cp (re-pattern java.io.File/pathSeparator)))))
+          (is (= (:key before) (:key (inputs {}))))
           (finally (System/setProperty "java.class.path" cp)))))))
-
-(deftest namespace-graph-uses-explicit-code-directories
-  (with-baseline-inputs
-    (fn [root inputs]
-      (fixtures/write! root "dev/helper.clj" "(ns helper)")
-      (fixtures/write! root "test-projects/checks/check.clj" "(ns check (:require helper))")
-      (let [options {:src-dir ["dev"]
-                     :test-dir ["test-projects/checks"]}
-            before (inputs options)]
-        (fixtures/write! root "dev/helper.clj" "(ns helper) ; changed")
-        (is (= (:key before) (:key (inputs options))))
-        (is (= '#{helper check} (set (keys (:namespaces before)))))
-        (is (= '#{helper} (get-in before [:graph 'check])))
-        (is (= (:key (inputs options)) (:key (inputs {:src-dir [(str (io/file root "dev"))]
-                                                      :test-dir [(str (io/file root "test-projects/checks"))]}))))))))
-
-(deftest namespace-graph-detects-reader-tags-without-calling-the-reader
-  (with-baseline-inputs
-    (fn [root inputs]
-      (let [reads (atom 0)]
-        (fixtures/write! root "src/tagged.clj" "(ns tagged) (def value #sample/value 1)")
-        (binding [*data-readers* {'sample/value (fn [x] (swap! reads inc) x)}]
-          (is (= #{(.getCanonicalPath (io/file root "src/tagged.clj"))} (:untracked-loads (inputs {})))))
-        (is (zero? @reads))))))
-
-(deftest baseline-key-keeps-reader-implementations-and-mappings
-  (doseq [mapping ["data_readers.clj" "data_readers.cljc"]]
-    (with-baseline-inputs
-      (fn [root inputs]
-        (fixtures/write! root (str "src/" mapping) "{sample/value reader/expand}")
-        (fixtures/write! root "src/reader.clj" "(ns reader) (defn expand [x] x)")
-        (let [before (inputs {})]
-          (fixtures/write! root "src/reader.clj" "(ns reader) (defn expand [x] [x])")
-          (is (not= (:key before) (:key (inputs {})))))
-        (let [before (inputs {})]
-          (fixtures/write! root (str "src/" mapping) "{sample/value reader/other}")
-          (is (not= (:key before) (:key (inputs {})))))))))
-
-(deftest baseline-key-keeps-startup-files-and-registration-code
-  (doseq [form ["(defmethod other/route :key [] :value)" "(extend Other Protocol {})" "(extend-type Other Protocol)" "(extend-protocol Protocol Other)" "(alter-var-root #'other/value inc)" "(intern 'other 'value 1)" "(set! other/value 1)" "(defn register [] (clojure.core/alter-var-root #'other/value inc))"]]
-    (with-baseline-inputs
-      (fn [root inputs]
-        (fixtures/write! root "src/registration.clj" (str "(ns registration) " form))
-        (is (contains? (:untracked-loads (inputs {})) (.getCanonicalPath (io/file root "src/registration.clj"))) form)
-        (let [before (inputs {})]
-          (fixtures/write! root "src/registration.clj" "(ns registration)")
-          (is (not= (:key before) (:key (inputs {}))) form)))))
-  (with-baseline-inputs
-    (fn [root inputs]
-      (fixtures/write! root "src/user.clj" "(ns user) (def route :g)")
-      (is (contains? (:untracked-loads (inputs {})) (.getCanonicalPath (io/file root "src/user.clj"))))
-      (let [before (inputs {})]
-        (fixtures/write! root "src/user.clj" "(ns user) (def route :f)")
-        (is (not= (:key before) (:key (inputs {}))))))))
-
-(deftest namespace-graph-scans-hidden-loads-outside-code-directories
-  (with-baseline-inputs
-    (fn [root inputs]
-      (fixtures/write! root "resources/startup.clj" "(require 'hidden)")
-      (is (= #{(.getCanonicalPath (io/file root "resources/startup.clj"))} (:untracked-loads (inputs {})))))))
