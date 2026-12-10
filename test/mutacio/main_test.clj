@@ -1039,6 +1039,11 @@
                               "-agentpath:/jdk/lib/libjdwp.so=transport=dt_socket,address=5005"
                               "-agentpath:/opt/profiler/libprofiler.so=port=5005"]))))
 
+(deftest jvm-options-leave-out-the-runner-properties
+  (is (= ["-Dapp.env=test" "-Dmutacio-other=1" "-Xmx1g"]
+         (mutate/jvm-options ["-Dapp.env=test" "-Dmutacio.child=true" "-Dmutacio.tests-selected=true"
+                              "-Dmutacio.baseline-targets=[a b]" "-Dmutacio-other=1" "-Xmx1g"]))))
+
 (deftest absolute-classpath-works-from-any-folder
   (let [sep File/pathSeparator
         root (.getAbsolutePath (io/file "/lib.jar"))]
