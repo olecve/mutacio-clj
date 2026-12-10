@@ -1,12 +1,13 @@
 ---
 id: MC-0100
 title: "Keep the parent's runner properties out of a child JVM"
-status: Review
+status: Done
 labels: ["run", "bug"]
 priority: high
 created_date: "2026-12-10"
 updated_date: "2026-12-10"
-references: ["https://github.com/olecve/mutacio-clj/actions/runs/48554330065"]
+references:
+  ["https://github.com/olecve/mutacio-clj/actions/runs/48554330065", "https://github.com/olecve/mutacio-clj/pull/48"]
 ---
 
 ## Description
