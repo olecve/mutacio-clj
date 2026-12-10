@@ -1,11 +1,11 @@
 ---
 id: MC-0074
 title: "Reuse the record of test calls across runs"
-status: Review
+status: Done
 labels: ["cache", "run"]
 created_date: "2026-12-04"
 updated_date: "2026-12-10"
-references: []
+references: ["https://github.com/olecve/mutacio-clj/pull/47"]
 ---
 
 ## Description
