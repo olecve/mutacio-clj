@@ -75,7 +75,8 @@ clojure -M:test:mutate my.app.core --test-dir spec --test-regex '-spec$'
 A namespace whose `ns` form has `{:mutate/skip "REASON"}` is left out of a run that names no target, as
 [the guide](docs/mutation-testing.md#run-the-whole-project) shows. The run exits 1 when a planted bug survived or no
 test reached it, 2 when it cannot start or stops early, and 0 otherwise. Add `.mutate-cache/` and `.mutate-applied.edn`
-to your `.gitignore`.
+to your `.gitignore`. To check the whole project each night in CI, copy the workflow in
+[the guide](docs/mutation-testing.md#run-it-each-night).
 
 ## Close a gap
 

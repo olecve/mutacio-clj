@@ -346,6 +346,89 @@ Skipped my.app.server: starts a real server on a port
 A run that names `my.app.server` still runs it, so `-d` can check one of its functions.
 [ADR 0010](adr/0010-run-several-targets-in-one-command.md) explains why the targets share one JVM.
 
+## Run it each night
+
+A run of the whole project can take from minutes to an hour, too long for each pull request. Run it each night in CI
+instead: a survivor, a timeout or a slower run shows the next morning. This GitHub Actions workflow does it for a
+project with the `:mutate` alias of [Run it](#run-it). Save it as `.github/workflows/mutation.yml`:
+
+```yaml
+name: Nightly mutation check
+
+on:
+  schedule:
+    - cron: "17 3 * * *" # each night at 03:17 UTC
+  workflow_dispatch: # and from the Actions page
+
+concurrency:
+  group: mutation
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  mutate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: 21
+
+      - uses: DeLaGuardo/setup-clojure@13.7.0
+        with:
+          cli: 1.12.8.1686 # a fixed version, so the cache below stays complete
+
+      - uses: actions/cache@v6
+        with:
+          path: |
+            ~/.m2/repository
+            ~/.gitlibs
+          key: deps-${{ hashFiles('deps.edn', '.github/workflows/*.yml') }}
+          restore-keys: deps-
+
+      - run: clojure -P -M:test:mutate # fetch the dependencies once, so the cache holds them
+
+      - name: Run the mutation check
+        id: mutate
+        run: |
+          set +e
+          clojure -M:test:mutate -r mutation/run.edn --html mutation/pages
+          echo "exit=$?" >> "$GITHUB_OUTPUT"
+
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: mutation-reports
+          path: mutation/
+          retention-days: 30
+
+      - name: Fail on a survivor or an early stop
+        if: steps.mutate.outputs.exit != '0'
+        run: |
+          echo "The run ended with exit code ${{ steps.mutate.outputs.exit }}: 1 for a survivor, 2 for an early stop."
+          exit 1
+```
+
+- **What it checks:** every namespace under `src/`, except those with `:mutate/skip`. Name targets or add `--src-dir` as
+  in [Run the whole project](#run-the-whole-project) to change that.
+- **Each run starts fresh.** CI keeps no `.mutate-cache/` between runs, so every mutant and the baseline run again.
+- **Where to look:** a failed run sends GitHub's mail. The log lists the survivors of each target, and the artifact
+  `mutation-reports` holds `run.edn` and a page for each target.
+- **The time:** `run.edn` has `:duration-ms`, `:baseline-ms` and `:jvms` for each target, so a slower run shows where
+  its time went. See [the reference](reference.md) for every key.
+- **A long run:** raise `timeout-minutes`. A target that stops early, such as after a file change, makes the job fail
+  with exit 2.
+- **A quiet repository:** GitHub turns a schedule off after 60 days with no activity in the repository. Turn it on again
+  on the Actions page.
+
+The runner checks its own code this way each night. Its workflow, `.github/workflows/nightly.yml`, also skips a night
+when `main` did not change and writes a table of the survivors and times to the job summary.
+
 ## Skip a harmless planted bug
 
 When a planted bug behaves the same as the original in every case, no test can catch it. First see if the code can be
