@@ -3889,6 +3889,28 @@
       (is (= (when targets [(str "-Dmutacio.baseline-targets=" (pr-str targets))])
              (seq (filter #(str/starts-with? % "-Dmutacio.baseline-targets=") @command)))))))
 
+(deftest mutate-keeps-the-given-baseline-command-or-makes-one-for-fresh
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [file (io/file dir "source.clj")]
+        (spit file "(ns source)")
+        (doseq [[options check] [[{:baseline-command "given"} #(= "given" %)]
+                                 [{:baseline-command "given"
+                                   :fresh true} #(= "given" %)]
+                                 [{:fresh true} #(and (string? %) (not= "given" %))]
+                                 [{} nil?]]]
+          (let [seen (atom [])]
+            (with-redefs [mutate/source-file (constantly file)
+                          mutate/load-namespaces (fn [& _])
+                          mutate/prepare-source (fn [& _] {})
+                          mutate/mutate-source (fn [_ _ _ _ options]
+                                                 (swap! seen conj (:baseline-command options))
+                                                 {:totals (totals-of 0 0 0)})]
+              (with-out-str
+                (is (= 0 (mutate/mutate '[a] [] options)))))
+            (is (= 1 (count @seen)))
+            (is (check (first @seen)) (str "options " options))))))))
+
 (deftest run-child-passes-the-baseline-command-property-only-when-present
   (doseq [command-id [nil "command-id"]]
     (let [command (atom nil)]
