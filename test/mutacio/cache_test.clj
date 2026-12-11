@@ -1051,6 +1051,8 @@
 (def ^:private saved-baseline
   {:ms 10
    :write-hashes {}
+   :created-folders #{}
+   :guarded? false
    :covered {:tests {['mutacio.fixtures.target 'label] #{'mutacio.fixtures.target-test/labels}}
              :recorded #{['mutacio.fixtures.target 'label]}
              :reached-outside #{}
@@ -1123,12 +1125,23 @@
         (cache/write-baseline! file (inputs {}) baseline)
         (is (= (:write-hashes baseline) (:write-hashes (cache/read-baseline file))))))))
 
+(deftest baseline-record-preserves-created-folders-and-the-guard-status
+  (with-baseline-inputs
+    (fn [root inputs]
+      (let [file (cache/baseline-file root {})
+            baseline (assoc saved-baseline :created-folders #{"resources/generated/"} :guarded? true)]
+        (cache/write-baseline! file (inputs {}) baseline)
+        (is (= (:created-folders baseline) (:created-folders (cache/read-baseline file))))
+        (is (true? (:guarded? (cache/read-baseline file))))))))
+
 (deftest invalid-baseline-records-are-rejected
   (with-baseline-inputs
     (fn [root inputs]
       (let [entry (merge (inputs {}) saved-baseline)
             file (cache/baseline-file root {})]
         (doseq [[path value] [[[:key] nil]
+                              [[:created-folders] nil] [[:created-folders] []] [[:created-folders] #{:bad}]
+                              [[:guarded?] nil] [[:guarded?] :yes]
                               [[:write-hashes] nil] [[:write-hashes] {:bad "hash"}] [[:write-hashes] {"path" 1}]
                               [[:ms] "slow"] [[:ms] -1] [[:covered] nil]
                               [[:covered :tests] nil] [[:covered :tests] {'bad #{}}]
@@ -1199,6 +1212,8 @@
             inputs {:key {}}
             baseline {:ms 0
                       :write-hashes {}
+                      :created-folders #{}
+                      :guarded? false
                       :covered {:tests {}
                                 :recorded #{}
                                 :reached-outside #{}

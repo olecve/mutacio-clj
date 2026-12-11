@@ -163,6 +163,11 @@
   [root hashes]
   (every? (fn [[path hash]] (= hash (content-hash root path))) hashes))
 
+(defn created-folders-exist?
+  "Return true when every folder that the baseline created is still a folder, without following links."
+  [root folders]
+  (every? #(some-> (file-attributes (.resolve (root-path root) ^String %)) .isDirectory) folders))
+
 (defn changes
   "Return the files that snapshot `after` adds, changes or deletes against `before`, sorted, as [path change] pairs.
 
@@ -199,6 +204,8 @@
    :rules (atom (skip-rules skipped))
    :git? git?
    :files (atom after)
+   :created-folders (into #{} (keep (fn [[path kind]]
+                                      (when (and (= :folder kind) (not (contains? before path))) path))) after)
    :hashes (into {}
                  (keep (fn [[path change]]
                          (when-not (= :deleted change)

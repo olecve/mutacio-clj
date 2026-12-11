@@ -95,7 +95,7 @@
 
 (defn- shared-baseline
   "Reuse an exact baseline record, or run every test and store the calls, times and write allowances."
-  [targets test-nss {:keys [timeout guard-root cache cache-dir fresh baseline-targets]
+  [targets test-nss {:keys [timeout guard-root cache cache-dir fresh baseline-targets baseline-refreshed?]
                      :as options}]
   (let [baseline-start (System/nanoTime)
         cache-root (or cache-dir (some-> cache :file io/file .getParentFile))
@@ -103,10 +103,12 @@
                 (reusable-baseline (or baseline-targets (keys targets)) test-nss
                                    {:cache-root cache-root
                                     :root (or (:root cache) guard-root ".")
-                                    :fresh fresh} options))
+                                    :fresh (and fresh (not baseline-refreshed?))} options))
         write-check (when-let [old (:old state)]
                       (let [started (System/nanoTime)]
-                        {:matches? (guard/write-hashes-match? (or guard-root (:root cache) ".") (:write-hashes old))
+                        {:matches? (and (or (not guard-root) (:guarded? old))
+                                        (guard/write-hashes-match? (or guard-root (:root cache) ".") (:write-hashes old))
+                                        (guard/created-folders-exist? (or guard-root (:root cache) ".") (:created-folders old)))
                          :ms (Math/round (/ (- (System/nanoTime) started) 1e6))}))
         old (when (:matches? write-check) (:old state))
         reused? (some? old)
@@ -129,7 +131,9 @@
                      (let [skipped (guard/with-ignored never-entered git-ignored)
                            current (guard/start guard-root skipped before-baseline (guard/snapshot guard-root skipped) (some? git-ignored))]
                        (if reused? (update current :hashes merge (:write-hashes old)) current)))
-        baseline (assoc baseline :write-hashes (:hashes file-guard {}))
+        baseline (assoc baseline :write-hashes (:hashes file-guard {})
+                        :created-folders (:created-folders file-guard #{})
+                        :guarded? (some? file-guard))
         _ (when (and state (not reused?)) (cache/write-baseline! (:file state) (:inputs state) baseline))
         baseline-ms (Math/round (/ (- (System/nanoTime) baseline-start) 1e6))
         _ (when retry-note (println retry-note))
@@ -421,6 +425,7 @@
                                       (reset! handoff-guard (some-> (:guard baseline-result) guard/reference)))
                                   in-children? (some? handoff-mutant)
                                   child-options (cond-> (assoc options
+                                                               :baseline-refreshed? (some? baseline-result)
                                                                :defs (:defs job-options)
                                                                :report (:report job-options)
                                                                :html (:html job-options)
@@ -566,10 +571,11 @@
   [[exit-wait-ms]] after the child ended, the run goes on without the rest of it. A JVM that
   cannot start stops the run with a setup error. When this JVM ends first, such as on Ctrl-C, the
   child ends with it."
-  [{:keys [java jvm-options classpath dir cache-dir baseline-targets]} args ^File report]
+  [{:keys [java jvm-options classpath dir cache-dir baseline-targets baseline-refreshed?]} args ^File report]
   (let [command (concat [java] jvm-options encoding-options child-options
                         (when cache-dir [(str "-Dmutacio.cache-dir=" (.getCanonicalPath (io/file cache-dir)))])
                         (when baseline-targets [(str "-Dmutacio.baseline-targets=" (pr-str baseline-targets))])
+                        (when baseline-refreshed? ["-Dmutacio.baseline-refreshed=true"])
                         ["-cp" classpath "clojure.main" "-m" "mutacio.main"]
                         args)
         process (try
@@ -650,7 +656,8 @@
     ; a report left from an earlier run would hide a child that wrote none
     (when (and (.exists report-file) (not (.delete report-file)))
       (throw (error/setup-error (str "Could not delete the report of an earlier run, " report-file "."))))
-    (let [{:keys [exit ended?]} (run-child (assoc jvm :cache-dir cache-dir :baseline-targets (:baseline-targets options))
+    (let [{:keys [exit ended?]} (run-child (assoc jvm :cache-dir cache-dir :baseline-targets (:baseline-targets options)
+                                                  :baseline-refreshed? (:baseline-refreshed? options))
                                            (child-args target test-nss options (.getAbsolutePath report-file))
                                            report-file)
           result (read-report report-file)
@@ -725,7 +732,7 @@
             jvms (into jvms (:jvms summary))
             no-progress? (and (stuck-stop? summary) (= (:stuck-mutant summary) (peek restarts)))]
         (if (and (stuck-stop? summary) (not no-progress?) (< (count restarts) max-target-restarts))
-          (recur (update (mutate-in-child jvm target test-nss (dissoc options :fresh) one-target?) :jvms (fn [entries] (mapv #(assoc % :start :stuck-mutant) entries)))
+          (recur (update (mutate-in-child jvm target test-nss (assoc (dissoc options :fresh) :baseline-refreshed? true) one-target?) :jvms (fn [entries] (mapv #(assoc % :start :stuck-mutant) entries)))
                  (conj restarts (:stuck-mutant summary))
                  jvms)
           (let [; Parent checks belong to the first JVM; child wall times already include the wait.
@@ -749,11 +756,14 @@
   (let [started (Instant/now)
         one-target? (= 1 (count targets))
         combined-report (combined-report-path (:report options) one-target?)
-        options (cond-> options combined-report (dissoc :report))
+        options (cond-> (assoc options :baseline-targets (or (:baseline-targets options) (vec (distinct targets))))
+                  combined-report (dissoc :report))
         summaries (reduce (fn [done target]
                             (let [summary (resume-target jvm target test-nss
-                                                         (assoc options :defs (concat (:defs options)
-                                                                                      (get (:defs-by-target options) target)))
+                                                         (assoc options :baseline-refreshed? (or (:baseline-refreshed? options)
+                                                                                                 (some #(some? (:baseline-ms (second %))) done))
+                                                                :defs (concat (:defs options)
+                                                                              (get (:defs-by-target options) target)))
                                                          one-target? nil)
                                   done (conj done [target summary])]
                               (if (= :files-changed (:stop-reason summary))
@@ -987,10 +997,11 @@
   before any other argument is checked.
 
   `jvm` says what [[-main]] reads from the JVM's system properties: `in-child?` for a JVM that a run
-  started, and `tests-selected?` when its parent chose the test namespaces. A test that calls this
+  started, `tests-selected?` when its parent chose the test namespaces, and `baseline-refreshed?`
+  when this command already recorded its baseline. A test that calls this
   function in such a JVM does not take them on."
   ([args kept cache-dir] (run-cli args kept cache-dir {}))
-  ([args kept cache-dir {:keys [in-child? tests-selected? baseline-targets]}]
+  ([args kept cache-dir {:keys [in-child? tests-selected? baseline-targets baseline-refreshed?]}]
    (let [{:keys [options arguments errors summary]} (cli/parse-opts args cli-options)
         ;; The raw arguments also count, so help wins over an option that takes "--help" as its value.
          help? (or (:help options) (some #{"-h" "--help"} args))
@@ -1027,6 +1038,7 @@
                                     :iterate (:iterate options)
                                     :cache-dir cache-dir
                                     :in-child? (boolean in-child?)
+                                    :baseline-refreshed? baseline-refreshed?
                                     :baseline-targets baseline-targets}]
                    (if (:jvm-per-target options)
                      (mutate-in-children (this-jvm) targets test-nss run-options)
@@ -1043,4 +1055,5 @@
   (System/exit (run-cli args apply/applied-file (System/getProperty "mutacio.cache-dir" cache/default-dir)
                         {:in-child? (Boolean/getBoolean "mutacio.child")
                          :tests-selected? (Boolean/getBoolean "mutacio.tests-selected")
+                         :baseline-refreshed? (Boolean/getBoolean "mutacio.baseline-refreshed")
                          :baseline-targets (some-> (System/getProperty "mutacio.baseline-targets") edn/read-string)})))
