@@ -58,9 +58,11 @@ jobs:
           key: deps-${{ hashFiles('deps.edn', '.github/workflows/*.yml') }}
           restore-keys: deps-
 
-      # Fetch every alias once, so that a cache miss saves all of them and later runs download nothing.
-      - if: steps.changed.outputs.run == 'true'
-        run: clojure -P -M:test:mutate:cljfmt:clj-kondo
+      # Fetch every alias once, so that a cache miss saves all of them and later runs download nothing. Maven Central
+      # sometimes answers 429 Too Many Requests, so try again after a wait.
+      - name: Fetch the dependencies
+        if: steps.changed.outputs.run == 'true'
+        run: for i in 1 2 3; do clojure -P -M:test:mutate:cljfmt:clj-kondo && exit 0; sleep 30; done; exit 1
 
       - name: Run the full mutation check
         id: mutate

@@ -391,7 +391,9 @@ jobs:
           key: deps-${{ hashFiles('deps.edn', '.github/workflows/*.yml') }}
           restore-keys: deps-
 
-      - run: clojure -P -M:test:mutate # fetch the dependencies once, so the cache holds them
+      # Fetch the dependencies once, so the cache holds them. Try again after a 429 from Maven Central.
+      - name: Fetch the dependencies
+        run: for i in 1 2 3; do clojure -P -M:test:mutate && exit 0; sleep 30; done; exit 1
 
       - name: Run the mutation check
         id: mutate
