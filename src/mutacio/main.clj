@@ -282,7 +282,7 @@
     (cache/finish! store (into {} (map (juxt (comp places :id) :outcome)) (:mutants summary)) report-plans)
     (let [summary (-> summary
                       (report/with-duration started)
-                      (update :duration-ms + (or setup-ms 0))
+                      (cond-> setup-ms (update :duration-ms + setup-ms))
                       (with-jvm :first))]
       (when-not defer-output?
         (write-target-report summary options))
