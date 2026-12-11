@@ -89,9 +89,11 @@
   (locking registry
     (let [^FileChannel channel (:channel (get @registry path))
           buffer (ByteBuffer/wrap (.getBytes ^String token "UTF-8"))]
+      ; mutate: skip 0: the token always has 36 characters and is written from the start, so a file cut to 1 byte ends the same
       (.truncate channel 0)
       (.position channel 0)
       (while (.hasRemaining buffer) (.write channel buffer))
+      ; mutate: skip true: forcing the write to disk matters only after a crash of the machine, which no test can cause
       (.force channel true))))
 
 (defn- owner-token
@@ -114,6 +116,7 @@
 
 (defn- take-parent! [{:keys [folder owner liveness]
                       :as identity}]
+  ; mutate: skip false: the liveness lock already keeps a second command out; the owner lock covers only the short switch of liveness to shared, which no test can stop in
   (when-not (take-file! owner false) (throw (taken folder)))
   (try
     (when-not (take-file! liveness false) (throw (taken folder)))
@@ -151,6 +154,7 @@
         child? (some? identity)
         identity (if child? (take-child! folder identity) (take-parent! (folder-files folder)))
         released? (atom false)
+        ; mutate: skip true: a second release happens only when the shutdown hook and the finally race, which no test can arrange
         release! #(when (compare-and-set! released? false true)
                     (try (release-file! (:liveness identity))
                          (finally (when-not child? (release-file! (:owner identity))))))

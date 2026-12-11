@@ -312,6 +312,22 @@
     (is (.waitFor process 20 TimeUnit/SECONDS))
     (is (= 0 (:exit (command ["--help"]))))))
 
+(deftest a-child-joins-a-run-whose-owner-is-another-process
+  (let [process (spawn "hold" *root*)
+        files (@#'lock/folder-files (.getCanonicalPath *project*))]
+    (await-file (io/file *root* "ready"))
+    (let [identity (assoc files :token (slurp (:owner files)))]
+      (is (= :joined (lock/with-folder *project* identity (constantly :joined)))))
+    (spit (io/file *root* "release") "release")
+    (is (.waitFor process 20 TimeUnit/SECONDS))))
+
+(deftest a-child-cannot-join-with-the-identity-of-another-folder
+  (let [other (doto (io/file *root* "other") .mkdir)]
+    (lock/with-folder other nil
+      (fn [{:keys [identity]}]
+        (is (thrown-with-msg? Exception #"no valid folder lock identity"
+                              (lock/with-folder *project* identity (constantly :joined))))))))
+
 (deftest child-keeps-folder-taken-after-parent-is-killed
   (let [control (doto (io/file *root* "control") .mkdir)
         _ (.mkdir (io/file control "parent"))
