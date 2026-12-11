@@ -1,11 +1,11 @@
 ---
 id: MC-0096
 title: "Count every JVM of a target in its time"
-status: Review
+status: Done
 labels: ["report"]
 created_date: "2026-12-10"
 updated_date: "2026-12-10"
-references: []
+references: ["https://github.com/olecve/mutacio-clj/pull/49"]
 ---
 
 ## Description
