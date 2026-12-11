@@ -1,13 +1,13 @@
 ---
 id: MC-0104
 title: "Record the baseline in jobs and merge the records"
-status: Review
+status: Done
 labels: ["run", "cache", "tests"]
 milestone: m-0
 dependencies: ["MC-0060", "MC-0054"]
 created_date: "2026-12-11"
 updated_date: "2026-12-11"
-references: []
+references: ["https://github.com/olecve/mutacio-clj/pull/55"]
 ---
 
 ## Description
