@@ -952,7 +952,7 @@
                                   (is (= #{:definitions :not-mutated :loaded-once :const-defs :other-forms :unreached
                                            :not-covered :note :tests-run :totals :score :covered-score :mutants :ignored
                                            :stopped :target :tests :since :exit :duration-ms :baseline-ms :test-namespace-ms
-                                           :restarts :jvms :prepare-ms :load-ms :plan-ms :plan-stages :baseline-reused?}
+                                           :restarts :jvms :prepare-ms :load-ms :test-load-ms :plan-ms :plan-stages :baseline-reused? :baseline-stages :baseline-recording-stages}
                                          (set (keys summary))))
                                   (is (= 'mutacio.fixtures.target (:target summary)))
                                   (is (= '[mutacio.fixtures.other-test mutacio.fixtures.target-test] (:tests summary)))
@@ -1470,7 +1470,7 @@
 
 (defn- without-times [summary]
   (-> summary
-      (dissoc :duration-ms :jvms :baseline-ms :baseline-reused? :test-namespace-ms :plan-ms :plan-stages :prepare-ms :load-ms)
+      (dissoc :duration-ms :jvms :baseline-ms :baseline-reused? :test-namespace-ms :plan-ms :plan-stages :prepare-ms :load-ms :test-load-ms :baseline-stages :baseline-recording-stages)
       (update :mutants (partial mapv #(dissoc % :ms)))))
 
 (defn- without-progress [summary]
@@ -2933,6 +2933,7 @@
                                  (is (= 1 code) output)
                                  (is (nat-int? (:prepare-ms written)))
                                  (is (nat-int? (:load-ms written)))
+                                 (is (nat-int? (:test-load-ms written)))
                                  (is (not (contains? written :plan-ms)))))))))))
 
 (deftest preparation-time-includes-reading-the-source
@@ -4041,3 +4042,56 @@
                 (is (.isFile report))
                 (is (not= (io/file cache-dir "reports" "a.edn") report))
                 (.delete report)))))))))
+
+(deftest baseline-stages-account-for-a-real-run
+  (with-baseline-project
+    (fn [root run]
+      (let [{:keys [reports]} (run {})]
+        (doseq [{:keys [baseline-ms baseline-stages baseline-recording-stages]} reports]
+          (is (= #{:cache-key-ms :guard-snapshot-ms :record-targets-ms :var-snapshot-ms :recording-ms :git-ignored-ms :guard-start-ms :cache-write-ms :other-ms} (set (keys baseline-stages))))
+          (is (every? nat-int? (vals baseline-stages)))
+          (is (= baseline-ms (reduce + (vals baseline-stages))))
+          (is (= #{:wrap-ms :tests-ms :fixtures-and-test-overhead-ms :unwrap-ms :other-ms} (set (keys baseline-recording-stages))))
+          (is (every? nat-int? (vals baseline-recording-stages)))
+          (is (= (:recording-ms baseline-stages) (reduce + (vals baseline-recording-stages)))))
+        (doseq [file (file-seq (io/file root "cache"))
+                :when (and (.isFile file) (str/ends-with? (.getName file) ".edn"))
+                entry (filter map? (tree-seq coll? seq (edn/read-string (slurp file))))]
+          (is (not-any? #(contains? entry %) [:baseline-stages :baseline-recording-stages :recording-stages :test-load-ms])))))))
+
+(deftest reused-baseline-stages-account-only-for-reuse
+  (with-baseline-project
+    (fn [root run]
+      (run {})
+      (forget-baseline-outcomes! root)
+      (let [{:keys [reports]} (run {})]
+        (doseq [{:keys [baseline-ms baseline-reused? baseline-stages baseline-recording-stages]} reports]
+          (is (true? baseline-reused?))
+          (is (= #{:cache-key-ms :write-check-ms :guard-snapshot-ms :git-ignored-ms :guard-start-ms :other-ms} (set (keys baseline-stages))))
+          (is (every? nat-int? (vals baseline-stages)))
+          (is (= baseline-ms (reduce + (vals baseline-stages))))
+          (is (nil? baseline-recording-stages)))))))
+
+(deftest test-namespace-loading-has-its-own-time
+  (let [loaded (with-redefs [require (fn [ns-sym] (when (= 'my.app-test ns-sym) (Thread/sleep 60)))]
+                 (mutate/load-namespaces '[my.app] '[my.app-test]))]
+    (is (<= 60 (:test-load-ms loaded)))
+    (is (< (get loaded 'my.app) (:test-load-ms loaded)))))
+
+(deftest baseline-stages-attribute-the-guard-git-and-cache-work
+  (with-baseline-project
+    (fn [_ run]
+      (let [snapshot guard/snapshot
+            start guard/start
+            ignored-paths git/ignored-paths
+            write-baseline! cache/write-baseline!
+            {:keys [reports]} (with-redefs [guard/snapshot (fn [& args] (Thread/sleep 20) (apply snapshot args))
+                                            guard/start (fn [& args] (Thread/sleep 20) (apply start args))
+                                            git/ignored-paths (fn [& args] (Thread/sleep 20) (apply ignored-paths args))
+                                            cache/write-baseline! (fn [& args] (Thread/sleep 20) (apply write-baseline! args))]
+                                (run {}))]
+        (doseq [{:keys [baseline-stages]} reports]
+          (is (<= 20 (:guard-snapshot-ms baseline-stages)))
+          (is (<= 20 (:git-ignored-ms baseline-stages)))
+          (is (<= 40 (:guard-start-ms baseline-stages)))
+          (is (<= 20 (:cache-write-ms baseline-stages))))))))
