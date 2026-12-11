@@ -50,9 +50,9 @@
       (doseq [[target {:keys [id]}] far]
         (println (str "- `" target "` `" id "`")))))
   (println "\n### Where the time went\n")
-  (println (row ["Target" "Total" "JVMs" "All baselines" "Plan checks" "Mutants" "Other" "Prepare" "Load" "Baseline" "Write check" "Reused"]))
-  (println (row (repeat 12 "---")))
-  (doseq [{:keys [target duration-ms jvms plan-ms mutants prepare-ms load-ms baseline-ms baseline-write-check-ms baseline-reused?]} targets]
+  (println (row ["Target" "Total" "JVMs" "All baselines" "Plan checks" "Mutants" "Other" "Prepare" "Load" "Baseline" "Write check" "Reused" "Test load" "Baseline key" "Snapshot" "Git ignored" "Capture scan" "Recording" "Wrap" "Tests" "Fixtures/overhead" "Unwrap" "Guard start" "Cache write" "Plain" "Baseline other"]))
+  (println (row (repeat 26 "---")))
+  (doseq [{:keys [target duration-ms jvms plan-ms mutants prepare-ms load-ms baseline-ms baseline-write-check-ms baseline-reused? test-load-ms baseline-stages baseline-recording-stages]} targets]
     (let [plans (reduce + 0 (vals plan-ms))
           mutant-ms (reduce + 0 (keep :ms mutants))
           baselines (if (some? jvms) (reduce + 0 (map :baseline-ms jvms)) baseline-ms)
@@ -61,10 +61,26 @@
                      (seconds other) (seconds prepare-ms) (seconds load-ms)
                      (baseline-time baseline-ms)
                      (when baseline-write-check-ms (str baseline-write-check-ms " ms"))
-                     (if (some? baseline-reused?) (if baseline-reused? "yes" "no") "")]))))
+                     (if (some? baseline-reused?) (if baseline-reused? "yes" "no") "")
+                     (baseline-time test-load-ms)
+                     (baseline-time (:cache-key-ms baseline-stages))
+                     (baseline-time (:guard-snapshot-ms baseline-stages))
+                     (baseline-time (:git-ignored-ms baseline-stages))
+                     (baseline-time (:capture-scan-ms baseline-stages))
+                     (baseline-time (:recording-ms baseline-stages))
+                     (baseline-time (:wrap-ms baseline-recording-stages))
+                     (baseline-time (:tests-ms baseline-recording-stages))
+                     (baseline-time (:fixtures-and-test-overhead-ms baseline-recording-stages))
+                     (baseline-time (:unwrap-ms baseline-recording-stages))
+                     (baseline-time (:guard-start-ms baseline-stages))
+                     (baseline-time (:cache-write-ms baseline-stages))
+                     (baseline-time (:plain-ms baseline-stages))
+                     (baseline-time (:other-ms baseline-stages))]))))
   (println (str "\nTotal includes every JVM, including child startup and shutdown. All baselines sums their baseline and reuse steps."
                 " Shared setup and a shared baseline count for each target that used them."
-                " Prepare, Load, Baseline, Write check and Reused describe the last JVM."
+                " Prepare, Load, Baseline, Write check, Reused and baseline stages describe the last JVM."
+                " Wrap, Tests, Fixtures/overhead and Unwrap are parts of Recording, summed over retries."
+                " Fixtures/overhead also includes test dispatch, output capture and thread work. Test load happens before Baseline."
                 " Baseline includes reuse work and the write allowance check. Other is the total less Plan checks and Mutants; it includes baselines and JVM startup."))
   (let [slowest (->> (concat (for [{:keys [target mutants]} targets
                                    m mutants

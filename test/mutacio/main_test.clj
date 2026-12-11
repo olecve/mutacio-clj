@@ -262,9 +262,10 @@
       (is (= {"handle-list" :uncovered} (:tests-run summary)))
       (is (= '[[mutacio.fixtures.other/spade-handle-list mutacio.fixtures.target/handle-list]]
              (:captured-functions summary) (:captured-functions written)))
-      (is (nat-int? (:capture-scan-ms written)))
-      (is (<= (:capture-scan-ms written) (:baseline-ms written)))
-      (is (= (:capture-scan-ms summary) (:capture-scan-ms written))))))
+      (is (nat-int? (get-in written [:baseline-stages :capture-scan-ms])))
+      (is (<= (get-in written [:baseline-stages :capture-scan-ms]) (:baseline-ms written)))
+      (is (= (get-in summary [:baseline-stages :capture-scan-ms]) (get-in written [:baseline-stages :capture-scan-ms])))
+      (is (not (contains? written :capture-scan-ms))))))
 
 (deftest baseline-without-captured-functions-prints-neither-diagnostic
   (fixtures/with-project "labels"
@@ -273,7 +274,7 @@
                                   #(mutate/mutate-source 'mutacio.fixtures.target "target.clj" fixtures/target-source
                                                          '[mutacio.fixtures.target-test] {}))]
         (is (= [] (:captured-functions result)))
-        (is (nat-int? (:capture-scan-ms result)))
+        (is (nat-int? (get-in result [:baseline-stages :capture-scan-ms])))
         (is (nil? (:note result)))
         (is (not (str/includes? out "Recording which tests call each function failed twice.")))
         (is (not (str/includes? out "Warning:")))))))
@@ -1007,8 +1008,7 @@
                                   (is (= #{:definitions :not-mutated :loaded-once :const-defs :other-forms :unreached
                                            :not-covered :note :tests-run :totals :score :covered-score :mutants :ignored
                                            :stopped :target :tests :since :exit :duration-ms :baseline-ms :test-namespace-ms
-                                           :restarts :jvms :prepare-ms :load-ms :plan-ms :plan-stages :baseline-reused?
-                                           :captured-functions :capture-scan-ms}
+                                           :restarts :jvms :prepare-ms :load-ms :test-load-ms :plan-ms :plan-stages :baseline-reused? :baseline-stages :baseline-recording-stages :captured-functions}
                                          (set (keys summary))))
                                   (is (= 'mutacio.fixtures.target (:target summary)))
                                   (is (= '[mutacio.fixtures.other-test mutacio.fixtures.target-test] (:tests summary)))
@@ -1526,8 +1526,7 @@
 
 (defn- without-times [summary]
   (-> summary
-      (dissoc :duration-ms :jvms :baseline-ms :baseline-reused? :test-namespace-ms :plan-ms :plan-stages :prepare-ms :load-ms
-              :captured-functions :capture-scan-ms)
+      (dissoc :duration-ms :jvms :baseline-ms :baseline-reused? :test-namespace-ms :plan-ms :plan-stages :prepare-ms :load-ms :test-load-ms :baseline-stages :baseline-recording-stages :captured-functions)
       (update :mutants (partial mapv #(dissoc % :ms)))))
 
 (defn- without-progress [summary]
@@ -2245,7 +2244,7 @@
         (doseq [report (:reports first-run)]
           (is (= '[[mutacio.fixtures.target-test/saved-label mutacio.fixtures.target/label]]
                  (:captured-functions report)))
-          (is (nat-int? (:capture-scan-ms report))))
+          (is (nat-int? (get-in report [:baseline-stages :capture-scan-ms]))))
         (is (not-any? #(contains? stored %) [:captured-functions :capture-scan-ms]))
         (forget-baseline-outcomes! root)
         (let [{:keys [reports output baselines]}
@@ -2254,7 +2253,7 @@
                 #(run {}))]
           (is (empty? baselines))
           (is (every? :baseline-reused? reports))
-          (is (not-any? #(or (contains? % :captured-functions) (contains? % :capture-scan-ms)) reports))
+          (is (not-any? #(or (contains? % :captured-functions) (contains? (:baseline-stages %) :capture-scan-ms) (contains? % :capture-scan-ms)) reports))
           (is (not (str/includes? output "captured function"))))))))
 
 (deftest baseline-keeps-identical-file-write-allowances
@@ -3012,6 +3011,7 @@
                                  (is (= 1 code) output)
                                  (is (nat-int? (:prepare-ms written)))
                                  (is (nat-int? (:load-ms written)))
+                                 (is (nat-int? (:test-load-ms written)))
                                  (is (not (contains? written :plan-ms)))))))))))
 
 (deftest preparation-time-includes-reading-the-source
@@ -4120,3 +4120,59 @@
                 (is (.isFile report))
                 (is (not= (io/file cache-dir "reports" "a.edn") report))
                 (.delete report)))))))))
+
+(deftest baseline-stages-account-for-a-real-run
+  (with-baseline-project
+    (fn [root run]
+      (let [{:keys [reports]} (run {})]
+        (doseq [{:keys [baseline-ms baseline-stages baseline-recording-stages]} reports]
+          (is (= #{:cache-key-ms :guard-snapshot-ms :record-targets-ms :var-snapshot-ms :capture-scan-ms :recording-ms :git-ignored-ms :guard-start-ms :cache-write-ms :other-ms} (set (keys baseline-stages))))
+          (is (every? nat-int? (vals baseline-stages)))
+          (is (= baseline-ms (reduce + (vals baseline-stages))))
+          (is (= #{:wrap-ms :tests-ms :fixtures-and-test-overhead-ms :unwrap-ms :other-ms} (set (keys baseline-recording-stages))))
+          (is (every? nat-int? (vals baseline-recording-stages)))
+          (is (= (:recording-ms baseline-stages) (reduce + (vals baseline-recording-stages)))))
+        (doseq [file (file-seq (io/file root "cache"))
+                :when (and (.isFile file) (str/ends-with? (.getName file) ".edn"))
+                entry (filter map? (tree-seq coll? seq (edn/read-string (slurp file))))]
+          (is (not-any? #(contains? entry %) [:baseline-stages :baseline-recording-stages :recording-stages :test-load-ms :captured-functions :capture-scan-ms])))))))
+
+(deftest reused-baseline-stages-account-only-for-reuse
+  (with-baseline-project
+    (fn [root run]
+      (run {})
+      (forget-baseline-outcomes! root)
+      (let [{:keys [reports]} (run {})]
+        (doseq [{:keys [baseline-ms baseline-reused? baseline-stages baseline-recording-stages]} reports]
+          (is (true? baseline-reused?))
+          (is (= #{:cache-key-ms :write-check-ms :guard-snapshot-ms :git-ignored-ms :guard-start-ms :other-ms} (set (keys baseline-stages))))
+          (is (every? nat-int? (vals baseline-stages)))
+          (is (= baseline-ms (reduce + (vals baseline-stages))))
+          (is (nil? baseline-recording-stages)))))))
+
+(deftest test-namespace-loading-has-its-own-time
+  (let [loaded (with-redefs [require (fn [ns-sym] (when (= 'my.app-test ns-sym) (Thread/sleep 60)))]
+                 (mutate/load-namespaces '[my.app] '[my.app-test]))]
+    (is (<= 60 (:test-load-ms loaded)))
+    (is (< (get loaded 'my.app) (:test-load-ms loaded)))))
+
+(deftest baseline-stages-attribute-the-guard-git-and-cache-work
+  (with-baseline-project
+    (fn [_ run]
+      (let [snapshot guard/snapshot
+            start guard/start
+            ignored-paths git/ignored-paths
+            captured-functions run/captured-functions
+            write-baseline! cache/write-baseline!
+            {:keys [reports]} (with-redefs [run/captured-functions (fn [targets] (Thread/sleep 20) (captured-functions targets))
+                                            guard/snapshot (fn [& args] (Thread/sleep 20) (apply snapshot args))
+                                            guard/start (fn [& args] (Thread/sleep 20) (apply start args))
+                                            git/ignored-paths (fn [& args] (Thread/sleep 20) (apply ignored-paths args))
+                                            cache/write-baseline! (fn [& args] (Thread/sleep 20) (apply write-baseline! args))]
+                                (run {}))]
+        (doseq [{:keys [baseline-stages]} reports]
+          (is (<= 20 (:capture-scan-ms baseline-stages)))
+          (is (<= 20 (:guard-snapshot-ms baseline-stages)))
+          (is (<= 20 (:git-ignored-ms baseline-stages)))
+          (is (<= 40 (:guard-start-ms baseline-stages)))
+          (is (<= 20 (:cache-write-ms baseline-stages))))))))

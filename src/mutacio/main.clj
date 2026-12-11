@@ -98,23 +98,23 @@
   [targets test-nss {:keys [timeout guard-root cache cache-dir fresh baseline-targets baseline-command]
                      :as options}]
   (let [baseline-start (System/nanoTime)
+        stages (atom {})
         cache-root (or cache-dir (some-> cache :file io/file .getParentFile))
         state (when (or cache-dir (:root cache))
-                (reusable-baseline (or baseline-targets (keys targets)) test-nss
-                                   {:cache-root cache-root
-                                    :root (or (:root cache) guard-root ".")} options))
+                (run/time-stage! stages :cache-key-ms #(reusable-baseline (or baseline-targets (keys targets)) test-nss {:cache-root cache-root
+                                                                                                                         :root (or (:root cache) guard-root ".")} options)))
         write-check (when-let [old (:old state)]
-                      (let [started (System/nanoTime)]
-                        {:matches? (and (or (and (not fresh) (nil? baseline-command))
-                                            (and baseline-command (= baseline-command (:baseline-command old))))
-                                        (or (not guard-root) (:guarded? old))
-                                        (guard/write-hashes-match? (or guard-root (:root cache) ".") (:write-hashes old))
-                                        (guard/created-folders-exist? (or guard-root (:root cache) ".") (:created-folders old)))
-                         :ms (Math/round (/ (- (System/nanoTime) started) 1e6))}))
+                      (run/time-stage! stages :write-check-ms #(let [started (System/nanoTime)]
+                                                                 {:matches? (and (or (and (not fresh) (nil? baseline-command))
+                                                                                     (and baseline-command (= baseline-command (:baseline-command old))))
+                                                                                 (or (not guard-root) (:guarded? old))
+                                                                                 (guard/write-hashes-match? (or guard-root (:root cache) ".") (:write-hashes old))
+                                                                                 (guard/created-folders-exist? (or guard-root (:root cache) ".") (:created-folders old)))
+                                                                  :ms (Math/round (/ (- (System/nanoTime) started) 1e6))})))
         old (when (:matches? write-check) (:old state))
         reused? (some? old)
         never-entered (when guard-root (guard/skipped-dirs guard-root cache-root))
-        before-baseline (when guard-root (guard/snapshot guard-root (into never-entered (:folders guard/editor-files))))
+        before-baseline (when guard-root (run/time-stage! stages :guard-snapshot-ms #(guard/snapshot guard-root (into never-entered (:folders guard/editor-files)))))
         _ (if reused?
             (println (str "Baseline: reused the record of " (counted (get-in old [:covered :test-count]) "test") "."))
             (println (str "Baseline: " (counted (count (run/test-vars-of test-nss)) "test") " in "
@@ -122,23 +122,22 @@
                           (when (< 1 (count targets)) (str ", for " (str/join ", " (keys targets))))
                           ", to record which tests call each function …")))
         _ (flush)
-        record-targets (into {} (for [n (or baseline-targets (keys targets))]
-                                  [n (mapv str (keys (ns-interns n)))]))
+        record-targets (when-not reused? (run/time-stage! stages :record-targets-ms #(into {} (for [n (or baseline-targets (keys targets))] [n (mapv str (keys (ns-interns n)))]))))
         {:keys [ms retry-note]
          :as baseline} (or old (run/baseline record-targets test-nss timeout))
-        git-ignored (when before-baseline (git/ignored-paths guard-root))
+        git-ignored (when before-baseline (run/time-stage! stages :git-ignored-ms #(git/ignored-paths guard-root)))
         _ (when (and before-baseline (nil? git-ignored)) (println guard/no-git-note))
         file-guard (when before-baseline
-                     (let [skipped (guard/with-ignored never-entered git-ignored)
-                           current (guard/start guard-root skipped before-baseline (guard/snapshot guard-root skipped) (some? git-ignored))]
-                       (cond-> (update current :created-folders into
-                                       (filter #(= :folder (get @(:files current) %)) (:created-folders (:old state))))
-                         reused? (update :hashes merge (:write-hashes old)))))
+                     (run/time-stage! stages :guard-start-ms (fn [] (let [skipped (guard/with-ignored never-entered git-ignored)
+                                                                          current (guard/start guard-root skipped before-baseline (guard/snapshot guard-root skipped) (some? git-ignored))]
+                                                                      (cond-> (update current :created-folders into
+                                                                                      (filter #(= :folder (get @(:files current) %)) (:created-folders (:old state))))
+                                                                        reused? (update :hashes merge (:write-hashes old)))))))
         baseline (assoc baseline :write-hashes (:hashes file-guard {})
                         :created-folders (:created-folders file-guard #{})
                         :guarded? (some? file-guard)
                         :baseline-command baseline-command)
-        _ (when (and state (not reused?)) (cache/write-baseline! (:file state) (:inputs state) baseline))
+        _ (when (and state (not reused?)) (run/time-stage! stages :cache-write-ms #(cache/write-baseline! (:file state) (:inputs state) (dissoc baseline :baseline-stages :baseline-recording-stages))))
         baseline-ms (Math/round (/ (- (System/nanoTime) baseline-start) 1e6))
         _ (when retry-note (println retry-note))
         _ (when-not reused?
@@ -146,7 +145,9 @@
             (when-not (:note baseline)
               (some-> (run/capture-warning (:captured-functions baseline)) println))
             (report/print-test-times (run/test-namespace-ms (get-in baseline [:covered :test-ms])) ms))]
-    (cond-> (assoc baseline :guard file-guard :baseline-ms baseline-ms :baseline-reused? reused?)
+    (cond-> (assoc baseline :guard file-guard :baseline-ms baseline-ms :baseline-reused? reused?
+                   :baseline-stages (run/stage-times (merge-with + @stages (:baseline-stages baseline)) baseline-ms))
+      (seq (:baseline-recording-stages baseline)) (assoc :baseline-recording-stages (run/stage-times (:baseline-recording-stages baseline) (long (get-in baseline [:baseline-stages :recording-ms]))))
       write-check (assoc :baseline-write-check-ms (:ms write-check)))))
 
 (defn- write-target-report
@@ -191,7 +192,7 @@
   targets, and `more-mutants?` says whether a later target has mutants left to run. A direct
   call prepares its own scope and runs a baseline when needed."
   [target file source test-nss {:keys [defs since timeout report html all-tests cache fresh iterate prepared
-                                       baseline-result more-mutants? defer-output? load-ms setup-ms]
+                                       baseline-result more-mutants? defer-output? load-ms test-load-ms setup-ms]
                                 :as options}]
   (let [started (Instant/now)
         forget! (get-in options [::handoff-functions :forget!] cache/forget!)
@@ -271,9 +272,9 @@
                       restore-error (assoc :restore-error restore-error)
                       (seq @plan-ms) (assoc :plan-ms @plan-ms :plan-stages @plan-stages)
                       (some? load-ms) (assoc :load-ms load-ms)
+                      (some? test-load-ms) (assoc :test-load-ms test-load-ms)
                       ; a target whose outcomes all come from the cache still ran beside the shared baseline
-                      (or baseline baseline-result) (merge (select-keys (or baseline baseline-result) [:baseline-ms :baseline-reused? :baseline-write-check-ms
-                                                                                                       :captured-functions :capture-scan-ms])))
+                      (or baseline baseline-result) (merge (select-keys (or baseline baseline-result) [:baseline-ms :baseline-reused? :baseline-write-check-ms :baseline-stages :baseline-recording-stages :captured-functions])))
                     (assoc :target target :tests test-nss :since since :exit (report/exit-code summary) :restarts []
                            :test-namespace-ms (run/test-namespace-ms (:test-ms covered))
                            :prepare-ms prepare-ms))
@@ -300,7 +301,7 @@
       summary)))
 
 (defn load-namespaces
-  "Load `targets`, then `test-nss`, and return each target's load time in whole milliseconds.
+  "Load `targets`, then `test-nss`, and return whole milliseconds per target and :test-load-ms for the tests.
 
   A namespace that does not load stops the run with a setup error."
   [targets test-nss]
@@ -310,9 +311,10 @@
                                   (let [started (System/nanoTime)]
                                     (require target)
                                     [target (Math/round (/ (- (System/nanoTime) started) 1e6))])))
-                        (distinct targets))]
+                        (distinct targets))
+          started (System/nanoTime)]
       (run! require test-nss)
-      load-ms)
+      (assoc load-ms :test-load-ms (Math/round (/ (- (System/nanoTime) started) 1e6))))
     (catch Exception e
       (throw (error/setup-error (str "Could not load the namespaces: " (ex-message e)))))))
 
@@ -403,6 +405,7 @@
                                  options (assoc options
                                                 :defs (concat (:defs options) (get (:defs-by-target options) target))
                                                 :load-ms (get load-ms target)
+                                                :test-load-ms (:test-load-ms load-ms)
                                                 :report (when-not combined-report (output-file report target ".edn" one-target?))
                                                 :html (output-file html target ".html" one-target?)
                                                 :cache (cache/project-cache cache-dir "." target test-nss options)

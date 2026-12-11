@@ -54,3 +54,18 @@ In a plain run both are one function, so the set keeps one. Recording wraps the 
 
 A wrapper cannot keep identity with a copy taken before it was installed. The runner's part is to make such a case easy
 to find.
+
+## Implementation notes
+
+- Scan loaded var roots before recording for copies of functions that recording will wrap. Check direct roots and map
+  keys and values, sets and vectors one level deep. Keep all sorted `[holder wrapped]` pairs in the target report's
+  top-level `:captured-functions`.
+- A passing recording warns about hidden calls, showing up to three pairs. After two recording failures, the fallback
+  note names up to 10 pairs and explains how to read the function through its var at call time.
+- Time the scan as `:capture-scan-ms` inside `:baseline-stages`, using MC-0102's stage accounting. There is no separate
+  top-level `:capture-scan-ms`. Stage values, including `:other-ms`, add up to `:baseline-ms`.
+  `:baseline-recording-stages` still breaks down `:recording-ms`; `:test-load-ms` stays outside the baseline.
+- Keep the pairs and scan time out of the cache. Reusing a baseline skips the scan, its stage and warning, and omits
+  `:captured-functions`, while keeping any stored fallback note.
+- Tests cover captured function identity and calls, bounded diagnostics, timing attribution and totals, cache contents,
+  and reuse without scanning.

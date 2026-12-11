@@ -1526,10 +1526,10 @@
       (doseq [i (range 12)]
         (intern 'mutacio.fixtures.other (symbol (format "copy-%02d" i))
                 @(ns-resolve 'mutacio.fixtures.target 'handle-list)))
-      (let [{:keys [note captured-functions capture-scan-ms]}
+      (let [{:keys [note captured-functions baseline-stages]}
             (run/baseline 'mutacio.fixtures.target ["handle-list"] '[mutacio.fixtures.target-test] nil)]
         (is (= 13 (count captured-functions)))
-        (is (nat-int? capture-scan-ms))
+        (is (<= 0 (:capture-scan-ms baseline-stages)))
         (is (= 10 (count (re-seq #" holds mutacio.fixtures.target/handle-list" note))))
         (is (str/includes? note "copy-09 holds"))
         (is (not (str/includes? note "copy-10 holds")))
@@ -2121,3 +2121,51 @@
 (deftest coverage-does-not-wrap-an-unbound-var
   (fixtures/with-project "labels"
     #(is (false? (run/wrappable? (intern 'mutacio.fixtures.target 'not-yet-bound))))))
+
+(deftest baseline-sums-the-stages-of-both-recordings
+  (fixtures/with-project "recording-baseline"
+    (fn []
+      (let [recordings (atom [])
+            coverage run/coverage
+            result (with-redefs [run/coverage (fn [& args]
+                                                (let [result (apply coverage args)]
+                                                  (swap! recordings conj (:recording-stages result))
+                                                  result))]
+                     (run/baseline 'mutacio.fixtures.target ["label"] '[mutacio.fixtures.target-test] nil))]
+        (is (= 2 (count @recordings)))
+        (is (= (apply merge-with + @recordings) (:baseline-recording-stages result)))
+        (is (pos? (get-in result [:baseline-stages :retry-restore-ms])))
+        (is (<= (:ms result) (get-in result [:baseline-stages :recording-ms])))
+        (is (not (contains? (:baseline-stages result) :plain-ms)))))))
+
+(deftest baseline-times-the-plain-fallback-after-both-recordings
+  (fixtures/with-project "stored-function"
+    (fn []
+      (let [recordings (atom [])
+            coverage run/coverage
+            result (with-redefs [run/coverage (fn [& args]
+                                                (let [result (apply coverage args)]
+                                                  (swap! recordings conj (:recording-stages result))
+                                                  result))]
+                     (run/baseline 'mutacio.fixtures.target ["label"] '[mutacio.fixtures.target-test] nil))]
+        (is (= 2 (count @recordings)))
+        (is (= (apply merge-with + @recordings) (:baseline-recording-stages result)))
+        (is (pos? (get-in result [:baseline-stages :recording-ms])))
+        (is (pos? (get-in result [:baseline-stages :retry-restore-ms])))
+        (is (<= (:ms result) (get-in result [:baseline-stages :plain-ms])))
+        (is (empty? (get-in result [:covered :recorded])))))))
+
+(deftest coverage-times-wrapping-tests-and-restoring
+  (fixtures/with-project "labels"
+    (fn []
+      (let [alter-root alter-var-root
+            run-tests run/run-tests
+            result (with-redefs [alter-var-root (fn [& args] (Thread/sleep 20) (apply alter-root args))
+                                 run/run-tests (fn [& args] (Thread/sleep 30) (apply run-tests args))]
+                     (run/coverage 'mutacio.fixtures.target ["label"] '[mutacio.fixtures.target-test] 10000))
+            stages (:recording-stages result)]
+        (is (= :passed (:outcome result)))
+        (is (<= 20 (:wrap-ms stages)))
+        (is (<= 20 (:unwrap-ms stages)))
+        (is (= (reduce + (vals (:test-ms result))) (:tests-ms stages)))
+        (is (<= 30 (:fixtures-and-test-overhead-ms stages)))))))

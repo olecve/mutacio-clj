@@ -508,6 +508,19 @@
         (update :recorded names-for)
         (update :reached-outside names-for))))
 
+(defn time-stage!
+  "Call `f` and add its elapsed milliseconds to `stage` in the `times` atom, also when it throws."
+  [times stage f]
+  (let [started (System/nanoTime)]
+    (try (f)
+         (finally (swap! times update stage (fnil + 0) (/ (- (System/nanoTime) started) 1e6))))))
+
+(defn stage-times
+  "Return whole milliseconds for `times`, with the rest of `total-ms` under :other-ms."
+  [times total-ms]
+  (let [stages (into {} (map (fn [[stage ms]] [stage (long ms)])) times)]
+    (assoc stages :other-ms (- total-ms (reduce + 0 (vals stages))))))
+
 (defn coverage
   "Run the tests once with the functions of `targets` wrapped, and record their calls and test times.
 
@@ -522,7 +535,9 @@
   ([target def-names test-nss timeout-ms]
    (target-coverage (coverage {target def-names} test-nss timeout-ms) target))
   ([targets test-nss timeout-ms]
-   (let [calls (atom {})
+   (let [started (System/nanoTime)
+         stages (atom {})
+         calls (atom {})
          recorders (atom {})
          reached-outside (atom #{})
          running-tests (atom [])
@@ -535,30 +550,41 @@
                         (swap! calls update def-key (fnil into #{}) running))
                       (when-not (contains? @reached-outside def-key)
                         (swap! reached-outside conj def-key)))))]
-     (try
-       (doseq [[test-var test-fn] tests]
-         (alter-meta! test-var assoc :test (fn []
-                                             (swap! running-tests conj (symbol test-var))
-                                             (try (test-fn) (finally (swap! running-tests pop))))))
-       (doseq [[def-key v original] vars
-               :let [recorder (fn [& args]
-                                (record def-key)
-                                (apply original args))]]
-         (swap! recorders assoc v recorder)
-         (alter-var-root v (constantly recorder)))
-       (assoc (run-tests test-nss timeout-ms nil nil (into (vec test-nss) (keys targets)))
-              :tests @calls
-              :recorded (set (map first vars))
-              :reached-outside @reached-outside
-              :hooked? (boolean (some #(contains? (ns-interns %) 'test-ns-hook) test-nss))
-              :test-count (count tests))
-       (finally
-         (doseq [[_ v original] vars]
-           (alter-var-root v (constantly original))
-           (when (= (get @recorders v) (:raw (spec-entry v)))
-             (instrument! v)))
-         (doseq [[test-var test-fn] tests]
-           (alter-meta! test-var assoc :test test-fn)))))))
+     (swap! stages assoc :wrap-ms (/ (- (System/nanoTime) started) 1e6))
+     (let [result (try
+                    (time-stage! stages :wrap-ms
+                                 #(do
+                                    (doseq [[test-var test-fn] tests]
+                                      (alter-meta! test-var assoc :test (fn []
+                                                                          (swap! running-tests conj (symbol test-var))
+                                                                          (try (test-fn) (finally (swap! running-tests pop))))))
+                                    (doseq [[def-key v original] vars
+                                            :let [recorder (fn [& args]
+                                                             (record def-key)
+                                                             (apply original args))]]
+                                      (swap! recorders assoc v recorder)
+                                      (alter-var-root v (constantly recorder)))))
+                    (assoc (time-stage! stages :test-run-ms #(run-tests test-nss timeout-ms nil nil (into (vec test-nss) (keys targets))))
+                           :tests @calls
+                           :recorded (set (map first vars))
+                           :reached-outside @reached-outside
+                           :hooked? (boolean (some #(contains? (ns-interns %) 'test-ns-hook) test-nss))
+                           :test-count (count tests))
+                    (finally
+                      (time-stage! stages :unwrap-ms
+                                   #(do
+                                      (doseq [[_ v original] vars]
+                                        (alter-var-root v (constantly original))
+                                        (when (= (get @recorders v) (:raw (spec-entry v)))
+                                          (instrument! v)))
+                                      (doseq [[test-var test-fn] tests]
+                                        (alter-meta! test-var assoc :test test-fn))))))
+           tests-ms (reduce + 0 (vals (:test-ms result)))
+           stages (-> @stages
+                      (assoc :tests-ms tests-ms
+                             :fixtures-and-test-overhead-ms (max 0 (- (:test-run-ms @stages) tests-ms)))
+                      (dissoc :test-run-ms))]
+       (assoc result :recording-stages stages)))))
 
 (defn default-timeout-ms
   "Return the timeout for a run that took `ms` without a mutation: 1.5 times as long, plus 2 s."
@@ -888,53 +914,54 @@
   ([target def-names test-nss timeout-ms]
    (update (baseline {target def-names} test-nss timeout-ms) :covered target-coverage target))
   ([targets test-nss timeout-ms]
-   (let [limit (or timeout-ms baseline-limit-ms)
+   (let [stages (atom {})
+         recording-stages (atom {})
+         limit (or timeout-ms baseline-limit-ms)
          too-slow #(error/setup-error (str "The tests ran past " limit " ms before any mutation. Raise --timeout."))
          record! (fn []
-                   (let [run (timed #(coverage targets test-nss limit))]
+                   (let [run (time-stage! stages :recording-ms #(timed (fn [] (coverage targets test-nss limit))))]
+                     (swap! recording-stages #(merge-with + % (:recording-stages run)))
                      (when (and (not= :passed (:outcome run))
                                 (or (stuck? run) (and (= :timeout (:outcome run)) (not timeout-ms))))
                        (throw (too-slow)))
                      run))
-         snapshot (var-snapshot targets)
-         scan-start (System/nanoTime)
-         captures (captured-functions targets)
-         capture-scan-ms (Math/round (/ (- (System/nanoTime) scan-start) 1e6))
+         snapshot (time-stage! stages :var-snapshot-ms #(var-snapshot targets))
+         captures (time-stage! stages :capture-scan-ms #(captured-functions targets))
          first-run (record!)
          retried? (not= :passed (:outcome first-run))
          recorded-run (if retried?
-                        (do (restore-vars! snapshot)
+                        (do (time-stage! stages :retry-restore-ms #(restore-vars! snapshot))
                             (record!))
-                        first-run)]
-     (if (= :passed (:outcome recorded-run))
-       (cond-> {:ms (:ms recorded-run)
-                :captured-functions captures
-                :capture-scan-ms capture-scan-ms
-                :covered (select-keys recorded-run
-                                      [:tests :recorded :reached-outside :hooked? :test-count :test-ms])}
-         retried? (assoc :retry-note (str "The first recording run failed: " (recording-failure first-run limit)
-                                          "\nThe second recording run passed; using its record.")))
-       (let [plain-run (timed #(run-tests test-nss limit nil nil (into (vec test-nss) (keys targets))))]
-         (case (:outcome plain-run)
-           :passed {:ms (:ms plain-run)
-                    :captured-functions captures
-                    :capture-scan-ms capture-scan-ms
-                    :covered {:tests {}
-                              :recorded #{}
-                              :reached-outside #{}
-                              :hooked? false
-                              :test-count (:test-count recorded-run)
-                              :test-ms (:test-ms plain-run)}
-                    :note (str "Recording which tests call each function failed twice."
-                               (capture-note captures)
-                               "\nFirst run: " (recording-failure first-run limit)
-                               "\nSecond run: " (recording-failure recorded-run limit)
-                               "\nEvery mutant now runs all " (:test-count recorded-run)
-                               " test" (when (not= 1 (:test-count recorded-run)) "s")
-                               ", and none is reported as having no coverage.")}
-           :timeout (throw (too-slow))
-           (throw (error/setup-error (str "The tests fail before any mutation; fix them first.\n"
-                                          (:output plain-run))))))))))
+                        first-run)
+         result (if (= :passed (:outcome recorded-run))
+                  (cond-> {:ms (:ms recorded-run)
+                           :covered (select-keys recorded-run
+                                                 [:tests :recorded :reached-outside :hooked? :test-count :test-ms])}
+                    retried? (assoc :retry-note (str "The first recording run failed: " (recording-failure first-run limit)
+                                                     "\nThe second recording run passed; using its record.")))
+                  (let [plain-run (time-stage! stages :plain-ms #(timed (fn [] (run-tests test-nss limit nil nil (into (vec test-nss) (keys targets))))))]
+                    (case (:outcome plain-run)
+                      :passed {:ms (:ms plain-run)
+                               :covered {:tests {}
+                                         :recorded #{}
+                                         :reached-outside #{}
+                                         :hooked? false
+                                         :test-count (:test-count recorded-run)
+                                         :test-ms (:test-ms plain-run)}
+                               :note (str "Recording which tests call each function failed twice."
+                                          (capture-note captures)
+                                          "\nFirst run: " (recording-failure first-run limit)
+                                          "\nSecond run: " (recording-failure recorded-run limit)
+                                          "\nEvery mutant now runs all " (:test-count recorded-run)
+                                          " test" (when (not= 1 (:test-count recorded-run)) "s")
+                                          ", and none is reported as having no coverage.")}
+                      :timeout (throw (too-slow))
+                      (throw (error/setup-error (str "The tests fail before any mutation; fix them first.\n"
+                                                     (:output plain-run)))))))]
+     (assoc result
+            :captured-functions captures
+            :baseline-stages @stages
+            :baseline-recording-stages @recording-stages))))
 
 (defn files-changed-stop
   "Return how the run stops after the mutant `result`, whose tests changed the `changed` files in the guard's root.
