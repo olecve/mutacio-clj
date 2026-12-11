@@ -242,7 +242,7 @@
       (is (str/includes? output "Recording replaces each function of the target with a wrapper."))
       (is (str/includes? output "so code that compares the two finds them different:"))
       (is (str/includes? output "mutacio.fixtures.other/spade-handle-list holds mutacio.fixtures.target/handle-list"))
-      (is (str/includes? output "Read the function through its var when it is called, such as #(f %)"))
+      (is (str/includes? output "Do not keep a copy: read the var each time the value is needed."))
       (is (str/includes? output "actual: (not (= 1 2))"))
       (is (str/includes? output "Every mutant now runs all 1 test"))
       (is (not (str/includes? output "Warning:")))

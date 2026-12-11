@@ -467,7 +467,7 @@
          " so code that compares the two finds them different:\n  "
          (str/join "\n  " (map capture-pair (take 10 captures)))
          (when (< 10 (count captures)) (str "\n  " (- (count captures) 10) " more pairs left out"))
-         "\nRead the function through its var when it is called, such as #(f %), instead of keeping its value.")))
+         "\nDo not keep a copy: read the var each time the value is needed. For a call, #(f %) does it. Where code compares functions, read the var where it collects them.")))
 
 (defn test-vars-of [test-nss]
   (for [test-ns test-nss

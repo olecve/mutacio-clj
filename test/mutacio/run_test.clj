@@ -1534,7 +1534,7 @@
         (is (str/includes? note "copy-09 holds"))
         (is (not (str/includes? note "copy-10 holds")))
         (is (str/includes? note "3 more pairs left out"))
-        (is (str/includes? note "Read the function through its var when it is called, such as #(f %)"))))))
+        (is (str/includes? note "Do not keep a copy: read the var each time the value is needed."))))))
 
 (deftest capture-warning-shows-three-pairs-and-the-remaining-count
   (let [pairs (mapv #(vector (symbol "app.holders" (str "copy" %)) 'app.target/f) (range 5))
