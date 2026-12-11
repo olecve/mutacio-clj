@@ -2169,3 +2169,349 @@
         (is (<= 20 (:unwrap-ms stages)))
         (is (= (reduce + (vals (:test-ms result))) (:tests-ms stages)))
         (is (<= 30 (:fixtures-and-test-overhead-ms stages)))))))
+
+(def ^:private job-test-nss '[mutacio.fixtures.target-test mutacio.fixtures.job-once-test mutacio.fixtures.job-hook-test])
+(def ^:private job-targets {'mutacio.fixtures.target ["label" "fixture" "unused"]})
+
+(defn- with-job-project [f]
+  (fixtures/with-namespaces "baseline-jobs" (cons 'mutacio.fixtures.target job-test-nss) f))
+
+(deftest serial-job-preserves-the-existing-baseline-record
+  (with-job-project
+    (fn []
+      (let [legacy (run/baseline job-targets job-test-nss nil)
+            job (run/baseline job-targets (run/namespace-job job-test-nss) nil)]
+        (is (= (dissoc (:covered legacy) :test-ms) (dissoc (:covered job) :test-ms)))
+        (is (= (:captured-functions legacy) (:captured-functions job)))
+        (is (nil? (:note job)))
+        (is (= 6 (get-in job [:covered :test-count])))
+        (is (= '#{[mutacio.fixtures.target unused] [mutacio.fixtures.target label] [mutacio.fixtures.target fixture]}
+               (get-in job [:covered :recorded])))
+        (is (not (contains? (get-in job [:covered :test-ms]) 'mutacio.fixtures.job-hook-test/uncalled)))))))
+
+(deftest sequential-single-test-jobs-merge-to-the-serial-record
+  (with-job-project
+    (fn []
+      (let [serial (run/baseline job-targets job-test-nss nil)
+            _ (reset! @(ns-resolve 'mutacio.fixtures.target 'events) [])
+            {:keys [baseline-stages]
+             :as plan} (run/plan-jobs job-test-nss 4 {})
+            merged (run/baseline job-targets plan nil)]
+        (is (= (dissoc (:covered serial) :test-ms) (dissoc (:covered merged) :test-ms)))
+        (is (= '#{mutacio.fixtures.target-test/inner mutacio.fixtures.target-test/outer
+                  mutacio.fixtures.job-once-test/first-test mutacio.fixtures.job-once-test/second-test mutacio.fixtures.job-hook-test/chosen}
+               (get-in merged [:covered :tests ['mutacio.fixtures.target 'label]])))
+        (is (= 3 (count @@(ns-resolve 'mutacio.fixtures.target 'events))))
+        (is (= 4 (count (:baseline-job-times merged))))
+        (is (every? nat-int? (vals baseline-stages)))
+        (is (every? nat-int? (map :work-ms (:baseline-job-times merged))))
+        (is (contains? (:baseline-stages merged) :merge-ms))
+        (is (contains? (:baseline-stages merged) :jobs-ms))))))
+
+(deftest wrapping-the-full-inventory-keeps-a-nested-unassigned-test-identity
+  (with-job-project
+    (fn []
+      (let [result (run/coverage job-targets (run/test-job job-test-nss '[mutacio.fixtures.target-test/outer]) 10000)]
+        (is (= :passed (:outcome result)))
+        (is (= 6 (:test-count result)))
+        (is (= '#{mutacio.fixtures.target-test/outer mutacio.fixtures.target-test/inner}
+               (get-in result [:tests ['mutacio.fixtures.target 'label]])))))))
+
+(deftest empty-jobs-run-no-tests
+  (with-job-project
+    (fn []
+      (doseq [job [(run/test-job job-test-nss []) (run/namespace-job job-test-nss [])
+                   {:type :batch
+                    :test-nss job-test-nss
+                    :jobs []}]]
+        (let [result (run/baseline job-targets job nil)]
+          (is (= {} (get-in result [:covered :tests])))
+          (is (= {} (get-in result [:covered :test-ms])))
+          (is (= 6 (get-in result [:covered :test-count])))))
+      (is (empty? @@(ns-resolve 'mutacio.fixtures.target 'events))))))
+
+(deftest a-list-of-jobs-can-be-recorded-in-one-coverage-attempt
+  (with-job-project
+    (fn []
+      (let [result (run/coverage job-targets [(run/test-job job-test-nss '[mutacio.fixtures.target-test/outer])
+                                              (run/test-job job-test-nss '[mutacio.fixtures.target-test/inner])] 10000)]
+        (is (= :passed (:outcome result)))
+        (is (= 2 (count @@(ns-resolve 'mutacio.fixtures.target 'events))))
+        (is (= 6 (:test-count result)))))))
+
+(deftest recording-retries-only-the-assigned-job-and-replaces-failed-calls
+  (fixtures/with-project "baseline-job-retries"
+    (fn []
+      (let [result (run/baseline {'mutacio.fixtures.target ["label" "first-attempt" "accepted-attempt"]}
+                                 (run/test-job '[mutacio.fixtures.target-test] '[mutacio.fixtures.target-test/labels]) nil)]
+        (is (= 2 @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))
+        (is (zero? @@(ns-resolve 'mutacio.fixtures.target-test 'unrelated-runs)))
+        (is (some? (:retry-note result)))
+        (is (not (contains? (get-in result [:covered :tests]) '[mutacio.fixtures.target first-attempt])))
+        (is (= '#{mutacio.fixtures.target-test/labels}
+               (get-in result [:covered :tests '[mutacio.fixtures.target accepted-attempt]])))))))
+
+(deftest plain-fallback-runs-only-its-job-and-disables-selection-globally
+  (fixtures/with-project "baseline-job-retries"
+    (fn []
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:fail-runs #{1 2}})
+      (let [nss '[mutacio.fixtures.target-test]
+            jobs [(assoc (run/test-job nss '[mutacio.fixtures.target-test/unrelated]) :id :other)
+                  (assoc (run/test-job nss '[mutacio.fixtures.target-test/labels]) :id :fallback)]
+            result (run/baseline {'mutacio.fixtures.target ["label"]} jobs nil)]
+        (is (= 3 @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))
+        (is (= 1 @@(ns-resolve 'mutacio.fixtures.target-test 'unrelated-runs)))
+        (is (= #{} (get-in result [:covered :recorded])))
+        (is (= {} (get-in result [:covered :tests])))
+        (is (= 2 (get-in result [:covered :test-count])))
+        (is (= '#{mutacio.fixtures.target-test/labels mutacio.fixtures.target-test/unrelated}
+               (set (keys (get-in result [:covered :test-ms])))))
+        (is (str/includes? (:note result) "Job :fallback"))))))
+
+(deftest a-failed-plain-job-stops-the-baseline
+  (fixtures/with-project "baseline-job-retries"
+    (fn []
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:fail-runs #{1 2}
+                                                                     :fail-plain? true})
+      (let [nss '[mutacio.fixtures.target-test]
+            jobs [(assoc (run/test-job nss '[mutacio.fixtures.target-test/labels]) :id 0)
+                  (assoc (run/test-job nss '[mutacio.fixtures.target-test/unrelated]) :id 1)]]
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"The tests fail before any mutation"
+                              (run/baseline {'mutacio.fixtures.target ["label"]} jobs nil)))
+        (is (zero? @@(ns-resolve 'mutacio.fixtures.target-test 'unrelated-runs)))))))
+
+(def ^:private merge-inventory [{:ns 'example.a
+                                 :tests '[example.a/first-test example.a/second-test]
+                                 :whole? false}])
+(def ^:private merge-jobs [(assoc (run/test-job '[example.a] '[example.a/first-test]) :id :first)
+                           (assoc (run/test-job '[example.a] '[example.a/second-test]) :id :second)])
+
+(defn- accepted-job [id ms test-sym]
+  {:id id
+   :baseline {:ms ms
+              :captured-functions []
+              :covered {:tests {['target 'called] #{test-sym}}
+                        :recorded #{['target 'called] ['target 'uncalled]}
+                        :reached-outside #{}
+                        :hooked? false
+                        :test-count 2
+                        :test-ms {test-sym 3}}}})
+
+(defn- accepted-jobs []
+  [(accepted-job :first 700 'example.a/first-test) (accepted-job :second 700 'example.a/second-test)])
+
+(deftest merging-unions-calls-and-intersects-recordable-definitions
+  (let [records (-> (accepted-jobs)
+                    (assoc-in [0 :baseline :covered :reached-outside] #{['target 'fixture]})
+                    (assoc-in [1 :baseline :covered :recorded] #{['target 'uncalled]})
+                    (assoc-in [1 :baseline :covered :hooked?] true))
+        merged (run/merge-baselines merge-inventory merge-jobs records)]
+    (is (= '#{example.a/first-test example.a/second-test} (get-in merged [:covered :tests ['target 'called]])))
+    (is (= #{['target 'uncalled]} (get-in merged [:covered :recorded])))
+    (is (= #{['target 'fixture]} (get-in merged [:covered :reached-outside])))
+    (is (true? (get-in merged [:covered :hooked?])))
+    (is (= 2 (get-in merged [:covered :test-count])))
+    (is (= 1400 (:ms merged)))))
+
+(deftest nested-timing-keys-notes-and-captures-merge-in-manifest-order
+  (let [records (-> (accepted-jobs)
+                    (assoc-in [0 :baseline :covered :test-ms] {'example.a/first-test 1.0e16
+                                                               'example.a/nested 2})
+                    (assoc-in [1 :baseline :covered :test-ms] {'example.a/first-test 1
+                                                               'example.a/nested 3})
+                    (assoc-in [0 :baseline :retry-note] "first retry")
+                    (assoc-in [1 :baseline :retry-note] "second retry")
+                    (assoc-in [0 :baseline :captured-functions] '[[holder/z target/z] [holder/a target/a]])
+                    (assoc-in [1 :baseline :captured-functions] '[[holder/a target/a]]))
+        result (run/merge-baselines merge-inventory merge-jobs records)]
+    (is (= result (run/merge-baselines merge-inventory merge-jobs (reverse records))))
+    (is (= 5 (get-in result [:covered :test-ms 'example.a/nested])))
+    (is (= "Job :first: first retry\nJob :second: second retry" (:retry-note result)))
+    (is (= '[[holder/a target/a] [holder/z target/z]] (:captured-functions result)))
+    (is (= [:first :second] (mapv :id (:capture-provenance result))))))
+
+(deftest a-missing-job-produces-no-baseline
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"missing"
+                        (run/merge-baselines merge-inventory merge-jobs (take 1 (accepted-jobs))))))
+
+(deftest duplicate-job-records-produce-no-baseline
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"duplicate"
+                        (run/merge-baselines merge-inventory merge-jobs (conj (accepted-jobs) (first (accepted-jobs)))))))
+
+(deftest duplicate-top-level-test-assignment-is-rejected
+  (let [jobs (assoc-in merge-jobs [1 :tests] '[example.a/first-test example.a/second-test])]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"exactly once"
+                          (run/merge-baselines merge-inventory jobs (accepted-jobs))))))
+
+(deftest unknown-or-unassigned-tests-are-rejected
+  (doseq [tests ['[] '[example.a/unknown]]]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"exactly once"
+                          (run/merge-baselines merge-inventory (assoc-in merge-jobs [1 :tests] tests) (accepted-jobs))))))
+
+(deftest duplicate-job-identities-are-rejected
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"distinct job IDs"
+                        (run/merge-baselines merge-inventory (assoc-in merge-jobs [1 :id] :first) (accepted-jobs)))))
+
+(deftest a-failed-job-record-is-rejected
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"failed"
+                        (run/merge-baselines merge-inventory merge-jobs (assoc-in (accepted-jobs) [1 :baseline :outcome] :failed)))))
+
+(deftest accepted-work-at-or-above-the-default-limit-stops-setup
+  (doseq [limit [1000 1400]]
+    (try
+      (run/merge-baselines merge-inventory merge-jobs (accepted-jobs) {:baseline-limit limit})
+      (is false "The accepted work must stop setup.")
+      (catch clojure.lang.ExceptionInfo e
+        (is (:mutacio.error/setup (ex-data e)))
+        (is (= (str "The tests ran past " limit " ms before any mutation. Raise --timeout.") (ex-message e)))))))
+
+(deftest accepted-work-below-the-default-limit-passes
+  (is (= 1400 (:ms (run/merge-baselines merge-inventory merge-jobs (accepted-jobs) {:baseline-limit 1401}))))
+  (is (= 1400 (:ms (run/merge-baselines merge-inventory merge-jobs (accepted-jobs) {:baseline-limit 1000
+                                                                                    :timeout-ms 1000})))))
+
+(deftest a-serial-job-keeps-its-test-thread-limit-instead-of-the-sum-check
+  (let [job (assoc (run/namespace-job '[example.a]) :id :serial)
+        record (accepted-job :serial 1400 'example.a/first-test)]
+    (is (= 1400 (:ms (run/merge-baselines merge-inventory [job] [record] {:baseline-limit 1000}))))))
+
+(deftest a-plain-job-clears-all-calls-but-keeps-accepted-times-and-conservative-flags
+  (let [records (-> (accepted-jobs)
+                    (assoc-in [0 :baseline :note] "plain fallback")
+                    (assoc-in [1 :baseline :covered :hooked?] true)
+                    (assoc-in [1 :baseline :covered :reached-outside] #{['target 'fixture]}))
+        result (run/merge-baselines merge-inventory merge-jobs records)]
+    (is (= #{} (get-in result [:covered :recorded])))
+    (is (= {} (get-in result [:covered :tests])))
+    (is (= 2 (get-in result [:covered :test-count])))
+    (is (= {'example.a/first-test 3
+            'example.a/second-test 3} (get-in result [:covered :test-ms])))
+    (is (true? (get-in result [:covered :hooked?])))
+    (is (= #{['target 'fixture]} (get-in result [:covered :reached-outside])))
+    (is (str/includes? (:note result) "Job :first: plain fallback"))
+    (is (str/includes? (:note result) "all 2 tests"))))
+
+(def ^:private packing-inventory
+  [{:ns 'a
+    :tests '[a/slow a/medium a/new a/fast]
+    :whole? false}
+   {:ns 'once
+    :tests '[once/a once/b]
+    :whole? true}
+   {:ns 'hook
+    :tests '[hook/a hook/uncalled]
+    :whole? true}])
+
+(defn- assignments [inventory jobs]
+  (mapv #(vec (@#'run/assigned-tests inventory %)) jobs))
+
+(deftest packing-by-time-keeps-fixture-units-and-assigns-missing-times
+  (let [hints {'a/slow 100
+               'a/medium 50
+               'a/fast 5
+               'once/a 40
+               'once/b 40
+               'hook/a 5
+               'old/gone 900}
+        jobs (run/pack-jobs packing-inventory 2 hints)]
+    (is (= '[[a/slow a/new a/fast hook/a hook/uncalled] [a/medium once/a once/b]] (assignments packing-inventory jobs)))
+    (is (= (frequencies (mapcat :tests packing-inventory)) (frequencies (mapcat identity (assignments packing-inventory jobs)))))
+    (is (= jobs (run/pack-jobs packing-inventory 2 hints)))
+    (is (= 2 (count (filter #(= :namespaces (:type %)) (mapcat :jobs jobs)))))))
+
+(deftest packing-without-hints-balances-by-count
+  (let [inventory [{:ns 'a
+                    :tests '[a/one a/two a/three a/four a/five]
+                    :whole? false}]
+        jobs (run/pack-jobs inventory 2 nil)]
+    (is (= '[[a/one a/three a/five] [a/two a/four]] (assignments inventory jobs)))
+    (is (= [3 2] (mapv count (assignments inventory jobs))))))
+
+(deftest packing-with-stale-hints-still-assigns-every-test-once
+  (let [jobs (run/pack-jobs packing-inventory 12 {'gone/test 300})]
+    (is (= 12 (count jobs)))
+    (is (= (frequencies (mapcat :tests packing-inventory)) (frequencies (mapcat identity (assignments packing-inventory jobs)))))))
+
+(deftest a-test-job-cannot-span-namespaces
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"one namespace" (run/test-job '[a b] '[a/one b/two]))))
+
+(deftest packing-rejects-a-nonpositive-job-count
+  (doseq [n [0 -1 1.5]]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"positive" (run/pack-jobs packing-inventory n {})))))
+
+(deftest accepted-job-work-includes-once-and-each-fixtures
+  (with-job-project
+    (fn []
+      (reset! @(ns-resolve 'mutacio.fixtures.target 'fixture-ms) 40)
+      (let [plan (run/plan-jobs job-test-nss 3 {})
+            result (run/baseline job-targets plan nil)]
+        (is (<= 120 (:ms result)))
+        (is (<= 117 (reduce + (map :accepted-ms (:baseline-job-times result)))))
+        (is (= 3 (count @@(ns-resolve 'mutacio.fixtures.target 'events))))))))
+
+(deftest failed-attempt-work-is-separate-from-accepted-job-times
+  (fixtures/with-project "baseline-job-retries"
+    (fn []
+      (let [nss '[mutacio.fixtures.target-test]
+            coverage run/coverage
+            attempts (atom [])
+            result (with-redefs [run/coverage (fn [& args]
+                                                (let [result (apply coverage args)]
+                                                  (swap! attempts conj result)
+                                                  result))]
+                     (run/baseline {'mutacio.fixtures.target ["label"]} (run/plan-jobs nss 2 {}) nil))]
+        (is (= 3 (count @attempts)))
+        (is (= (apply merge-with + (map :test-ms (filter #(= :passed (:outcome %)) @attempts)))
+               (get-in result [:covered :test-ms])))
+        (is (= 2 (count (:baseline-job-times result))))
+        (is (false? (:baseline-timing-hints? result)))
+        (is (every? #(<= (:accepted-ms %) (:work-ms %)) (:baseline-job-times result)))))))
+
+(deftest a-job-manifest-with-different-loaded-inventories-stops-before-tests
+  (with-job-project
+    (fn []
+      (let [jobs (assoc-in (run/pack-jobs (run/test-inventory job-test-nss) 2 {}) [1 :test-nss] [])]
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"same full inventory" (run/baseline job-targets jobs nil)))
+        (is (empty? @@(ns-resolve 'mutacio.fixtures.target 'events)))))))
+
+(deftest a-whole-namespace-cannot-be-replaced-with-test-var-execution
+  (let [inventory [{:ns 'hook
+                    :tests '[hook/a hook/b]
+                    :whole? true}]
+        job (assoc (run/test-job '[hook] '[hook/a hook/b]) :id 0)]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"must run whole" (run/merge-baselines inventory [job] [])))))
+
+(deftest a-hook-with-no-test-vars-still-gets-a-namespace-job
+  (let [inventory [{:ns 'hook
+                    :tests []
+                    :whole? true}]
+        jobs (run/pack-jobs inventory 2 {})]
+    (is (= [1 0] (mapv (comp count :jobs) jobs)))
+    (is (= :namespaces (get-in jobs [0 :jobs 0 :type])))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"must run whole" (run/merge-baselines inventory [(assoc (run/test-job '[hook] []) :id 0)] [])))))
+
+(deftest a-malformed-accepted-record-is-a-setup-error
+  (doseq [[path value] [[[:covered :recorded] nil] [[:covered :test-ms] nil] [[:ms] ##Inf]]]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"baseline job failed"
+                          (run/merge-baselines merge-inventory merge-jobs (update-in (accepted-jobs) [0 :baseline] assoc-in path value))))))
+
+(deftest an-ordered-job-list-gets-stable-default-identities
+  (fixtures/with-project "labels"
+    (fn []
+      (let [nss '[mutacio.fixtures.target-test]
+            result (run/baseline {'mutacio.fixtures.target ["label"]}
+                                 [(run/test-job nss '[mutacio.fixtures.target-test/labels]) (run/test-job nss [])] nil)]
+        (is (= [0 1] (mapv :id (:baseline-job-times result))))
+        (is (= 1 (get-in result [:covered :test-count])))))))
+
+(deftest floating-test-times-sum-in-manifest-order-with-three-arrivals
+  (let [inventory (update-in merge-inventory [0 :tests] conj 'example.a/third-test)
+        jobs (conj merge-jobs (assoc (run/test-job '[example.a] '[example.a/third-test]) :id :third))
+        records (-> (accepted-jobs)
+                    (conj (accepted-job :third 700 'example.a/third-test))
+                    (assoc-in [0 :baseline :covered :test-ms] {'example.a/first-test 1.0e16})
+                    (assoc-in [1 :baseline :covered :test-ms] {'example.a/first-test 1})
+                    (assoc-in [2 :baseline :covered :test-ms] {'example.a/first-test 1}))
+        result (run/merge-baselines inventory jobs records)]
+    (is (= result (run/merge-baselines inventory jobs (reverse records))))
+    (is (zero? (compare 1.0e16 (get-in result [:covered :test-ms 'example.a/first-test]))))))

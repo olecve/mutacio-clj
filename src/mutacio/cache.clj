@@ -278,6 +278,28 @@
       (catch Exception e
         (warn (str "the baseline record " file " could not be read, so the run ignores it: " (ex-message e)))))))
 
+(defn baseline-timing-hints
+  "Read only test times from the newest compatible baseline, including after file hashes changed.
+
+  Ignore execution mode and worker count. Require the same schema, classpath, targets, test namespaces
+  and result options. A hint establishes no pass and supplies no calls, flags or write allowances."
+  [dir inputs]
+  (let [identity-key #(dissoc % :sources :runner :baseline-mode :jobs)
+        wanted (:key inputs)]
+    (when (every? #(contains? wanted %) [:version :classpath :targets :test-nss :options])
+      (some (fn [file]
+              (try
+                (let [entry (edn/read-string (slurp file))
+                      times (get-in entry [:covered :test-ms])]
+                  (when (and (baseline-entry? entry)
+                             (= (identity-key wanted) (identity-key (:key entry)))
+                             (every? #(< % Double/POSITIVE_INFINITY) (vals times)))
+                    times))
+                (catch Exception _ nil)))
+            (sort-by (fn [^java.io.File file] [(- (.lastModified file)) (.getName file)])
+                     (filter #(re-matches #"\.baseline-[0-9a-f]{64}\.edn" (.getName ^java.io.File %))
+                             (.listFiles (io/file dir))))))))
+
 (defn- prune-baselines! [file]
   ;; Per-target JVMs need separate keys, but old selections and classpaths must not grow the cache forever.
   (doseq [old (->> (.listFiles (.getParentFile (io/file file)))

@@ -274,7 +274,7 @@
                       (some? load-ms) (assoc :load-ms load-ms)
                       (some? test-load-ms) (assoc :test-load-ms test-load-ms)
                       ; a target whose outcomes all come from the cache still ran beside the shared baseline
-                      (or baseline baseline-result) (merge (select-keys (or baseline baseline-result) [:baseline-ms :baseline-reused? :baseline-write-check-ms :baseline-stages :baseline-recording-stages :captured-functions])))
+                      (or baseline baseline-result) (merge (select-keys (or baseline baseline-result) [:baseline-ms :baseline-reused? :baseline-write-check-ms :baseline-stages :baseline-recording-stages :baseline-job-times :baseline-timing-hints? :capture-provenance :captured-functions])))
                     (assoc :target target :tests test-nss :since since :exit (report/exit-code summary) :restarts []
                            :test-namespace-ms (run/test-namespace-ms (:test-ms covered))
                            :prepare-ms prepare-ms))

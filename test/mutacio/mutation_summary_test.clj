@@ -76,3 +76,25 @@
     (is (str/includes? output "| Test load | Baseline key | Snapshot | Git ignored | Capture scan | Recording | Wrap | Tests | Fixtures/overhead | Unwrap | Guard start | Cache write | Plain | Baseline other |"))
     (is (str/includes? output "| 13 ms | 11 ms | 21 ms | 31 ms | 81 ms | 910 ms | 101 ms | 601 ms | 151 ms | 51 ms | 41 ms | 51 ms | 61 ms | 71 ms |"))
     (is (str/includes? output "are parts of Recording, summed over retries"))))
+
+(deftest timing-table-keeps-job-work-separate-from-wall-phases
+  (let [output (summary-output {:target 'app.core
+                                :duration-ms 1000
+                                :baseline-ms 50
+                                :baseline-timing-hints? true
+                                :baseline-stages {:timing-hint-ms 11
+                                                  :inventory-ms 12
+                                                  :grouping-ms 13
+                                                  :manifest-ms 14
+                                                  :jobs-ms 15
+                                                  :merge-ms 16}
+                                :baseline-job-times [{:id :one
+                                                      :work-ms 500
+                                                      :accepted-ms 20
+                                                      :stages {:recording-ms 400
+                                                               :plain-ms 30}}]})]
+    (is (str/includes? output "| Hint lookup | Hints | Inventory | Grouping | Manifest | Jobs wall | Merge |"))
+    (is (str/includes? output "| 11 ms | yes | 12 ms | 13 ms | 14 ms | 15 ms | 16 ms |"))
+    (is (str/includes? output "### Baseline jobs (work)"))
+    (is (str/includes? output "| `app.core` | :one | 500 ms | 20 ms | 400 ms | 30 ms |"))
+    (is (str/includes? output "do not subtract it from wall time"))))

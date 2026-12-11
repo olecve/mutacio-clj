@@ -388,6 +388,18 @@ it. The stages describe the last JVM, as `:baseline-ms` does.
 | `:cache-write-ms`    | Write the new baseline record and prune old records.                                                                                         |
 | `:other-ms`          | The rest of `:baseline-ms`, including bookkeeping, output, checks after a failed recording and rounding.                                     |
 
+Programmatic baseline job runs also report `:timing-hint-ms`, `:inventory-ms`, `:grouping-ms`, `:manifest-ms`,
+`:jobs-ms` and `:merge-ms` in `:baseline-stages` when those steps run. `:baseline-timing-hints?` says whether planning
+found test-time hints. These keys are absent from the serial command path. Jobs still run sequentially in this JVM;
+there is no jobs command option.
+
+`:baseline-job-times` lists each job's `:id`, `:work-ms`, `:accepted-ms`, `:stages` and `:recording-stages` in manifest
+order. Times are whole milliseconds. Work includes scans, wrapping, failed attempts, retry restoration and a plain
+fallback. Accepted time covers only the successful attempt, including fixtures, and contributes to the baseline's `:ms`
+for the default mutant timeout. Keep these work times apart from wall phases; future workers can overlap them.
+`:capture-provenance` keeps captured-function pairs by job ID when records are merged. Current phase times, job work,
+hint availability and captures stay out of the stored scheduling record. The record keeps accepted test times.
+
 `:baseline-recording-stages` breaks down `:recording-ms`. Keep it separate from `:baseline-stages` when adding times:
 these are parts of recording, not extra work. Each value is in whole milliseconds. Retries sum each stage across both
 recordings, including the failed one. A plain fallback has its own `:plain-ms` above; its test times are in
