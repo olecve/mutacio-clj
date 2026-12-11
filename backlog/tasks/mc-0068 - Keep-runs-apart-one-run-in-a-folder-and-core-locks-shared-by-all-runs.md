@@ -53,7 +53,7 @@ JVMs remain private to a run.
 
 ### Acceptance checks
 
-- [ ] A second run, `--apply` and `--restore` fail before project or cache work in the same canonical folder. Separate
+- [x] A second run, `--apply` and `--restore` fail before project or cache work in the same canonical folder. Separate
       worktrees can run together. A read-only project works with locks outside it.
 - [ ] Suspend a child, kill its parent, start a second command, then resume the child. The folder remains unavailable
       until all original processes end, for baseline workers and `--jvm-per-target` children.
@@ -142,3 +142,27 @@ Found by three review rounds of ADR 0014:
   Test: a project folder that cannot be written.
 - **The lock folder.** Per host, so a shared home folder does not join two machines. Needs `FileChannel` locks between
   processes, such as on a local disk.
+
+## Implementation notes, 2026-12-11
+
+Part 1 implements canonical-folder exclusion before every command's checks, loading, cache access and editing paths.
+`mutacio.lock` keeps one open channel per held file in a JVM registry. Locks live outside the project in the host's lock
+folder, with property and environment overrides. An exclusive owner file and a shared liveness file keep the folder
+taken until every process ends. Children receive the paths and a run token through a property read only by `-main`.
+Reports record acquisition time as `:lock-ms` in whole milliseconds. Files stay on disk; locks release in `finally`, on
+shutdown and when the operating system ends a process.
+
+New isolated tests cover canonical aliases, separate folders, read-only projects, editing commands, same-JVM contention
+without a second channel, exceptions, successive calls and cross-process contention. The parent-death test uses the
+permitted simulation instead of SIGSTOP: a real child JVM holds shared liveness until a release signal. After forcibly
+killing its parent, a second command fails; after the child ends, a command succeeds. This exercises the rule future
+baseline workers must also use. Existing per-target and stuck-mutant child tests check the current child paths.
+
+Parts 2 and 3 remain open: core and shared machine locks, then exclusive retry. No `--jobs` option is added here.
+
+Verification: `clojure -M:test` passed with 715 tests and 2,927 assertions.
+`clojure -M:cljfmt check src test test-projects` passed.
+`clojure -M:clj-kondo --cache false --lint src test test-projects` reported zero errors and zero warnings.
+`npm exec --yes prettier@3.9.9 -- --check "**/*.md"` passed with Node v24.22.3 on PATH. The 29 lock tests also passed
+with 72 assertions while an unrelated folder lock was held in the same JVM. The cache-folder failure regression passed
+alone with four assertions. No local mutation check was run; CI runs it.

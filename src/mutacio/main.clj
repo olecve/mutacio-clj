@@ -14,6 +14,7 @@
    [mutacio.forms :as forms]
    [mutacio.git :as git]
    [mutacio.guard :as guard]
+   [mutacio.lock :as lock]
    [mutacio.progress :as progress]
    [mutacio.report :as report]
    [mutacio.run :as run])
@@ -152,9 +153,10 @@
 
 (defn- write-target-report
   "Write the final EDN report and page of one target to the requested paths."
-  [summary {:keys [report html in-child?]}]
+  [summary {:keys [report html in-child? lock-ms]}]
   (when report
     (spit report (with-out-str (pprint/pprint (cond-> summary
+                                                (some? lock-ms) (assoc :lock-ms lock-ms)
                                                 in-child? (assoc :page-context (:page-context (meta summary)))))))
     (println (str "Report written to " report)))
   (when html
@@ -345,10 +347,16 @@
     (io/make-parents path)
     path))
 
+(defn- with-folder-lock [options f]
+  (if (::folder-lock options)
+    (f options)
+    (lock/with-folder (or (::folder options) (lock/project-folder)) (:folder-lock options)
+      #(f (assoc options ::folder-lock % :folder-lock (:identity %) :lock-ms (:ms %))))))
+
 (defn- finish-run
   "Write the combined report when requested, print the totals, and return the run's exit code."
-  [summaries report started one-target?]
-  (let [summary (report/run-summary summaries started)]
+  [summaries report started one-target? lock-ms]
+  (let [summary (assoc (report/run-summary summaries started) :lock-ms lock-ms)]
     (when report
       (spit report (with-out-str (pprint/pprint summary)))
       (println (str "Report written to " report)))
@@ -379,109 +387,111 @@
   [[run/with-instrument-recording]] does."
   [targets test-nss {:keys [cache-dir report html]
                      :as options}]
-  (let [started (Instant/now)
+  (with-folder-lock options
+    (fn [options]
+      (let [started (Instant/now)
         ; A stuck test can leave with-redefs active in this JVM while the handoff runs.
-        handoff-functions {:resume-target resume-target
-                           :this-jvm this-jvm
-                           :mutate-in-child mutate-in-child
-                           :run-child run-child
-                           :handoff-stop handoff-stop
-                           :forget! cache/forget!
-                           :write-whole apply/write-whole}
-        resume-target (:resume-target handoff-functions)
-        this-jvm (:this-jvm handoff-functions)
-        options (assoc options :baseline-command (or (:baseline-command options) (when (:fresh options) (str (java.util.UUID/randomUUID)))) ::handoff-functions handoff-functions :baseline-targets (or (:baseline-targets options) (vec (distinct targets))))
-        files (mapv source-file targets)
-        one-target? (= 1 (count targets))
-        combined-report (combined-report-path report one-target?)
-        guard-root (get options :guard-root ".")]
-    (run/with-instrument-recording
-      (fn []
-        (let [load-ms (load-namespaces (distinct (concat (:baseline-targets options) targets)) test-nss)
-              jobs (mapv (fn [target file]
-                           (let [read-start (System/nanoTime)
-                                 source (slurp file)
-                                 read-ms (Math/round (/ (- (System/nanoTime) read-start) 1e6))
-                                 options (assoc options
-                                                :defs (concat (:defs options) (get (:defs-by-target options) target))
-                                                :load-ms (get load-ms target)
-                                                :test-load-ms (:test-load-ms load-ms)
-                                                :report (when-not combined-report (output-file report target ".edn" one-target?))
-                                                :html (output-file html target ".html" one-target?)
-                                                :cache (cache/project-cache cache-dir "." target test-nss options)
-                                                :guard-root guard-root)
-                                 prepared (update (prepare-source file source options) :prepare-ms (fnil + 0) read-ms)]
-                             {:target target
-                              :file file
-                              :source source
-                              :options options
-                              :prepared prepared}))
-                         targets files)
-              _ (doseq [job jobs] (some-> job :prepared :message println))
-              baseline-result (when (some (comp :baseline? :prepared) jobs)
-                                (shared-baseline (into (array-map) (map (fn [{:keys [target prepared]}]
-                                                                          [target (:def-names prepared)])) jobs)
-                                                 test-nss (assoc options :guard-root guard-root)))
-              setup-ms (:duration-ms (report/with-duration {} started))
-              handoff-guard (atom (:guard baseline-result))
-              summaries (loop [[{:keys [target file source prepared]
-                                 job-options :options} & later] jobs
-                               done []
-                               handoff-mutant nil
-                               handoff-target nil]
-                          (if-not target
-                            done
-                            (let [_ (when-not handoff-mutant
-                                      (reset! handoff-guard (some-> (:guard baseline-result) guard/reference)))
-                                  in-children? (some? handoff-mutant)
-                                  child-options (cond-> (assoc options
-                                                               :defs (:defs job-options)
-                                                               :report (:report job-options)
-                                                               :html (:html job-options)
-                                                               :handoff-guard @handoff-guard
-                                                               :handoff-mutant handoff-mutant
-                                                               :handoff-target handoff-target)
-                                                  in-children? (assoc :prior-jvms (:jvms (with-jvm (merge {:duration-ms setup-ms} (select-keys baseline-result [:baseline-ms :baseline-reused?])) :first))))
-                                  summary (if in-children?
-                                            (resume-target (this-jvm) target test-nss child-options true nil)
-                                            (mutate-source target file source test-nss
-                                                           (assoc job-options
-                                                                  :prepared prepared
-                                                                  :setup-ms setup-ms
-                                                                  :defer-output? true
-                                                                  :baseline-result baseline-result
-                                                                  :more-mutants? (some (comp seq :to-run :prepared) later))))
-                                  handoff? (and (not in-children?) (not (:in-child? options)) (stuck-stop? summary))
-                                  handoff-mutant (or handoff-mutant (when handoff? (:stuck-mutant summary)))
-                                  handoff-target (or handoff-target (when handoff? target))
-                                  summary (if handoff?
-                                            (resume-target (this-jvm) target test-nss
-                                                           (assoc child-options
-                                                                  :handoff-mutant handoff-mutant
-                                                                  :handoff-target handoff-target)
-                                                           true summary)
-                                            summary)
-                                  summary (with-meta summary
-                                            (assoc (meta summary)
-                                                   :output-options job-options
-                                                   :page-context (or (:page-context (meta summary))
-                                                                     {:target target
-                                                                      :file (apply/relative-path file)
-                                                                      :source source
-                                                                      :test-nss test-nss
-                                                                      :test-names (map report/test-name
-                                                                                       (run/test-vars-of test-nss))
-                                                                      :since (:since options)})))
-                                  done (conj done [target summary])]
-                              (if (and (= 2 (report/exit-code summary))
-                                       (or (not handoff-mutant) (= :files-changed (:stop-reason summary))))
+            handoff-functions {:resume-target resume-target
+                               :this-jvm this-jvm
+                               :mutate-in-child mutate-in-child
+                               :run-child run-child
+                               :handoff-stop handoff-stop
+                               :forget! cache/forget!
+                               :write-whole apply/write-whole}
+            resume-target (:resume-target handoff-functions)
+            this-jvm (:this-jvm handoff-functions)
+            options (assoc options :baseline-command (or (:baseline-command options) (when (:fresh options) (str (java.util.UUID/randomUUID)))) ::handoff-functions handoff-functions :baseline-targets (or (:baseline-targets options) (vec (distinct targets))))
+            files (mapv source-file targets)
+            one-target? (= 1 (count targets))
+            combined-report (combined-report-path report one-target?)
+            guard-root (get options :guard-root ".")]
+        (run/with-instrument-recording
+          (fn []
+            (let [load-ms (load-namespaces (distinct (concat (:baseline-targets options) targets)) test-nss)
+                  jobs (mapv (fn [target file]
+                               (let [read-start (System/nanoTime)
+                                     source (slurp file)
+                                     read-ms (Math/round (/ (- (System/nanoTime) read-start) 1e6))
+                                     options (assoc options
+                                                    :defs (concat (:defs options) (get (:defs-by-target options) target))
+                                                    :load-ms (get load-ms target)
+                                                    :test-load-ms (:test-load-ms load-ms)
+                                                    :report (when-not combined-report (output-file report target ".edn" one-target?))
+                                                    :html (output-file html target ".html" one-target?)
+                                                    :cache (cache/project-cache cache-dir "." target test-nss options)
+                                                    :guard-root guard-root)
+                                     prepared (update (prepare-source file source options) :prepare-ms (fnil + 0) read-ms)]
+                                 {:target target
+                                  :file file
+                                  :source source
+                                  :options options
+                                  :prepared prepared}))
+                             targets files)
+                  _ (doseq [job jobs] (some-> job :prepared :message println))
+                  baseline-result (when (some (comp :baseline? :prepared) jobs)
+                                    (shared-baseline (into (array-map) (map (fn [{:keys [target prepared]}]
+                                                                              [target (:def-names prepared)])) jobs)
+                                                     test-nss (assoc options :guard-root guard-root)))
+                  setup-ms (:duration-ms (report/with-duration {} started))
+                  handoff-guard (atom (:guard baseline-result))
+                  summaries (loop [[{:keys [target file source prepared]
+                                     job-options :options} & later] jobs
+                                   done []
+                                   handoff-mutant nil
+                                   handoff-target nil]
+                              (if-not target
                                 done
-                                (recur later done handoff-mutant handoff-target)))))]
+                                (let [_ (when-not handoff-mutant
+                                          (reset! handoff-guard (some-> (:guard baseline-result) guard/reference)))
+                                      in-children? (some? handoff-mutant)
+                                      child-options (cond-> (assoc options
+                                                                   :defs (:defs job-options)
+                                                                   :report (:report job-options)
+                                                                   :html (:html job-options)
+                                                                   :handoff-guard @handoff-guard
+                                                                   :handoff-mutant handoff-mutant
+                                                                   :handoff-target handoff-target)
+                                                      in-children? (assoc :prior-jvms (:jvms (with-jvm (merge {:duration-ms setup-ms} (select-keys baseline-result [:baseline-ms :baseline-reused?])) :first))))
+                                      summary (if in-children?
+                                                (resume-target (this-jvm) target test-nss child-options true nil)
+                                                (mutate-source target file source test-nss
+                                                               (assoc job-options
+                                                                      :prepared prepared
+                                                                      :setup-ms setup-ms
+                                                                      :defer-output? true
+                                                                      :baseline-result baseline-result
+                                                                      :more-mutants? (some (comp seq :to-run :prepared) later))))
+                                      handoff? (and (not in-children?) (not (:in-child? options)) (stuck-stop? summary))
+                                      handoff-mutant (or handoff-mutant (when handoff? (:stuck-mutant summary)))
+                                      handoff-target (or handoff-target (when handoff? target))
+                                      summary (if handoff?
+                                                (resume-target (this-jvm) target test-nss
+                                                               (assoc child-options
+                                                                      :handoff-mutant handoff-mutant
+                                                                      :handoff-target handoff-target)
+                                                               true summary)
+                                                summary)
+                                      summary (with-meta summary
+                                                (assoc (meta summary)
+                                                       :output-options job-options
+                                                       :page-context (or (:page-context (meta summary))
+                                                                         {:target target
+                                                                          :file (apply/relative-path file)
+                                                                          :source source
+                                                                          :test-nss test-nss
+                                                                          :test-names (map report/test-name
+                                                                                           (run/test-vars-of test-nss))
+                                                                          :since (:since options)})))
+                                      done (conj done [target summary])]
+                                  (if (and (= 2 (report/exit-code summary))
+                                           (or (not handoff-mutant) (= :files-changed (:stop-reason summary))))
+                                    done
+                                    (recur later done handoff-mutant handoff-target)))))]
           ;; Each file is written once the whole run ends, so no file the run writes changes the cache key or
           ;; the file guard of a later target that goes on in a new JVM.
-          (doseq [[_ summary] summaries]
-            (write-target-report summary (:output-options (meta summary))))
-          (finish-run summaries combined-report started one-target?))))))
+              (doseq [[_ summary] summaries]
+                (write-target-report summary (:output-options (meta summary))))
+              (finish-run summaries combined-report started one-target? (:lock-ms options)))))))))
 
 ;; One JVM for each target
 
@@ -580,11 +590,14 @@
   [[exit-wait-ms]] after the child ended, the run goes on without the rest of it. A JVM that
   cannot start stops the run with a setup error. When this JVM ends first, such as on Ctrl-C, the
   child ends with it."
-  [{:keys [java jvm-options classpath dir cache-dir baseline-targets baseline-command]} args ^File report]
+  [{:keys [java jvm-options classpath dir cache-dir baseline-targets baseline-command folder-lock]} args ^File report]
   (let [command (concat [java] jvm-options encoding-options child-options
                         (when cache-dir [(str "-Dmutacio.cache-dir=" (.getCanonicalPath (io/file cache-dir)))])
                         (when baseline-targets [(str "-Dmutacio.baseline-targets=" (pr-str baseline-targets))])
                         (when baseline-command [(str "-Dmutacio.baseline-command=" baseline-command)])
+                        (if folder-lock
+                          [(str "-Dmutacio.folder-lock=" (pr-str folder-lock))]
+                          [(str "-Dmutacio.lock-dir=" (.getCanonicalPath (lock/lock-dir)))])
                         ["-cp" classpath "clojure.main" "-m" "mutacio.main"]
                         args)
         process (try
@@ -666,7 +679,7 @@
     (when (and (.exists report-file) (not (.delete report-file)))
       (throw (error/setup-error (str "Could not delete the report of an earlier run, " report-file "."))))
     (let [{:keys [exit ended?]} (run-child (assoc jvm :cache-dir cache-dir :baseline-targets (:baseline-targets options)
-                                                  :baseline-command (:baseline-command options))
+                                                  :baseline-command (:baseline-command options) :folder-lock (:folder-lock options))
                                            (child-args target test-nss options (.getAbsolutePath report-file))
                                            report-file)
           result (read-report report-file)
@@ -762,28 +775,30 @@
   times. Other early stops end only that target, and the next target runs. A target that stops
   because a test changed a file stops the run, since every child works in the same folder."
   [jvm targets test-nss options]
-  (let [started (Instant/now)
-        one-target? (= 1 (count targets))
-        combined-report (combined-report-path (:report options) one-target?)
-        options (cond-> (assoc options :baseline-command (or (:baseline-command options) (when (:fresh options) (str (java.util.UUID/randomUUID)))) :baseline-targets (or (:baseline-targets options) (vec (distinct targets))))
-                  combined-report (dissoc :report))
-        summaries (reduce (fn [done target]
-                            (let [summary (resume-target jvm target test-nss
-                                                         (assoc options :defs (concat (:defs options)
-                                                                                      (get (:defs-by-target options) target)))
-                                                         one-target? nil)
-                                  done (conj done [target summary])]
-                              (if (= :files-changed (:stop-reason summary))
-                                (reduced done)
-                                done)))
-                          []
-                          targets)]
+  (with-folder-lock (assoc options ::folder (:dir jvm))
+    (fn [options]
+      (let [started (Instant/now)
+            one-target? (= 1 (count targets))
+            combined-report (combined-report-path (:report options) one-target?)
+            options (cond-> (assoc options :baseline-command (or (:baseline-command options) (when (:fresh options) (str (java.util.UUID/randomUUID)))) :baseline-targets (or (:baseline-targets options) (vec (distinct targets))))
+                      combined-report (dissoc :report))
+            summaries (reduce (fn [done target]
+                                (let [summary (resume-target jvm target test-nss
+                                                             (assoc options :defs (concat (:defs options)
+                                                                                          (get (:defs-by-target options) target)))
+                                                             one-target? nil)
+                                      done (conj done [target summary])]
+                                  (if (= :files-changed (:stop-reason summary))
+                                    (reduced done)
+                                    done)))
+                              []
+                              targets)]
     ; as in [[mutate]], the files wait for the end of the run, so none changes a later child's cache key
-    (doseq [[target summary] summaries]
-      (write-target-report summary (assoc options
-                                          :report (output-file (:report options) target ".edn" one-target?)
-                                          :html (output-file (:html options) target ".html" one-target?))))
-    (finish-run summaries combined-report started one-target?)))
+        (doseq [[target summary] summaries]
+          (write-target-report summary (assoc options
+                                              :report (output-file (:report options) target ".edn" one-target?)
+                                              :html (output-file (:html options) target ".html" one-target?))))
+        (finish-run summaries combined-report started one-target? (:lock-ms options))))))
 
 (def ^:private default-test-dirs ["test"])
 
@@ -1005,62 +1020,69 @@
 
   `jvm` says what [[-main]] reads from the JVM's system properties: `in-child?` for a JVM that a run
   started, `tests-selected?` when its parent chose the test namespaces, and `baseline-command`
-  to identify records made by a fresh command. A test that calls this
+  to identify records made by a fresh command. `folder-lock` lets a child join its parent's run. A test that calls this
   function in such a JVM does not take them on."
   ([args kept cache-dir] (run-cli args kept cache-dir {}))
-  ([args kept cache-dir {:keys [in-child? tests-selected? baseline-targets baseline-command]}]
-   (let [{:keys [options arguments errors summary]} (cli/parse-opts args cli-options)
+  ([args kept cache-dir jvm]
+   (try
+     (with-folder-lock jvm
+       (fn [{:keys [in-child? tests-selected? baseline-targets baseline-command]
+             :as jvm}]
+         (let [{:keys [options arguments errors summary]} (cli/parse-opts args cli-options)
         ;; The raw arguments also count, so help wins over an option that takes "--help" as its value.
-         help? (or (:help options) (some #{"-h" "--help"} args))
-         targets (mapv symbol arguments)
-         errors (when-not help? (into (vec errors) (usage-errors options targets)))]
-     (if (or help? (seq errors))
-       (do (println (str/join "\n" (concat errors [usage summary])))
-           (if help? 0 2))
-       (try
-         (cond
-           (:restore options) (do (println (apply/restore-mutant kept))
-                                  0)
+               help? (or (:help options) (some #{"-h" "--help"} args))
+               targets (mapv symbol arguments)
+               errors (when-not help? (into (vec errors) (usage-errors options targets)))]
+           (if (or help? (seq errors))
+             (do (println (str/join "\n" (concat errors [usage summary])))
+                 (if help? 0 2))
+             (cond
+               (:restore options) (do (println (apply/restore-mutant kept))
+                                      0)
           ; mutate: skip first: --apply takes exactly one target
-           (:apply options) (do (println (apply/apply-mutant (source-file (first targets)) (:apply options) kept))
-                                0)
-           (apply/applied-mutant kept) (throw (error/setup-error
-                                               (str "A mutant is still applied to "
-                                                    (-> kept apply/applied-mutant :file apply/relative-path)
-                                                    ". Put the code back with --restore before a run. If --restore"
-                                                    " cannot finish, delete " kept " once you have what you need"
-                                                    " from it.")))
-           :else (let [{:keys [targets defs-by-target]} (parse-targets targets)
-                       targets (or (not-empty targets) (found-targets (:src-dir options)))
-                       test-nss (run-test-namespaces (assoc options ::tests-selected? tests-selected?))
-                       run-options {:defs (:def options)
-                                    :defs-by-target defs-by-target
-                                    :since (:since options)
-                                    :timeout (:timeout options)
-                                    :report (:report options)
-                                    :html (:html options)
-                                    :all-tests (:all-tests options)
-                                    :show-test-output (:show-test-output options)
-                                    :fresh (:fresh options)
-                                    :iterate (:iterate options)
-                                    :cache-dir cache-dir
-                                    :in-child? (boolean in-child?)
-                                    :baseline-command baseline-command
-                                    :baseline-targets baseline-targets}]
-                   (if (:jvm-per-target options)
-                     (mutate-in-children (this-jvm) targets test-nss run-options)
-                     (binding [run/*show-test-output* (:show-test-output options)]
-                       (mutate targets test-nss run-options)))))
-         (catch Throwable e
-           (println (if (::error/setup (ex-data e)) (ex-message e) (str "The run failed: " e)))
-           2))))))
+               (:apply options) (do (println (apply/apply-mutant (source-file (first targets)) (:apply options) kept))
+                                    0)
+               (apply/applied-mutant kept) (throw (error/setup-error
+                                                   (str "A mutant is still applied to "
+                                                        (-> kept apply/applied-mutant :file apply/relative-path)
+                                                        ". Put the code back with --restore before a run. If --restore"
+                                                        " cannot finish, delete " kept " once you have what you need"
+                                                        " from it.")))
+               :else (let [{:keys [targets defs-by-target]} (parse-targets targets)
+                           targets (or (not-empty targets) (found-targets (:src-dir options)))
+                           test-nss (run-test-namespaces (assoc options ::tests-selected? tests-selected?))
+                           run-options {::folder-lock (::folder-lock jvm)
+                                        :folder-lock (:folder-lock jvm)
+                                        :lock-ms (:lock-ms jvm)
+                                        :defs (:def options)
+                                        :defs-by-target defs-by-target
+                                        :since (:since options)
+                                        :timeout (:timeout options)
+                                        :report (:report options)
+                                        :html (:html options)
+                                        :all-tests (:all-tests options)
+                                        :show-test-output (:show-test-output options)
+                                        :fresh (:fresh options)
+                                        :iterate (:iterate options)
+                                        :cache-dir cache-dir
+                                        :in-child? (boolean in-child?)
+                                        :baseline-command baseline-command
+                                        :baseline-targets baseline-targets}]
+                       (if (:jvm-per-target options)
+                         (mutate-in-children (this-jvm) targets test-nss run-options)
+                         (binding [run/*show-test-output* (:show-test-output options)]
+                           (mutate targets test-nss run-options)))))))))
+     (catch Throwable e
+       (println (if (::error/setup (ex-data e)) (ex-message e) (str "The run failed: " e)))
+       2))))
 
 (defn -main
   "Run the command line `args` as [[run-cli]] does, and exit with its code."
   {:mutate/skip "it exits the JVM, so no test calls it, and run-cli holds what it does"}
   [& args]
   (System/exit (run-cli args apply/applied-file (System/getProperty "mutacio.cache-dir" cache/default-dir)
-                        {:in-child? (Boolean/getBoolean "mutacio.child")
+                        {:folder-lock (some-> (System/getProperty "mutacio.folder-lock") edn/read-string)
+                         :in-child? (Boolean/getBoolean "mutacio.child")
                          :tests-selected? (Boolean/getBoolean "mutacio.tests-selected")
                          :baseline-command (System/getProperty "mutacio.baseline-command")
                          :baseline-targets (some-> (System/getProperty "mutacio.baseline-targets") edn/read-string)})))

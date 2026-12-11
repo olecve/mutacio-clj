@@ -3,7 +3,7 @@
    [clojure.edn :as edn]
    [clojure.java.io :as io]
    [clojure.string :as str]
-   [clojure.test :refer [deftest is]]
+   [clojure.test :refer [deftest is use-fixtures]]
    [clojure.tools.cli :as cli]
    [mutacio.apply :as apply]
    [mutacio.cache :as cache]
@@ -11,13 +11,27 @@
    [mutacio.forms :as forms]
    [mutacio.git :as git]
    [mutacio.guard :as guard]
+   [mutacio.lock :as lock]
    [mutacio.main :as mutate]
    [mutacio.report :as report]
-   [mutacio.run :as run])
+   [mutacio.run :as run]
+   [mutacio.temp-dir :as temp-dir])
   (:import
    (java.io File IOException StringWriter)
    (java.nio.file Files)
    (java.nio.file.attribute FileAttribute)))
+
+(use-fixtures :each
+  (fn [f]
+    (temp-dir/with-dir "mutacio-main-locks-"
+      (fn [dir]
+        (let [previous (System/getProperty "mutacio.lock-dir")]
+          (System/setProperty "mutacio.lock-dir" (str dir))
+          (try (f)
+               (finally
+                 (if previous
+                   (System/setProperty "mutacio.lock-dir" previous)
+                   (System/clearProperty "mutacio.lock-dir")))))))))
 
 (defn- run-target
   ([options] (run-target fixtures/target-source options))
@@ -791,7 +805,8 @@
      (fixtures/write! dir path ((get edit path identity) (fixtures/project-file "two-targets" path))))
    (fixtures/with-namespaces "two-targets" two-targets
      (fn []
-       (with-redefs [mutate/source-file #(io/file dir (fixtures/project-path %))]
+       (with-redefs [lock/project-folder #(.getCanonicalPath (io/file dir))
+                     mutate/source-file #(io/file dir (fixtures/project-path %))]
          (finding-only-in [(str (io/file dir "src")) (str (io/file dir "test")) (str (io/file dir "empty"))]
                           #(f (fn [& args]
                                 (let [code (atom nil)
@@ -1005,9 +1020,10 @@
                                       [code output] (run "mutacio.fixtures.target" "-r" (str file))
                                       summary (edn/read-string (slurp file))]
                                   (is (= 0 code) output)
+                                  (is (nat-int? (:lock-ms summary)))
                                   (is (= #{:definitions :not-mutated :loaded-once :const-defs :other-forms :unreached
                                            :not-covered :note :tests-run :totals :score :covered-score :mutants :ignored
-                                           :stopped :target :tests :since :exit :duration-ms :baseline-ms :test-namespace-ms
+                                           :stopped :target :tests :since :exit :duration-ms :lock-ms :baseline-ms :test-namespace-ms
                                            :restarts :jvms :prepare-ms :load-ms :test-load-ms :plan-ms :plan-stages :baseline-reused? :baseline-stages :baseline-recording-stages :captured-functions}
                                          (set (keys summary))))
                                   (is (= 'mutacio.fixtures.target (:target summary)))
@@ -1526,7 +1542,7 @@
 
 (defn- without-times [summary]
   (-> summary
-      (dissoc :duration-ms :jvms :baseline-ms :baseline-reused? :test-namespace-ms :plan-ms :plan-stages :prepare-ms :load-ms :test-load-ms :baseline-stages :baseline-recording-stages :captured-functions)
+      (dissoc :duration-ms :lock-ms :jvms :baseline-ms :baseline-reused? :test-namespace-ms :plan-ms :plan-stages :prepare-ms :load-ms :test-load-ms :baseline-stages :baseline-recording-stages :captured-functions)
       (update :mutants (partial mapv #(dissoc % :ms)))))
 
 (defn- without-progress [summary]
@@ -2185,7 +2201,8 @@
       (doseq [n two-targets]
         (run/load-text n (slurp (io/file root (fixtures/project-path n)))))
       (let [project-cache cache/project-cache]
-        (with-redefs [mutate/source-file #(io/file root (fixtures/project-path %))
+        (with-redefs [lock/project-folder #(.getCanonicalPath (io/file root))
+                      mutate/source-file #(io/file root (fixtures/project-path %))
                       cache/project-cache (fn [dir _ target tests options]
                                             (project-cache dir root target tests options))]
           (f (fn [targets options]
@@ -3101,7 +3118,7 @@
                                           (mutate/absolute-classpath (System/getProperty "java.class.path"))])
                     :dir (str dir))
          report-file (io/file dir report-path)
-         command (concat [(:java jvm) "-cp" (:classpath jvm) "clojure.main" "-m" "mutacio.main"]
+         command (concat [(:java jvm) (str "-Dmutacio.lock-dir=" (System/getProperty "mutacio.lock-dir")) "-cp" (:classpath jvm) "clojure.main" "-m" "mutacio.main"]
                          args ["--timeout" "300" "--show-test-output" "-r" (str report-file)])
          process (-> (ProcessBuilder. ^java.util.List command)
                      mutate/without-option-variables
