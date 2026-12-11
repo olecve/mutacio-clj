@@ -1,12 +1,12 @@
 ---
 id: MC-0101
 title: "Keep CI from downloading Clojure from Maven Central"
-status: Review
+status: Done
 labels: ["ci", "bug"]
 priority: medium
 created_date: "2026-12-11"
 updated_date: "2026-12-11"
-references: []
+references: ["https://github.com/olecve/mutacio-clj/pull/51"]
 ---
 
 ## Description
