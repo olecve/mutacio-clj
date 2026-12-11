@@ -4,6 +4,11 @@
 
 Proposed, 2026-12-04
 
+2026-12-11: MC-0068 part 1 implements folder exclusion. The parent holds an exclusive owner lock, and each process holds
+a shared liveness lock on a second file. A new command must take both files exclusively. Children thus keep the folder
+taken after `kill -9` of the parent, until the last child ends. This replaces the parent-only mechanism described below.
+Core locks, shared machine access and exclusive retry remain proposed.
+
 ## Context
 
 This record builds on the runs and workers in [ADR 0011](0011-run-mutants-in-parallel-worker-jvms.md), their protocol in

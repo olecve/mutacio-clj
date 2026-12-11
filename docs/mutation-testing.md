@@ -46,6 +46,9 @@ clojure -M:test:mutate cljs-patrol.groups.reagent -t cljs-patrol.groups.reagent-
 clojure -M:test:mutate
 ```
 
+Only one mutacio command can use a project folder at a time, including `--apply` and `--restore`. A second command stops
+with exit code 2. Wait for the run and its children to end, or use another worktree to run in parallel.
+
 To name one definition directly, use a qualified name:
 
 ```bash

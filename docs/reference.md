@@ -13,6 +13,25 @@ clojure -M:test:mutate TARGET-NS --apply 'ROW:COL:OPERATOR'
 clojure -M:test:mutate --restore
 ```
 
+Every command first takes the lock for its canonical project folder, including `--apply`, `--restore` and `--help`. A
+second command in that folder stops immediately with exit code 2 and this message, with the folder's path:
+
+```text
+Another mutacio run uses this folder: /path/to/project. Wait for it, or run in another worktree.
+```
+
+Locks live outside the project in `~/.cache/mutacio/locks/<host>/`, so separate hosts with a shared home folder stay
+apart and a read-only project works. The system property `mutacio.lock-dir` takes priority over the environment variable
+`MUTACIO_LOCK_DIR`. Either override names the complete lock folder, for example a local folder shared by containers on
+one host. Use a file system that supports shared and exclusive `FileChannel` locks between processes.
+
+Each canonical project path is hashed with SHA-256 to name `<hash>.lock` and `<hash>.live`. The command holds the first
+file exclusively. Every process in its run holds the second file shared. A new command must take both files exclusively,
+so children keep the folder taken after a parent is killed, until the last child ends. Children get the file paths and a
+run token through `mutacio.folder-lock`, read only by the command entry point. They take no second exclusive owner lock.
+A command releases its locks when it ends or throws; shutdown and the operating system also release them. The files stay
+on disk and must not be deleted while a run is active. Their presence alone does not mean a run is active.
+
 A target is a namespace or a qualified name, such as `my.app.core/parse-line`. The qualified name selects only that
 definition, as `my.app.core -d parse-line` does. Names of one namespace make one target. Each namespace runs in the
 order it first appears, with only its own names:
@@ -359,6 +378,10 @@ copies hide calls from test selection and can change identity comparisons under 
 warning with up to three pairs; a fallback note shows up to 10. The pairs and scan time stay out of the cache. A reused
 baseline skips the scan and omits `:captured-functions`, the scan stage and the warning, while keeping any stored
 fallback note.
+
+The run report also records `:lock-ms`, the folder lock check and acquisition time in whole milliseconds, separately
+from loading and test deadlines. A single-target report keeps it at the top level. With a combined report it is at the
+run level; separate target files repeat the command's value. Lock times stay out of the console and cache.
 
 Each target report has `:prepare-ms` for reading its source and building its scope and cache data, and `:load-ms` for
 loading its namespace when the runner loads it, both in whole milliseconds. Its `:plan-ms` map gives each definition's
