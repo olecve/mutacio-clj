@@ -4,6 +4,15 @@
 
 Proposed, 2026-12-04
 
+2026-12-11: [ADR 0019](0019-record-the-baseline-in-parallel-worker-jvms.md) amends the baseline parts: deadlines,
+readiness, setup failures, baseline state transitions and replacement baseline cost. A failed or missing baseline job
+stops setup. Each try gets a new full test limit and a 10 s supervisor margin. A job can need two recordings and one
+plain try. An interruptible explicit timeout can retry. A default-limit recording timeout or any stuck try stops setup
+without retry, with exit code 2. Explicit timeouts stay serial in the first release. Worker setup is bounded by the
+5-minute load deadline plus the try deadlines of the slowest worker's jobs. Dumps and shutdown each get at most 10 s.
+Main retains its serial allocation through worker shutdown and serial test execution. Later mutant replacements receive
+merged coverage, without another full baseline.
+
 ## Context
 
 This record builds on the worker JVMs in [ADR 0011](0011-run-mutants-in-parallel-worker-jvms.md) and the messages and

@@ -69,3 +69,19 @@ to find.
   `:captured-functions`, while keeping any stored fallback note.
 - Tests cover captured function identity and calls, bounded diagnostics, timing attribution and totals, cache contents,
   and reuse without scanning.
+
+## Measured after the fix
+
+2026-12-11, cljs-patrol 57aa220 (their fix) in a scratch clone, this task's branch through `:local/root`, target
+`cljs-patrol.groups.reagent` with `-d hiccup-head-loc? -d data-vector?` (7 mutants), all tests, under `nice`. Reports
+`out/10-fixed-first.edn` and `out/11-fixed-after-edit.edn` in that clone.
+
+| Run                             | b0075a5 (before)                         | 57aa220 (after)                  |
+| ------------------------------- | ---------------------------------------- | -------------------------------- |
+| after a comment edit, all tests | 155 s wall                               | 82 s wall                        |
+| `:baseline-ms`                  | 133789: two failed recordings, plain run | 74066: one recording run         |
+| mutants (sum of `:ms`)          | 15419 ms, each running all 1794 tests    | 1671 ms, each its selected tests |
+| result                          | 7/7 killed                               | 7/7 killed                       |
+
+A first run with `--fresh` on 57aa220 took 79 s wall and 69673 ms of baseline. The capture scan took 12 to 16 ms. No
+recording note and no captured-copy warning.

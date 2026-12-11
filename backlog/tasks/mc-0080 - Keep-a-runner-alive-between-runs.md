@@ -41,3 +41,9 @@ gets much of the gain with no process to manage.
 - Reloading a changed namespace leaves old vars and state behind; how far that can change outcomes.
 
 <!-- SECTION:DESCRIPTION:END -->
+
+## Changes 2026-12-11
+
+[MC-0106](mc-0106%20-%20Spike-keep-fresh-worker-JVMs-warm-under-a-supervisor.md) takes the speed part of this idea
+without its reload risk: a supervisor keeps fresh workers warm and replaces them after each run or edit, instead of
+reloading changed namespaces into a JVM that ran tests. Keep this task as Idea until the spike reports.
