@@ -1,11 +1,11 @@
 ---
 id: MC-0102
 title: "Time each stage of the baseline"
-status: Next
+status: Done
 labels: ["run", "report"]
 created_date: "2026-12-11"
 updated_date: "2026-12-11"
-references: []
+references: ["https://github.com/olecve/mutacio-clj/pull/52"]
 ---
 
 ## Description

@@ -1,12 +1,12 @@
 ---
 id: MC-0103
 title: "Find why recording changes a test result in cljs-patrol"
-status: Review
+status: Done
 labels: ["run", "bug"]
 priority: high
 created_date: "2026-12-11"
 updated_date: "2026-12-11"
-references: []
+references: ["https://github.com/olecve/mutacio-clj/pull/53"]
 ---
 
 ## Description
