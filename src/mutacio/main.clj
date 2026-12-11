@@ -350,7 +350,7 @@
 (defn- with-folder-lock [options f]
   (if (::folder-lock options)
     (f options)
-    (lock/with-folder (or (::folder options) (lock/project-folder)) (:folder-lock options)
+    (lock/with-folder (or (::folder options) (lock/project-folder)) (:folder-lock options) (boolean (:until-exit? options))
       #(f (assoc options ::folder-lock % :folder-lock (:identity %) :lock-ms (:ms %))))))
 
 (defn- finish-run
@@ -1020,8 +1020,9 @@
 
   `jvm` says what [[-main]] reads from the JVM's system properties: `in-child?` for a JVM that a run
   started, `tests-selected?` when its parent chose the test namespaces, and `baseline-command`
-  to identify records made by a fresh command. `folder-lock` lets a child join its parent's run. A test that calls this
-  function in such a JVM does not take them on."
+  to identify records made by a fresh command. `folder-lock` lets a child join its parent's run. `until-exit?` keeps
+  the folder lock until the JVM ends, as a command line run must. A test that calls this function in such a JVM does not
+  take them on."
   ([args kept cache-dir] (run-cli args kept cache-dir {}))
   ([args kept cache-dir jvm]
    (try
@@ -1081,7 +1082,8 @@
   {:mutate/skip "it exits the JVM, so no test calls it, and run-cli holds what it does"}
   [& args]
   (System/exit (run-cli args apply/applied-file (System/getProperty "mutacio.cache-dir" cache/default-dir)
-                        {:folder-lock (some-> (System/getProperty "mutacio.folder-lock") edn/read-string)
+                        {:until-exit? true
+                         :folder-lock (some-> (System/getProperty "mutacio.folder-lock") edn/read-string)
                          :in-child? (Boolean/getBoolean "mutacio.child")
                          :tests-selected? (Boolean/getBoolean "mutacio.tests-selected")
                          :baseline-command (System/getProperty "mutacio.baseline-command")

@@ -144,13 +144,8 @@
       (release-file! liveness)
       (throw e))))
 
-(defn with-folder
-  "Call `f` with the acquired folder lock identity and its acquisition time in whole milliseconds.
-
-  A child passes its parent's `identity` and holds only shared liveness. A new command passes nil
-  and must take both files exclusively before joining liveness. Files stay on disk: deleting one
-  could let two processes lock different inodes for the same folder."
-  [folder identity f]
+(defn- with-folder*
+  [folder identity until-exit? f]
   (let [started (System/nanoTime)
         folder (.getCanonicalPath (io/file folder))
         child? (some? identity)
@@ -160,11 +155,29 @@
                     (try (release-file! (:liveness identity))
                          (finally (when-not child? (release-file! (:owner identity))))))
         hook (Thread. ^Runnable release!)]
-    (try
-      (.addShutdownHook (Runtime/getRuntime) hook)
+    (if until-exit?
       (f {:identity identity
           :ms (Math/round (/ (- (System/nanoTime) started) 1e6))})
-      (finally
-        (release!)
-        (try (.removeShutdownHook (Runtime/getRuntime) hook)
-             (catch IllegalStateException _ nil))))))
+      (try
+        (.addShutdownHook (Runtime/getRuntime) hook)
+        (f {:identity identity
+            :ms (Math/round (/ (- (System/nanoTime) started) 1e6))})
+        (finally
+          (release!)
+          (try (.removeShutdownHook (Runtime/getRuntime) hook)
+               (catch IllegalStateException _ nil)))))))
+
+(defn with-folder
+  "Call `f` with the acquired folder lock identity and its acquisition time in whole milliseconds.
+
+  A child passes its parent's `identity` and holds only shared liveness. A new command passes nil
+  and must take both files exclusively before joining liveness. Files stay on disk: deleting one
+  could let two processes lock different inodes for the same folder.
+
+  With `until-exit?`, the locks stay held after `f` returns, until the process ends and the system
+  releases them: shutdown hooks and stuck test threads may still touch the project then, so a
+  command line run keeps the folder until its JVM is gone. Within a JVM that goes on, such as a
+  test, the locks are released when `f` returns."
+  ([folder identity f] (with-folder folder identity false f))
+  ([folder identity until-exit? f]
+   (with-folder* folder identity until-exit? f)))

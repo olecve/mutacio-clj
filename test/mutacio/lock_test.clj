@@ -302,6 +302,16 @@
     (is (.waitFor process 20 TimeUnit/SECONDS))
     (is (= 0 (:exit (command ["--help"]))))))
 
+(deftest a-command-line-run-keeps-the-folder-until-its-jvm-ends
+  (let [control (doto (io/file *root* "linger") .mkdir)
+        process (spawn "linger" control)]
+    (await-file (io/file control "returned"))
+    (is (= {:exit 2
+            :out (expected-message)} (command ["--help"])))
+    (spit (io/file control "release") "release")
+    (is (.waitFor process 20 TimeUnit/SECONDS))
+    (is (= 0 (:exit (command ["--help"]))))))
+
 (deftest child-keeps-folder-taken-after-parent-is-killed
   (let [control (doto (io/file *root* "control") .mkdir)
         _ (.mkdir (io/file control "parent"))

@@ -38,4 +38,9 @@
     "parent" (with-redefs [main/mutate (fn [_ _ options] (start-child control (:folder-lock options)))]
                (main/-main "unused" "-t" "unused-test"))
     "hold" (with-redefs [main/mutate (fn [& _] (hold control))]
-             (main/-main "unused" "-t" "unused-test"))))
+             (main/-main "unused" "-t" "unused-test"))
+    "linger" (do (main/run-cli ["--help"] (str (io/file control "applied.edn")) (str (io/file control "cache"))
+                               {:until-exit? true})
+                 (spit (io/file control "returned") "returned")
+                 (hold control)
+                 (System/exit 0))))
