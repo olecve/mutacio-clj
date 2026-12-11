@@ -952,7 +952,7 @@
                                   (is (= #{:definitions :not-mutated :loaded-once :const-defs :other-forms :unreached
                                            :not-covered :note :tests-run :totals :score :covered-score :mutants :ignored
                                            :stopped :target :tests :since :exit :duration-ms :baseline-ms :test-namespace-ms
-                                           :restarts :prepare-ms :load-ms :plan-ms :plan-stages :baseline-reused?}
+                                           :restarts :jvms :prepare-ms :load-ms :plan-ms :plan-stages :baseline-reused?}
                                          (set (keys summary))))
                                   (is (= 'mutacio.fixtures.target (:target summary)))
                                   (is (= '[mutacio.fixtures.other-test mutacio.fixtures.target-test] (:tests summary)))
@@ -1413,7 +1413,11 @@
                                       (doseq [summary targets]
                                         (is (= '[mutacio.fixtures.other-test mutacio.fixtures.target-test] (:tests summary)))
                                         (is (= (report/exit-code summary) (:exit summary)))
-                                        (is (nat-int? (:duration-ms summary))))))))))))
+                                        (is (nat-int? (:duration-ms summary)))
+                                        (is (= [{:ms (:duration-ms summary)
+                                                 :baseline-ms (:baseline-ms summary)
+                                                 :baseline-reused? false
+                                                 :start :jvm-per-target}] (:jvms summary))))))))))))
 
 (deftest a-child-with-no-report-is-in-the-combined-file
   (fixtures/with-temp-dir
@@ -1466,7 +1470,7 @@
 
 (defn- without-times [summary]
   (-> summary
-      (dissoc :duration-ms :baseline-ms :baseline-reused? :test-namespace-ms :plan-ms :plan-stages :prepare-ms :load-ms)
+      (dissoc :duration-ms :jvms :baseline-ms :baseline-reused? :test-namespace-ms :plan-ms :plan-stages :prepare-ms :load-ms)
       (update :mutants (partial mapv #(dissoc % :ms)))))
 
 (defn- without-progress [summary]
@@ -2764,7 +2768,15 @@
                 [cached] (run-cached file fixtures/target-tests {:report report-file})]
             (is (nat-int? (:baseline-ms ran)))
             (is (= (:baseline-ms ran) (:baseline-ms written)))
+            (is (= [{:ms (:duration-ms ran)
+                     :baseline-ms (:baseline-ms ran)
+                     :baseline-reused? false
+                     :start :first}] (:jvms written)))
             (is (not (contains? cached :baseline-ms)))
+            (is (= [{:ms (:duration-ms cached)
+                     :baseline-ms 0
+                     :baseline-reused? false
+                     :start :first}] (:jvms cached)))
             (is (not (contains? (edn/read-string (slurp report-file)) :baseline-ms)))))))))
 
 (deftest plan-check-times-are-recorded-per-definition
@@ -2833,6 +2845,26 @@
                                                    (apply read-file f opts))]
                                (run "mutacio.fixtures.target" "-t" "mutacio.fixtures.target-test" "-r" file))
                              (is (<= 150 (:prepare-ms (edn/read-string (slurp file)))))))))))
+
+(deftest a-target-without-a-handoff-counts-setup-in-its-only-jvm
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (run-cli-on-two-targets dir
+                              (fn [run]
+                                (let [file (io/file dir "run.edn")
+                                      load-namespaces mutate/load-namespaces]
+                                  (with-redefs [mutate/load-namespaces (fn [& args]
+                                                                         (Thread/sleep 150)
+                                                                         (apply load-namespaces args))]
+                                    (let [[code output] (run "mutacio.fixtures.target" "-r" (str file))
+                                          written (edn/read-string (slurp file))
+                                          [jvm] (:jvms written)]
+                                      (is (= 0 code) output)
+                                      (is (= [{:ms (:duration-ms written)
+                                               :baseline-ms (:baseline-ms written)
+                                               :baseline-reused? false
+                                               :start :first}] (:jvms written)))
+                                      (is (<= (+ 150 (:baseline-ms jvm)) (:ms jvm)))))))))))
 
 (deftest a-target-given-twice-keeps-its-first-load-time
   (let [loads (atom 0)
@@ -2971,6 +3003,13 @@
                 :unviable 0
                 :timeout 1} (:totals report)))
         (is (= ["loop1/4:16/body->nil"] (:restarts report)))
+        (is (= [:jvm-per-target :stuck-mutant] (mapv :start (:jvms report))))
+        (is (= [false true] (mapv :baseline-reused? (:jvms report))))
+        (is (= (:duration-ms report) (reduce + (map :ms (:jvms report)))))
+        (doseq [jvm (:jvms report)]
+          (is (nat-int? (:baseline-ms jvm)))
+          (is (<= (:baseline-ms jvm) (:ms jvm))))
+        (is (< (get-in report [:jvms 1 :ms]) (:duration-ms report)))
         (is (= [[:killed nil] [:timeout true] [:killed nil]] (map (juxt :outcome :stuck?) (:mutants report))))
         (is (empty? (:unreached report)))
         (is (nil? (:stopped report)))
@@ -2996,6 +3035,15 @@
         (is (= '[mutacio.fixtures.target mutacio.fixtures.other] (mapv :target (:targets report))))
         (is (= ["loop1/4:16/body->nil"] (:restarts target)))
         (is (= [] (:restarts other)))
+        (is (= [:first :stuck-mutant] (mapv :start (:jvms target))))
+        (is (= [:first :stuck-mutant] (mapv :start (:jvms other))))
+        (is (= [false true] (mapv :baseline-reused? (:jvms target))))
+        (is (<= 300 (get-in target [:jvms 0 :ms])))
+        (is (<= (get-in target [:jvms 0 :baseline-ms]) (get-in target [:jvms 0 :ms])))
+        (is (= (get-in target [:jvms 0 :baseline-ms]) (get-in other [:jvms 0 :baseline-ms])))
+        (doseq [summary [target other]]
+          (is (= (:duration-ms summary) (reduce + (map :ms (:jvms summary)))))
+          (is (< (get-in summary [:jvms 1 :ms]) (:duration-ms summary))))
         (is (= [3 1] (mapv #(get-in % [:totals :mutants]) (:targets report))))
         (is (every? #(nil? (:stopped %)) (:targets report)))
         (is (= 0 (:exit report)))
@@ -3041,17 +3089,92 @@
             (is (= 1 (count (re-seq #"Baseline:" out))))
             (is (not (str/includes? out "new JVM")))))))))
 
+(deftest a-stopping-handoff-counts-the-guard-and-cache-rewrite-in-the-command-jvm
+  (let [jvm {:ms 120
+             :baseline-ms 70
+             :baseline-reused? false
+             :start :first}
+        stuck {:totals (totals-of 1 0 0)
+               :stop-reason :stuck
+               :stuck-mutant "a"
+               :duration-ms 120
+               :jvms [jvm]}
+        forgotten (atom [])
+        children (atom 0)
+        options {:handoff-guard {:root "."}
+                 :handoff-mutant "a"
+                 :cache-dir "unused-cache"
+                 ::mutate/handoff-functions
+                 {:forget! (fn [_ mutant]
+                             (Thread/sleep 100)
+                             (swap! forgotten conj mutant))
+                  :mutate-in-child (fn [& _] (swap! children inc))}}]
+    (with-redefs [guard/look (fn [_]
+                               (Thread/sleep 150)
+                               [["changed.txt" :added]])]
+      (let [summary (binding [*out* (StringWriter.)]
+                      (@#'mutate/resume-target :jvm 'a '[a-test] options true stuck))
+            [entry] (:jvms summary)]
+        (is (= :files-changed (:stop-reason summary)))
+        (is (= [{:id "a"}] @forgotten))
+        (is (zero? @children))
+        (is (= [] (:restarts summary)))
+        (is (= 1 (count (:jvms summary))))
+        (is (= jvm (assoc entry :ms 120)))
+        (is (<= 370 (:ms entry)))
+        (is (= (:ms entry) (:duration-ms summary)))))))
+
+(deftest a-handoff-counts-parent-checks-without-counting-the-child-wait-again
+  (let [parent {:ms 120
+                :baseline-ms 70
+                :baseline-reused? false
+                :start :first}
+        child {:ms 400
+               :baseline-ms 5
+               :baseline-reused? true
+               :start :stuck-mutant}
+        stuck {:totals (totals-of 1 0 0)
+               :stop-reason :stuck
+               :stuck-mutant "a"
+               :duration-ms 120
+               :jvms [parent]}
+        checks (atom 0)
+        children (atom 0)
+        options {::mutate/handoff-functions
+                 {:handoff-stop (fn [& _] (swap! checks inc) nil)
+                  :mutate-in-child (fn [& _]
+                                     (swap! children inc)
+                                     {:totals (totals-of 1 1 0)
+                                      :jvms [child]})}}]
+    (with-redefs [report/with-duration (fn [summary _] (assoc summary :duration-ms 25))]
+      (let [summary (@#'mutate/resume-target :jvm 'a '[a-test] options true stuck)]
+        (is (= 2 @checks))
+        (is (= 1 @children))
+        (is (= ["a"] (:restarts summary)))
+        (is (= [(update parent :ms + 50) child] (:jvms summary)))
+        (is (= 570 (:duration-ms summary)))))))
+
 (deftest resumed-target-keeps-only-the-last-report-and-records-each-replacement
   (fixtures/with-temp-dir
     (fn [dir]
       (let [stuck {:totals (totals-of 1 1 0)
                    :stopped "stuck"
                    :stop-reason :stuck
-                   :stuck-mutant "a"}
+                   :stuck-mutant "a"
+                   :duration-ms 120
+                   :jvms [{:ms 120
+                           :baseline-ms 70
+                           :baseline-reused? false
+                           :start :jvm-per-target}]}
             stuck-again (assoc stuck :stuck-mutant "b")
             finished {:totals (totals-of 3 2 1)
                       :exit 1
-                      :mutants [:last-jvm]}
+                      :mutants [:last-jvm]
+                      :duration-ms 30
+                      :jvms [{:ms 30
+                              :baseline-ms 5
+                              :baseline-reused? true
+                              :start :jvm-per-target}]}
             reports (atom [stuck stuck-again finished])
             calls (atom [])
             options {:cache-dir (str (io/file dir "cache"))
@@ -3068,7 +3191,7 @@
                                                  (swap! reports rest)
                                                  summary))]
           (let [summary (@#'mutate/resume-target :jvm 'a '[a-test] options true nil)]
-            (is (= (assoc finished :restarts ["a" "b"]) summary))
+            (is (= (assoc finished :restarts ["a" "b"] :duration-ms 270 :jvms [(first (:jvms stuck)) (assoc (first (:jvms stuck-again)) :start :stuck-mutant) (assoc (first (:jvms finished)) :start :stuck-mutant)]) summary))
             (is (not (.exists (io/file (:report options)))) "resuming returns a result; the caller writes it")
             (is (= 1 (report/exit-code summary)))
             (is (= [[:jvm 'a '[a-test] options true]

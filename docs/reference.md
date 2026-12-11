@@ -314,7 +314,34 @@ and `-r` for them, or to the files the run writes.
 
 `-r PATH` writes every mutant and its outcome to EDN. Each target report has `:target`, `:tests`, `:since`,
 `:definitions`, `:mutants`, `:totals` and the other counts and gaps. It also has `:exit`, that target's exit code, and
-`:duration-ms`, its time in milliseconds. Each mutant that ran has `:ms`, from loading it through putting the original
+`:duration-ms`, its total wall-clock time across every JVM it ran in, in whole milliseconds. This includes the command
+JVM's setup and baseline before a handoff, the parent's handoff guard checks and cache rewrites, and child startup,
+execution and shutdown. Parent handoff work counts in the first JVM entry. Shared setup and the shared baseline count
+for each target that used them, including a later target handed off before its mutations began, so target totals can
+overlap. A target's `:jvms` is a vector in run order, with one map per JVM:
+
+| Key                 | Meaning                                                                                                                                                |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `:ms`               | This JVM's wall time for the target, in whole milliseconds. The entries sum to the target's `:duration-ms`.                                            |
+| `:baseline-ms`      | This JVM's baseline or reuse step in whole milliseconds, or 0 when no baseline was needed.                                                             |
+| `:baseline-reused?` | True when this JVM reused the whole baseline record; false for a full baseline or no baseline.                                                         |
+| `:start`            | Why it started: `:first` for the command JVM, `:stuck-mutant` after a stuck mutant, or `:jvm-per-target` for the first child requested by that option. |
+
+For example, a target that continued after a stuck mutant can have:
+
+```clojure
+{:target app.core
+ :duration-ms 15300
+ :baseline-ms 100
+ :baseline-reused? true
+ :jvms [{:ms 12000 :baseline-ms 8000 :baseline-reused? false :start :first}
+        {:ms 3300 :baseline-ms 100 :baseline-reused? true :start :stuck-mutant}]
+ :restarts ["parse/4:16/body->nil"]}
+```
+
+A target stopped by the file guard before any JVM did work for it has an empty `:jvms` vector. The CI summary's "Where
+the time went" table shows the JVM count and the sum of their baseline steps, including reuse. The existing phase keys
+at the target level describe the last JVM. Each mutant that ran has `:ms`, from loading it through putting the original
 back, rounded to whole milliseconds. A cached mutant has no `:ms`. When a baseline ran, each target report has
 `:baseline-ms`, the actual elapsed time of the full baseline or reuse step in whole milliseconds, including key
 preparation, file guard snapshots and cache work. Stored test time does not count. `:baseline-reused?` is true when the
