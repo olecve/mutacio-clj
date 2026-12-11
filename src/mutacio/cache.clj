@@ -291,7 +291,7 @@
 (defn write-baseline!
   "Save a successful coverage record with its inputs, using the cache's safe write and warning."
   [file inputs baseline]
-  (let [entry (merge inputs (select-keys baseline [:covered :ms :note :write-hashes :created-folders :guarded?]))]
+  (let [entry (merge inputs (select-keys baseline [:covered :ms :note :write-hashes :created-folders :guarded? :baseline-command]))]
     (when (baseline-entry? entry)
       (let [destination (atom file)]
         (write-file! destination entry apply/write-whole)

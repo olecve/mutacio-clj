@@ -10,6 +10,12 @@
 
 (defn- set-time! [dir path millis] (.setLastModified (io/file dir path) millis))
 
+(deftest a-file-in-place-of-a-created-folder-ancestor-fails-the-folder-check
+  (fixtures/with-temp-dir
+    (fn [root]
+      (fixtures/write! root "out" "a file")
+      (is (false? (guard/created-folders-exist? root ["out/generated1/" "out/"]))))))
+
 (deftest baseline-created-folders-must-still-be-folders
   (fixtures/with-temp-dir
     (fn [root]

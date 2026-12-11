@@ -50,15 +50,15 @@ Each fix needs a regression test that fails without it.
 
 2026-12-11:
 
-- Split baseline freshness from mutant freshness with `:baseline-refreshed?`. A child gets
-  `-Dmutacio.baseline-refreshed=true` only after this command has a baseline. Only `-main` reads the property and passes
-  it to `run-cli`; inherited `-Dmutacio.*` properties are still removed. A person starting `--fresh` records a new
-  baseline.
+- Split baseline freshness from mutant freshness with `:baseline-command`. A fresh command makes a UUID and passes it to
+  children as `-Dmutacio.baseline-command`. Records store the UUID, and a fresh command reuses only its own records.
+  Only `-main` reads the property and passes it to `run-cli`; inherited `-Dmutacio.*` properties are still removed.
 - After a plain handoff, the replacement and later target JVMs reuse the command JVM's baseline when the key matches.
   Later targets retain `--fresh` for their mutant outcomes. A replacement resumes the completed outcomes of its own
   target.
 - In `--jvm-per-target`, all children load the same ordered baseline targets. The first child that needs a baseline
-  refreshes it, and later children reuse it. No baseline is needed for a target with no mutants.
+  refreshes it, and later children reuse it when the key matches. A changed key needs another full recording unless this
+  command already recorded that key. No baseline is needed for a target with no mutants.
 - Baseline schema 7 stores `:created-folders` and `:guarded?`. Reuse checks that every created folder still exists as a
   folder. A guarded run rejects an unguarded record. Both checks are timed in `:baseline-write-check-ms`, within
   `:baseline-ms`; no new phase or console timing is added.
@@ -69,7 +69,7 @@ Each fix needs a regression test that fails without it.
 - ADR 0018 keeps its accepted reasoning and adds a dated note. This closes reuse edge cases within its existing
   decision, so no new ADR is needed.
 
-## Verification
+## Initial implementation verification
 
 - `clojure -M:test`: passed, 624 tests and 2,548 assertions, zero failures and errors. The first full run found two
   assertions that expected the previous per-target baseline and restart options; both were updated before the passing
@@ -78,4 +78,41 @@ Each fix needs a regression test that fails without it.
   `clojure -M:cljfmt fix src test test-projects`. No Clojure lines were wrapped by hand.
 - `clojure -M:clj-kondo --cache false --lint src test test-projects`: passed, zero errors and warnings.
 - `npm exec --yes prettier@3.9.9 -- --check "**/*.md"`: passed with Node v24.22.3 on `PATH`.
+- `git diff --check`: passed. No local mutation check, Codex review, commit, push or branch switch.
+
+## PR 50 review fixes
+
+All three P2 findings were verified against the code and reproduced by isolated regression tests before the fixes. The
+initial focused run had 8 failed assertions and 1 error across the three new tests.
+
+- **Fresh reuse after a key change: valid.** The boolean allowed any matching record after one baseline ran. Replaced it
+  with the fresh command's UUID, stored in each new baseline and forwarded to every child and replacement. Mutant
+  freshness stays separate. Regression: `fresh-per-target-jvms-do-not-reuse-a-pre-command-record-after-a-key-change`. It
+  seeds the restored-file record, deletes `resources/generated.edn`, and runs two fresh target JVMs. Before the fix,
+  reuse was `[false true]`; the test requires `[false false]` and two full baselines.
+- **Folder requirements after another full recording: valid.** The second before snapshot already held the folder, so
+  the replacement record forgot it. Read the previous record even for a fresh baseline and retain its folder
+  requirements that are still folders in the final snapshot. Regression:
+  `a-fresh-baseline-keeps-previously-created-folder-requirements`. It records, refreshes, deletes the empty folder,
+  removes mutant outcomes, and requires a full baseline with no file-change stop. Before the fix, the record lost
+  `resources/generated/` and the next run stopped with `:files-changed`.
+- **File in place of a folder ancestor: valid.** Checking the descendant throws `FileSystemException`, which
+  `file-attributes` does not catch. Catch that exception in `created-folders-exist?` and return false so reuse misses.
+  Regression: `a-file-in-place-of-a-created-folder-ancestor-fails-the-folder-check`. It checks the descendant first with
+  a real file as its parent. Before the fix, it errored with `Not a directory`.
+
+All added work stays within the existing `:baseline-ms` and `:baseline-write-check-ms` timings. No new phase or console
+timing was added.
+
+## Review fix verification
+
+- Before the fixes, all three new regression tests failed: 8 failed assertions and 1 filesystem error.
+- Focused verification after the fixes: 8 tests and 52 assertions, zero failures and errors. This includes the three
+  regressions and the existing fresh handoff, per-target JVM, property isolation, forwarding and restart tests.
+- `clojure -M:test`: passed, 627 tests and 2,563 assertions, zero failures and errors.
+- `clojure -M:cljfmt check src test test-projects`: passed after `clojure -M:cljfmt fix src test test-projects`. Clojure
+  formatting was done only by cljfmt.
+- `clojure -M:clj-kondo --cache false --lint src test test-projects`: passed, zero errors and warnings.
+- `npm exec --yes prettier@3.9.9 -- --check "**/*.md"`: passed with Node v24.22.3 on `PATH`. The initial registry lookup
+  could not resolve; the cached exact version also passed with `npm_config_offline=true`.
 - `git diff --check`: passed. No local mutation check, Codex review, commit, push or branch switch.

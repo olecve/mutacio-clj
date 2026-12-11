@@ -83,7 +83,7 @@ search finds, the console says how many. A gap may be one that a left-out test c
 | `-a`, `--all-tests`          | Run every test for each mutant in the usual order, without stages. Use when namespaces share setup or cleanup. |
 | `--show-test-output`         | Print what the tests write as they run.                                                                        |
 | `--jvm-per-target`           | Run each target in a JVM of its own, one after the other.                                                      |
-| `--fresh`                    | Run every mutant again, replace the cached outcomes, and refresh the baseline once per command.                |
+| `--fresh`                    | Run every mutant again, replace the cached outcomes, and reuse only baselines recorded by this command.        |
 | `--iterate`                  | Reuse the caught and unviable outcomes after a change. See [Iterate](#iterate).                                |
 | `--apply 'ROW:COL:OPERATOR'` | Write the mutant at this place into the file, and run nothing. Needs no `-t`.                                  |
 | `--restore`                  | Put back the code that `--apply` replaced. Needs no target.                                                    |
@@ -124,10 +124,10 @@ git ref. A body mutant counts when any of its lines changed.
 A first run of the tests, the baseline, records which tests call each function of every target and the time of each
 test. All targets in one JVM share this baseline. Later runs reuse the whole record when its full key matches and
 `--fresh` is absent. With `--fresh`, the first JVM that needs a baseline records a new one; later JVMs of the same
-command reuse it when its key matches. Otherwise every baseline test runs. Tests are assumed isolated and deterministic.
-Stage checks still run selected tests without a mutation before any kill counts. Then, for each mutant, the runner
-evaluates the mutated form over the namespace, runs the tests that call that function until the first failure, and
-evaluates the original back.
+command reuse only records made by that command, with a matching key. A changed key can need another full baseline.
+Otherwise every baseline test runs. Tests are assumed isolated and deterministic. Stage checks still run selected tests
+without a mutation before any kill counts. Then, for each mutant, the runner evaluates the mutated form over the
+namespace, runs the tests that call that function until the first failure, and evaluates the original back.
 
 The selected tests run from fastest to slowest by their baseline times. `clojure.test/test-vars` groups tests by
 namespace, with once-fixtures around each group. So the runner orders namespaces by the sum of their selected tests'

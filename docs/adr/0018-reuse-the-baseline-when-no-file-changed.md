@@ -7,10 +7,10 @@ Accepted, 2026-12-10
 ## Changes after acceptance
 
 2026-12-11: [MC-0099](../../backlog/tasks/mc-0099%20-%20Close-three-edge-cases-of-the-reused-baseline.md) makes
-`--fresh` refresh the baseline once per command. Later JVMs reuse that record when its key matches, including later
-targets after a handoff and the children of `--jvm-per-target`. Mutant outcomes stay fresh for each target; a
-replacement JVM resumes its target's completed outcomes. A reused record must retain its created folders, and a guarded
-run requires a record made with the guard.
+`--fresh` reuse only baseline records made by the same command. Later JVMs reuse a record when its key matches,
+including later targets after a handoff and the children of `--jvm-per-target`. Mutant outcomes stay fresh for each
+target; a replacement JVM resumes its target's completed outcomes. A reused record must retain its created folders, and
+a guarded run requires a record made with the guard.
 
 ## Context
 
