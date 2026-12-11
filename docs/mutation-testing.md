@@ -130,6 +130,13 @@ plain run passes, each target's report and page name both recording failures and
 tests, and none is reported as having no coverage. This can take much longer. For example, a test that compares a stored
 function with its Var can fail while recording wraps the function, yet pass without the record.
 
+A function value that a `def` captures at load time hides calls from test selection: the copy still calls the original
+function after recording replaces its var with a wrapper. Code that compares the copy and the wrapped function by
+identity can also give a different result. If recording fails twice, the note lists up to 10 holder/function pairs and
+gives the fix. If recording passes, a short warning names the copies that hide calls. Read the function through its var
+at call time, such as `#(f %)`, instead of keeping its value. The EDN report keeps all pairs in `:captured-functions`
+and the scan time in `:capture-scan-ms`; a reused baseline skips the scan and omits both keys and the warning.
+
 A recording whose threads stay stuck stops the run. So does one past the default 10-minute baseline limit when no
 `--timeout` was given. A plain run that fails or times out still stops the run before any mutation.
 

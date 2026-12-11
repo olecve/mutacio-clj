@@ -1489,6 +1489,61 @@
         (is (str/includes? note "expected: (= target/label (:label target/handlers))"))
         (is (str/includes? note "Every mutant now runs all 2 tests, and none is reported as having no coverage."))))))
 
+(deftest capture-scan-checks-roots-and-collections-one-level-deep
+  (fixtures/with-namespaces "captured-function-scan" '[mutacio.fixtures.target mutacio.fixtures.other]
+    (fn []
+      (let [scanned (atom [])
+            interns ns-interns
+            pairs (with-bindings {(ns-resolve 'mutacio.fixtures.other '*direct*) nil}
+                    (with-redefs [ns-interns (fn [n] (swap! scanned conj (ns-name n)) (interns n))]
+                      (run/captured-functions {'mutacio.fixtures.target ["handle-list" "primitive" "missing"]})))]
+        (is (= '[[mutacio.fixtures.other/*direct* mutacio.fixtures.target/handle-list]
+                 [mutacio.fixtures.other/in-map mutacio.fixtures.target/handle-list]
+                 [mutacio.fixtures.other/in-map-key mutacio.fixtures.target/handle-list]
+                 [mutacio.fixtures.other/in-set mutacio.fixtures.target/handle-list]
+                 [mutacio.fixtures.other/in-vector mutacio.fixtures.target/handle-list]]
+               pairs))
+        (is (= (set (map ns-name (all-ns))) (set @scanned)))
+        (is (every? #{1} (vals (frequencies @scanned))))))))
+
+(deftest capture-scan-keeps-every-wrapped-var-that-shares-a-root
+  (fixtures/with-project "labels"
+    (fn []
+      (intern 'mutacio.fixtures.target 'label-copy @(ns-resolve 'mutacio.fixtures.target 'label))
+      (is (= '[[mutacio.fixtures.target/label mutacio.fixtures.target/label-copy]
+               [mutacio.fixtures.target/label-copy mutacio.fixtures.target/label]]
+             (run/captured-functions {'mutacio.fixtures.target ["label" "label-copy" "label"]}))))))
+
+(deftest capture-scan-excludes-functions-that-recording-will-not-wrap
+  (fixtures/with-namespaces "captured-function-scan" '[mutacio.fixtures.target mutacio.fixtures.other]
+    (fn []
+      (is (= [] (run/captured-functions {'mutacio.fixtures.target ["primitive" "missing"]}))))))
+
+(deftest capture-note-limits-the-list-to-ten-pairs
+  (fixtures/with-namespaces "captured-function-identity"
+    '[mutacio.fixtures.target mutacio.fixtures.other mutacio.fixtures.target-test]
+    (fn []
+      (doseq [i (range 12)]
+        (intern 'mutacio.fixtures.other (symbol (format "copy-%02d" i))
+                @(ns-resolve 'mutacio.fixtures.target 'handle-list)))
+      (let [{:keys [note captured-functions capture-scan-ms]}
+            (run/baseline 'mutacio.fixtures.target ["handle-list"] '[mutacio.fixtures.target-test] nil)]
+        (is (= 13 (count captured-functions)))
+        (is (nat-int? capture-scan-ms))
+        (is (= 10 (count (re-seq #" holds mutacio.fixtures.target/handle-list" note))))
+        (is (str/includes? note "copy-09 holds"))
+        (is (not (str/includes? note "copy-10 holds")))
+        (is (str/includes? note "3 more pairs left out"))
+        (is (str/includes? note "Read the function through its var when it is called, such as #(f %)"))))))
+
+(deftest capture-warning-shows-three-pairs-and-the-remaining-count
+  (let [pairs (mapv #(vector (symbol "app.holders" (str "copy" %)) 'app.target/f) (range 5))
+        warning (run/capture-warning pairs)]
+    (is (str/includes? warning "5 captured function copies hide calls from test selection"))
+    (is (str/includes? warning "app.holders/copy2 holds app.target/f; 2 more"))
+    (is (not (str/includes? warning "copy3")))
+    (is (str/includes? warning "See docs/mutation-testing.md."))))
+
 (deftest recording-that-times-out-once-keeps-the-second-record
   (fixtures/with-project "recording-baseline"
     (fn []

@@ -351,13 +351,21 @@ preparation, file guard snapshots and cache work. Stored test time does not coun
 whole record was reused, false after a full baseline. Both keys are absent when every outcome was cached and no baseline
 was needed. When a matching record is found, `:baseline-write-check-ms` gives the time to check its guard status,
 allowed files and created folders, in whole milliseconds and included in `:baseline-ms`. The coverage record stays in
-the cache, outside the EDN report. Each target report has `:prepare-ms` for reading its source and building its scope
-and cache data, and `:load-ms` for loading its namespace when the runner loads it, both in whole milliseconds. Its
-`:plan-ms` map gives each definition's name and the total whole milliseconds of its stage checks without a mutation. Its
-`:plan-stages` map gives each definition a vector in check order. Each entry has `:tests`, the ordered test symbols,
-`:ms`, the check time, `:kind`, the decision (`:subset`, `:every` or `:stuck`). Each definition has its own checks. The
-entries' times sum to `:plan-ms`. Definitions with no stage check in this run have no entry. Both keys are absent when
-no check ran. The cache stores no plan times. One target with `-r run.edn` keeps this report at the top level.
+the cache, outside the EDN report. A full baseline also records `:capture-scan-ms`, the whole milliseconds spent finding
+captured function copies before wrapping, included in `:baseline-ms`. Its `:captured-functions` is a sorted vector of
+`[holder wrapped]` qualified symbol pairs, such as `[[app.handlers/saved app.core/handle]]`. It includes direct root
+copies and copies in map keys or values, sets and vectors one level deep; the wrapped var itself is excluded. These
+copies hide calls from test selection and can change identity comparisons under recording. A passing recording prints a
+warning with up to three pairs; a fallback note shows up to 10. Neither key goes in the cache. A reused baseline skips
+the scan and omits both keys and the warning, while keeping any stored fallback note.
+
+Each target report has `:prepare-ms` for reading its source and building its scope and cache data, and `:load-ms` for
+loading its namespace when the runner loads it, both in whole milliseconds. Its `:plan-ms` map gives each definition's
+name and the total whole milliseconds of its stage checks without a mutation. Its `:plan-stages` map gives each
+definition a vector in check order. Each entry has `:tests`, the ordered test symbols, `:ms`, the check time, `:kind`,
+the decision (`:subset`, `:every` or `:stuck`). Each definition has its own checks. The entries' times sum to
+`:plan-ms`. Definitions with no stage check in this run have no entry. Both keys are absent when no check ran. The cache
+stores no plan times. One target with `-r run.edn` keeps this report at the top level.
 
 With several targets, a path that ends in `.edn` writes one file for the whole run. `:targets` is a vector of the target
 reports in run order, each with its `:target`. A target given twice has two reports. `:totals` sums their counts.
