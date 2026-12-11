@@ -6,13 +6,87 @@ labels: ["run"]
 milestone: m-0
 dependencies: []
 created_date: "2026-12-03"
-updated_date: "2026-12-03"
+updated_date: "2026-12-11"
 references: []
 ---
 
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
+
+### Problem
+
+Concurrent commands in one project folder share files, caches and guards. Runs in different worktrees also share machine
+cores, including several agent sessions. Parallel baselines need exclusion and resource limits before parallel mutants
+ship.
+
+### Fix
+
+Implement ADR 0014's guarantees in three parts. Apply
+[ADR 0019](../../docs/adr/0019-record-the-baseline-in-parallel-worker-jvms.md) to baseline workers too.
+
+1. **Folder exclusion now.** Before checks, loads, cache access, `--apply` or `--restore`, take canonical-folder
+   exclusion. Store locks outside the project, in `~/.cache/mutacio/locks/<host>/`, with the existing
+   property/environment overrides. Keep one channel per lock file in each JVM's registry. A read-only project and an
+   external or absent cache must work.
+2. **Core and shared machine locks with parallel workers.** Main holds its own serial core share and shared machine
+   access from start to end, also on exact reuse, which starts no worker. Each worker takes an extra share and shared
+   machine access. Main retains its allocation while workers run and after they stop. No lock is released or acquired
+   again at the handoff to serial plan checks and mutants. Acquire available worker cores in one step. Never retain a
+   partial worker allocation while waiting for more. Bound waits and time them separately. After a bounded core wait,
+   main or one worker may proceed without a core lock and report that fallback. Shared machine access remains required.
+   If its bounded wait expires, stop setup with exit 2. This also permits one-core startup while main holds its share.
+   Later, `--jobs auto` counts main within the half-core budget. Do not add worker sharing.
+3. **Exclusive machine access for mutant timeout retry later.** Finish this part with MC-0077 and MC-0016. End the other
+   workers, stop tests and release the retry worker's shared lock before requesting exclusive access. Java locks cannot
+   upgrade. If access times out, keep the timeout unconfirmed, uncached and exit 2.
+
+Children must keep the folder unavailable until the last process ends, including baseline-only workers. A parent-only
+lock and `ProcessHandle/onExit` leave a gap after `kill -9` of the parent. Use child-held liveness that a new command
+checks, including a suspended child. Do not require a second exclusive folder lock from an authenticated child.
+
+Main and every active baseline or mutant worker hold shared machine access, also with no core lock. Main's retained
+share blocks another run's exclusive retry throughout worker shutdown, serial plan checks and mutants. The later
+exclusive retry within this run must stop main's test work and release its shared machine access too. A worker belongs
+to one run and only that run ends it through its own `Process` object. Cross-run cores are shared through locks. Worker
+JVMs remain private to a run.
+
+### Acceptance checks
+
+- [ ] A second run, `--apply` and `--restore` fail before project or cache work in the same canonical folder. Separate
+      worktrees can run together. A read-only project works with locks outside it.
+- [ ] Suspend a child, kill its parent, start a second command, then resume the child. The folder remains unavailable
+      until all original processes end, for baseline workers and `--jvm-per-target` children.
+- [ ] Same-JVM and cross-process contention see held locks as taken. Never open a second channel that can release a held
+      lock. Two runs in different folders in one JVM can share a counted machine lock.
+- [ ] One-core worker startup has no deadlock. Two runs on two cores do not each retain partial allocations while
+      waiting.
+- [ ] Bounded waits keep lock time outside start, load and test deadlines. Baseline workers count toward the shared
+      budget.
+- [ ] A no-core-lock main or baseline worker still blocks an exclusive retry. A process starting during that retry
+      waits. If shared access remains unavailable at its deadline, setup stops with exit 2.
+- [ ] Another run requests exclusive access during baseline-worker shutdown and during exact reuse. Main retains its
+      serial share and shared access until its plan checks and mutants end. Exact reuse starts no worker.
+- [ ] Later exclusive retry releases shared access first. Failure to obtain exclusive access leaves an uncached timeout
+      and exit 2.
+- [ ] Two runs accept only their own authenticated identities and end only their own processes.
+- [ ] Record folder/core/machine wait and acquisition times in whole milliseconds in reports. Test supported local file
+      locks, per-host separation and configured lock folders.
+
+### Changes 2026-12-11
+
+ADR 0019 replaces the historical no-main-share rule below for baseline-first delivery. Main retains its serial share
+throughout this release. Each baseline worker adds a share.
+
+Split delivery into folder exclusion now, core/shared machine access with parallel baselines, and exclusive retry with
+parallel mutants. MC-0105 needs the first two parts. It does not wait for MC-0077's retry path. Baseline workers count
+in the core budget and parent-death liveness tests. The original review cases remain below.
+
+<!-- SECTION:DESCRIPTION:END -->
+
+## History before 2026-12-11
+
+The text below records the earlier scope. The current scope is above.
 
 ### Problem
 
@@ -68,5 +142,3 @@ Found by three review rounds of ADR 0014:
   Test: a project folder that cannot be written.
 - **The lock folder.** Per host, so a shared home folder does not join two machines. Needs `FileChannel` locks between
   processes, such as on a local disk.
-
-<!-- SECTION:DESCRIPTION:END -->

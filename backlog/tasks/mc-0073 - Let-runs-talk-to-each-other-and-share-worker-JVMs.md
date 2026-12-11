@@ -4,13 +4,46 @@ title: "Let runs talk to each other, and share worker JVMs"
 status: Idea
 labels: ["run"]
 created_date: "2026-12-04"
-updated_date: "2026-12-04"
+updated_date: "2026-12-11"
 references: []
 ---
 
 ## Description
 
 <!-- SECTION:DESCRIPTION:BEGIN -->
+
+### Problem
+
+Core locks let runs share machine capacity. They do not rebalance warm JVMs across runs. A cross-run broker also needs
+discovery, authentication and a clean-state contract. None of this is required to record a baseline in parallel or to
+run parallel mutants.
+
+### Fix
+
+Defer this idea outside milestone `m-0`. It has no milestone field and is not on the critical path. Use MC-0068 locks
+for baseline and mutant workers. A worker continues to belong to one run.
+
+Measure overlapping-run waits and worker startup/load after MC-0105 and MC-0016. Only pursue shared workers when those
+measurements justify discovery and reset rules. MC-0080 is a persistent runner for one project. This task is a cross-run
+worker broker. If either proceeds, agree on process discovery and state reset before building separate mechanisms. The
+earlier idea and questions remain below.
+
+### Acceptance checks
+
+- [ ] Keep this outside `m-0` dependencies and delivery gates.
+- [ ] Before implementation, measure overlap and startup/load costs and write a separate ADR for ownership and clean
+      state.
+
+### Changes 2026-12-11
+
+Explicitly deferred outside `m-0`. There was no milestone field to remove. Neither baseline nor mutant delivery waits
+for cross-run worker sharing. MC-0080 remains a separate later optimization.
+
+<!-- SECTION:DESCRIPTION:END -->
+
+## History before 2026-12-11
+
+The text below records the earlier scope. The current scope is above.
 
 ### Problem
 
@@ -48,5 +81,3 @@ Let the runs of one user on one machine talk to each other:
 
 An idea to look at after milestone m-0, when the worker JVMs and the core locks exist. If it holds up, it needs an ADR
 of its own.
-
-<!-- SECTION:DESCRIPTION:END -->

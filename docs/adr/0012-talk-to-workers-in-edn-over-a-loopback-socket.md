@@ -4,6 +4,13 @@
 
 Proposed, 2026-12-04
 
+2026-12-11: [ADR 0019](0019-record-the-baseline-in-parallel-worker-jvms.md) amends the baseline parts: startup,
+`:record-coverage`, the full test run in each worker, first-worker `:coverage`, and the startup message sequence.
+Workers load the whole inventory, then run assigned baseline jobs. Main merges the records before any mutant work.
+Explicit `--timeout` and `-a` use the serial baseline and start no baseline worker. Each permitted try has a new limit
+and a separate supervisor margin. Messages cannot extend a current deadline. Replacement JVMs and `--jvm-per-target`
+children receive `--jobs` and retain ADR 0019's mode and fresh-command rules.
+
 ## Context
 
 This record builds on the main JVM and long-lived worker JVMs in

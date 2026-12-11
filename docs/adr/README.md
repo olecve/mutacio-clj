@@ -27,6 +27,7 @@ self-contained. Their links to code point to cljs-patrol, mostly at the last com
 | [0016](0016-keep-a-run-going-after-a-stuck-mutant.md)         | Keep A Run Going After A Stuck Mutant                                   | Accepted                                               | 2026-12-07 |                  |
 | [0017](0017-check-a-definitions-tests-in-stages.md)           | Check A Definition's Tests In Stages                                    | Accepted                                               | 2026-12-08 |                  |
 | [0018](0018-reuse-the-baseline-when-no-file-changed.md)       | Reuse The Baseline When No File Changed                                 | Accepted                                               | 2026-12-08 |                  |
+| [0019](0019-record-the-baseline-in-parallel-worker-jvms.md)   | Record The Baseline In Parallel Worker JVMs                             | Proposed                                               | 2026-12-11 |                  |
 
 ## Format
 

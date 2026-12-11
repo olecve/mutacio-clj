@@ -4,6 +4,13 @@
 
 Proposed, 2026-12-03
 
+2026-12-11: [ADR 0019](0019-record-the-baseline-in-parallel-worker-jvms.md) amends the baseline parts: retained test
+state, first-worker coverage, main ownership, guard snapshots, work skipping, `--jobs`, delivery order and baseline
+confirmation. Baseline jobs run first, then main merges one record. Explicit `--timeout` and `-a` keep the baseline
+serial. Main holds its serial core share and shared machine access throughout the run. Baseline keys separate serial and
+jobs modes without N. Outcome keys stay unchanged. Children receive `--jobs`. MC-0106 follows MC-0105 and its first
+measurements, before mutant work. The mutant design below remains for later.
+
 ## Context
 
 The runner runs one mutant at a time. One JVM cannot run two mutants at the same time: each mutant replaces a form in
