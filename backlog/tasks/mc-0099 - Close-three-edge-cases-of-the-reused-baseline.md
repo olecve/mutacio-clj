@@ -1,12 +1,12 @@
 ---
 id: MC-0099
 title: "Close three edge cases of the reused baseline"
-status: Review
+status: Done
 labels: ["cache", "bug"]
 priority: low
 created_date: "2026-12-10"
 updated_date: "2026-12-11"
-references: []
+references: ["https://github.com/olecve/mutacio-clj/pull/50"]
 ---
 
 ## Description
