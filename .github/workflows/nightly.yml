@@ -47,7 +47,7 @@ jobs:
       - uses: DeLaGuardo/setup-clojure@13.7.0
         if: steps.changed.outputs.run == 'true'
         with:
-          cli: latest
+          cli: 1.12.8.1686
 
       - uses: actions/cache@v6
         if: steps.changed.outputs.run == 'true'
@@ -55,8 +55,14 @@ jobs:
           path: |
             ~/.m2/repository
             ~/.gitlibs
-          key: deps-${{ hashFiles('deps.edn') }}
+          key: deps-${{ hashFiles('deps.edn', '.github/workflows/*.yml') }}
           restore-keys: deps-
+
+      # Fetch every alias once, so that a cache miss saves all of them and later runs download nothing. Maven Central
+      # sometimes answers 429 Too Many Requests, so try again after a wait.
+      - name: Fetch the dependencies
+        if: steps.changed.outputs.run == 'true'
+        run: for i in 1 2 3; do clojure -P -M:test:mutate:cljfmt:clj-kondo && exit 0; sleep 30; done; exit 1
 
       - name: Run the full mutation check
         id: mutate
