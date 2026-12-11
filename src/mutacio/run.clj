@@ -725,7 +725,7 @@
 (defn- first-stage-tests
   [tests test-ms]
   (let [budget first-stage-min-ms
-        groups (test-units tests (into #{} (filter whole-namespace?) (map (comp symbol namespace) tests)))]
+        groups (test-units tests (into #{} (comp (distinct) (filter whole-namespace?)) (map (comp symbol namespace) tests)))]
     (if (every? #(contains? test-ms %) tests)
       (loop [[group & more] groups
              prefix []
