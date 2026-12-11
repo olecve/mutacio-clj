@@ -351,13 +351,22 @@ preparation, file guard snapshots and cache work. Stored test time does not coun
 whole record was reused, false after a full baseline. Both keys are absent when every outcome was cached and no baseline
 was needed. When a matching record is found, `:baseline-write-check-ms` gives the time to check its guard status,
 allowed files and created folders, in whole milliseconds and included in `:baseline-ms`. The coverage record stays in
-the cache, outside the EDN report. Each target report has `:prepare-ms` for reading its source and building its scope
-and cache data, and `:load-ms` for loading its namespace when the runner loads it, both in whole milliseconds. Its
-`:plan-ms` map gives each definition's name and the total whole milliseconds of its stage checks without a mutation. Its
-`:plan-stages` map gives each definition a vector in check order. Each entry has `:tests`, the ordered test symbols,
-`:ms`, the check time, `:kind`, the decision (`:subset`, `:every` or `:stuck`). Each definition has its own checks. The
-entries' times sum to `:plan-ms`. Definitions with no stage check in this run have no entry. Both keys are absent when
-no check ran. The cache stores no plan times. One target with `-r run.edn` keeps this report at the top level.
+the cache, outside the EDN report. A full baseline records the scan time as `:capture-scan-ms` inside
+`:baseline-stages`, included in `:baseline-ms`. Its top-level `:captured-functions` is a sorted vector of
+`[holder wrapped]` qualified symbol pairs, such as `[[app.handlers/saved app.core/handle]]`. It includes direct root
+copies and copies in map keys or values, sets and vectors one level deep; the wrapped var itself is excluded. These
+copies hide calls from test selection and can change identity comparisons under recording. A passing recording prints a
+warning with up to three pairs; a fallback note shows up to 10. The pairs and scan time stay out of the cache. A reused
+baseline skips the scan and omits `:captured-functions`, the scan stage and the warning, while keeping any stored
+fallback note.
+
+Each target report has `:prepare-ms` for reading its source and building its scope and cache data, and `:load-ms` for
+loading its namespace when the runner loads it, both in whole milliseconds. Its `:plan-ms` map gives each definition's
+name and the total whole milliseconds of its stage checks without a mutation. Its `:plan-stages` map gives each
+definition a vector in check order. Each entry has `:tests`, the ordered test symbols, `:ms`, the check time, `:kind`,
+the decision (`:subset`, `:every` or `:stuck`). Each definition has its own checks. The entries' times sum to
+`:plan-ms`. Definitions with no stage check in this run have no entry. Both keys are absent when no check ran. The cache
+stores no plan times. One target with `-r run.edn` keeps this report at the top level.
 
 When a baseline or reuse step ran, `:baseline-stages` maps stage names to whole milliseconds. Its values add up to
 `:baseline-ms`. Each stage appears only when it ran. The shared baseline has the same stages in each target that used
@@ -370,6 +379,7 @@ it. The stages describe the last JVM, as `:baseline-ms` does.
 | `:guard-snapshot-ms` | Take the file guard's snapshot before the tests.                                                                                             |
 | `:record-targets-ms` | List the target vars to record.                                                                                                              |
 | `:var-snapshot-ms`   | Save the vars' roots and spec instrumentation before recording.                                                                              |
+| `:capture-scan-ms`   | Find captured function copies before installing recording wrappers.                                                                          |
 | `:recording-ms`      | Run with recording, including wrapping, fixtures, tests and cleanup. Sum all recording attempts.                                             |
 | `:retry-restore-ms`  | Restore the vars' saved state before a second recording attempt.                                                                             |
 | `:plain-ms`          | Run without recording after two recording failures.                                                                                          |

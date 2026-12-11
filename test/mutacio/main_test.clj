@@ -223,6 +223,62 @@
         (is (str/includes? output "The first recording run failed: the tests ran past 2000 ms."))
         (is (str/includes? output "The second recording run passed; using its record."))))))
 
+(defn- with-captured-function-project [project f]
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (fixtures/with-namespaces project '[mutacio.fixtures.target mutacio.fixtures.other mutacio.fixtures.target-test]
+        (fn []
+          (let [report-file (str (io/file dir "report.edn"))
+                console (fixtures/capture-console
+                         #(mutate/mutate-source 'mutacio.fixtures.target "target.clj" (fixtures/target-of project)
+                                                '[mutacio.fixtures.target-test] {:defs ["handle-list"]
+                                                                                 :report report-file}))]
+            (f (:result console) (:out console) (edn/read-string (slurp report-file)))))))))
+
+(deftest captured-function-identity-failure-prints-the-holder-and-fix
+  (with-captured-function-project "captured-function-identity"
+    (fn [summary output written]
+      (is (str/includes? output "Recording which tests call each function failed twice."))
+      (is (str/includes? output "Recording replaces each function of the target with a wrapper."))
+      (is (str/includes? output "so code that compares the two finds them different:"))
+      (is (str/includes? output "mutacio.fixtures.other/spade-handle-list holds mutacio.fixtures.target/handle-list"))
+      (is (str/includes? output "Do not keep a copy: read the var each time the value is needed."))
+      (is (str/includes? output "actual: (not (= 1 2))"))
+      (is (str/includes? output "Every mutant now runs all 1 test"))
+      (is (not (str/includes? output "Warning:")))
+      (is (= {"handle-list" :every} (:tests-run summary)))
+      (is (= '[[mutacio.fixtures.other/spade-handle-list mutacio.fixtures.target/handle-list]]
+             (:captured-functions summary) (:captured-functions written)))
+      (is (= (:note summary) (:note written))))))
+
+(deftest captured-function-call-prints-a-warning-and-keeps-pairs-in-the-report
+  (with-captured-function-project "captured-function-call"
+    (fn [summary output written]
+      (is (re-find #"Baseline passed in [\d.]+ s\.\nWarning: 1 captured function copy hides calls from test selection:" output))
+      (is (str/includes? output "mutacio.fixtures.other/spade-handle-list holds mutacio.fixtures.target/handle-list"))
+      (is (str/includes? output "See docs/mutation-testing.md."))
+      (is (not (str/includes? output "Recording which tests call each function failed twice.")))
+      (is (nil? (:note summary)))
+      (is (= {"handle-list" :uncovered} (:tests-run summary)))
+      (is (= '[[mutacio.fixtures.other/spade-handle-list mutacio.fixtures.target/handle-list]]
+             (:captured-functions summary) (:captured-functions written)))
+      (is (nat-int? (get-in written [:baseline-stages :capture-scan-ms])))
+      (is (<= (get-in written [:baseline-stages :capture-scan-ms]) (:baseline-ms written)))
+      (is (= (get-in summary [:baseline-stages :capture-scan-ms]) (get-in written [:baseline-stages :capture-scan-ms])))
+      (is (not (contains? written :capture-scan-ms))))))
+
+(deftest baseline-without-captured-functions-prints-neither-diagnostic
+  (fixtures/with-project "labels"
+    (fn []
+      (let [{:keys [result out]} (fixtures/capture-console
+                                  #(mutate/mutate-source 'mutacio.fixtures.target "target.clj" fixtures/target-source
+                                                         '[mutacio.fixtures.target-test] {}))]
+        (is (= [] (:captured-functions result)))
+        (is (nat-int? (get-in result [:baseline-stages :capture-scan-ms])))
+        (is (nil? (:note result)))
+        (is (not (str/includes? out "Recording which tests call each function failed twice.")))
+        (is (not (str/includes? out "Warning:")))))))
+
 (deftest run-kills-and-keeps-mutants-and-restores-the-namespace
   (fixtures/with-target fixtures/target-tests
     (fn []
@@ -952,7 +1008,7 @@
                                   (is (= #{:definitions :not-mutated :loaded-once :const-defs :other-forms :unreached
                                            :not-covered :note :tests-run :totals :score :covered-score :mutants :ignored
                                            :stopped :target :tests :since :exit :duration-ms :baseline-ms :test-namespace-ms
-                                           :restarts :jvms :prepare-ms :load-ms :test-load-ms :plan-ms :plan-stages :baseline-reused? :baseline-stages :baseline-recording-stages}
+                                           :restarts :jvms :prepare-ms :load-ms :test-load-ms :plan-ms :plan-stages :baseline-reused? :baseline-stages :baseline-recording-stages :captured-functions}
                                          (set (keys summary))))
                                   (is (= 'mutacio.fixtures.target (:target summary)))
                                   (is (= '[mutacio.fixtures.other-test mutacio.fixtures.target-test] (:tests summary)))
@@ -1470,7 +1526,7 @@
 
 (defn- without-times [summary]
   (-> summary
-      (dissoc :duration-ms :jvms :baseline-ms :baseline-reused? :test-namespace-ms :plan-ms :plan-stages :prepare-ms :load-ms :test-load-ms :baseline-stages :baseline-recording-stages)
+      (dissoc :duration-ms :jvms :baseline-ms :baseline-reused? :test-namespace-ms :plan-ms :plan-stages :prepare-ms :load-ms :test-load-ms :baseline-stages :baseline-recording-stages :captured-functions)
       (update :mutants (partial mapv #(dissoc % :ms)))))
 
 (defn- without-progress [summary]
@@ -2177,6 +2233,28 @@
 
 (defn- baseline-record-file [root]
   (first (filter #(str/starts-with? (.getName ^File %) ".baseline") (.listFiles (io/file root "cache")))))
+
+(deftest reused-baseline-skips-the-capture-scan-and-omits-its-report-keys
+  (with-baseline-project
+    (fn [root run]
+      (intern 'mutacio.fixtures.target-test 'saved-label @(ns-resolve 'mutacio.fixtures.target 'label))
+      (let [first-run (run {})
+            stored (edn/read-string (slurp (baseline-record-file root)))]
+        (is (str/includes? (:output first-run) "1 captured function copy hides calls from test selection"))
+        (doseq [report (:reports first-run)]
+          (is (= '[[mutacio.fixtures.target-test/saved-label mutacio.fixtures.target/label]]
+                 (:captured-functions report)))
+          (is (nat-int? (get-in report [:baseline-stages :capture-scan-ms]))))
+        (is (not-any? #(contains? stored %) [:captured-functions :capture-scan-ms]))
+        (forget-baseline-outcomes! root)
+        (let [{:keys [reports output baselines]}
+              (with-redefs-fn {(ns-resolve 'mutacio.run 'captured-functions)
+                               (fn [& _] (throw (ex-info "A reused baseline must not scan." {})))}
+                #(run {}))]
+          (is (empty? baselines))
+          (is (every? :baseline-reused? reports))
+          (is (not-any? #(or (contains? % :captured-functions) (contains? (:baseline-stages %) :capture-scan-ms) (contains? % :capture-scan-ms)) reports))
+          (is (not (str/includes? output "captured function"))))))))
 
 (deftest baseline-keeps-identical-file-write-allowances
   (with-baseline-project
@@ -4048,7 +4126,7 @@
     (fn [root run]
       (let [{:keys [reports]} (run {})]
         (doseq [{:keys [baseline-ms baseline-stages baseline-recording-stages]} reports]
-          (is (= #{:cache-key-ms :guard-snapshot-ms :record-targets-ms :var-snapshot-ms :recording-ms :git-ignored-ms :guard-start-ms :cache-write-ms :other-ms} (set (keys baseline-stages))))
+          (is (= #{:cache-key-ms :guard-snapshot-ms :record-targets-ms :var-snapshot-ms :capture-scan-ms :recording-ms :git-ignored-ms :guard-start-ms :cache-write-ms :other-ms} (set (keys baseline-stages))))
           (is (every? nat-int? (vals baseline-stages)))
           (is (= baseline-ms (reduce + (vals baseline-stages))))
           (is (= #{:wrap-ms :tests-ms :fixtures-and-test-overhead-ms :unwrap-ms :other-ms} (set (keys baseline-recording-stages))))
@@ -4057,7 +4135,7 @@
         (doseq [file (file-seq (io/file root "cache"))
                 :when (and (.isFile file) (str/ends-with? (.getName file) ".edn"))
                 entry (filter map? (tree-seq coll? seq (edn/read-string (slurp file))))]
-          (is (not-any? #(contains? entry %) [:baseline-stages :baseline-recording-stages :recording-stages :test-load-ms])))))))
+          (is (not-any? #(contains? entry %) [:baseline-stages :baseline-recording-stages :recording-stages :test-load-ms :captured-functions :capture-scan-ms])))))))
 
 (deftest reused-baseline-stages-account-only-for-reuse
   (with-baseline-project
@@ -4084,13 +4162,16 @@
       (let [snapshot guard/snapshot
             start guard/start
             ignored-paths git/ignored-paths
+            captured-functions run/captured-functions
             write-baseline! cache/write-baseline!
-            {:keys [reports]} (with-redefs [guard/snapshot (fn [& args] (Thread/sleep 20) (apply snapshot args))
+            {:keys [reports]} (with-redefs [run/captured-functions (fn [targets] (Thread/sleep 20) (captured-functions targets))
+                                            guard/snapshot (fn [& args] (Thread/sleep 20) (apply snapshot args))
                                             guard/start (fn [& args] (Thread/sleep 20) (apply start args))
                                             git/ignored-paths (fn [& args] (Thread/sleep 20) (apply ignored-paths args))
                                             cache/write-baseline! (fn [& args] (Thread/sleep 20) (apply write-baseline! args))]
                                 (run {}))]
         (doseq [{:keys [baseline-stages]} reports]
+          (is (<= 20 (:capture-scan-ms baseline-stages)))
           (is (<= 20 (:guard-snapshot-ms baseline-stages)))
           (is (<= 20 (:git-ignored-ms baseline-stages)))
           (is (<= 40 (:guard-start-ms baseline-stages)))

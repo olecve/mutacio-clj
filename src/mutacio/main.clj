@@ -142,6 +142,8 @@
         _ (when retry-note (println retry-note))
         _ (when-not reused?
             (println (String/format Locale/ROOT "Baseline passed in %.1f s." (to-array [(/ baseline-ms 1000.0)])))
+            (when-not (:note baseline)
+              (some-> (run/capture-warning (:captured-functions baseline)) println))
             (report/print-test-times (run/test-namespace-ms (get-in baseline [:covered :test-ms])) ms))]
     (cond-> (assoc baseline :guard file-guard :baseline-ms baseline-ms :baseline-reused? reused?
                    :baseline-stages (run/stage-times (merge-with + @stages (:baseline-stages baseline)) baseline-ms))
@@ -272,7 +274,7 @@
                       (some? load-ms) (assoc :load-ms load-ms)
                       (some? test-load-ms) (assoc :test-load-ms test-load-ms)
                       ; a target whose outcomes all come from the cache still ran beside the shared baseline
-                      (or baseline baseline-result) (merge (select-keys (or baseline baseline-result) [:baseline-ms :baseline-reused? :baseline-write-check-ms :baseline-stages :baseline-recording-stages])))
+                      (or baseline baseline-result) (merge (select-keys (or baseline baseline-result) [:baseline-ms :baseline-reused? :baseline-write-check-ms :baseline-stages :baseline-recording-stages :captured-functions])))
                     (assoc :target target :tests test-nss :since since :exit (report/exit-code summary) :restarts []
                            :test-namespace-ms (run/test-namespace-ms (:test-ms covered))
                            :prepare-ms prepare-ms))

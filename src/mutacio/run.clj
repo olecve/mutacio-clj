@@ -416,6 +416,59 @@
   (and (var? v) (bound? v) (fn? @v)
        (not (some #(some (comp #{'long 'double} :tag meta) (cons % %)) (:arglists (meta v))))))
 
+(defn- recording-vars [targets]
+  (vec (for [[target def-names] targets
+             def-name (distinct def-names)
+             :let [v (ns-resolve target (symbol def-name))]
+             :when (and v (wrappable? v))]
+         [[target (symbol def-name)] v @v])))
+
+(defn captured-functions
+  "Find loaded vars whose roots hold a function that recording will wrap.
+
+  Return sorted [holder wrapped] symbol pairs. Check map keys and values, sets and vectors
+  one level deep. Read roots so a thread binding does not look like a captured function."
+  [targets]
+  (let [roots (java.util.IdentityHashMap.)]
+    (doseq [[_ v root] (recording-vars targets)]
+      (.put roots root (conj (.get roots root) v)))
+    (->> (for [n (all-ns)
+               holder (vals (ns-interns n))
+               :when (.hasRoot ^clojure.lang.Var holder)
+               :let [root (.getRawRoot ^clojure.lang.Var holder)]
+               value (cond
+                       (map? root) (concat (keys root) (vals root))
+                       (or (set? root) (vector? root)) root
+                       :else [root])
+               wrapped (.get roots value)
+               :when (not (identical? holder wrapped))]
+           [(symbol holder) (symbol wrapped)])
+         distinct
+         sort
+         vec)))
+
+(defn- capture-pair [[holder wrapped]]
+  (str holder " holds " wrapped))
+
+(defn capture-warning
+  "Describe captured function copies that hide calls from test selection, or return nil when there are none."
+  [captures]
+  (when (seq captures)
+    (str "Warning: " (count captures) " captured function "
+         (if (= 1 (count captures)) "copy hides" "copies hide")
+         " calls from test selection: " (str/join "; " (map capture-pair (take 3 captures)))
+         (when (< 3 (count captures)) (str "; " (- (count captures) 3) " more"))
+         ". See docs/mutation-testing.md.")))
+
+(defn- capture-note [captures]
+  (when (seq captures)
+    (str "\nRecording replaces each function of the target with a wrapper."
+         " These vars hold a copy of a target's function taken at load time,"
+         " so code that compares the two finds them different:\n  "
+         (str/join "\n  " (map capture-pair (take 10 captures)))
+         (when (< 10 (count captures)) (str "\n  " (- (count captures) 10) " more pairs left out"))
+         "\nDo not keep a copy: read the var each time the value is needed. For a call, #(f %) does it. Where code compares functions, read the var where it collects them.")))
+
 (defn test-vars-of [test-nss]
   (for [test-ns test-nss
         v (vals (ns-interns test-ns))
@@ -488,11 +541,7 @@
          recorders (atom {})
          reached-outside (atom #{})
          running-tests (atom [])
-         vars (vec (for [[target def-names] targets
-                         def-name (distinct def-names)
-                         :let [v (ns-resolve target (symbol def-name))]
-                         :when (and v (wrappable? v))]
-                     [[target (symbol def-name)] v @v]))
+         vars (recording-vars targets)
          tests (mapv (fn [v] [v (:test (meta v))]) (test-vars-of test-nss))
          record (fn [def-key]
                   (let [running @running-tests]
@@ -836,11 +885,8 @@
 (defn- var-snapshot
   "Return the state of each var of `targets` that coverage wraps: its root, spec's entry and its recorded options."
   [targets]
-  (vec (for [[target def-names] targets
-             def-name (distinct def-names)
-             :let [v (ns-resolve target (symbol def-name))]
-             :when (and v (wrappable? v))]
-         [v @v (spec-entry v) (get @instrument-options v)])))
+  (mapv (fn [[_ v root]] [v root (spec-entry v) (get @instrument-options v)])
+        (recording-vars targets)))
 
 (defn- restore-vars!
   "Put back each var of `snapshot` as [[var-snapshot]] saw it, also an entry that did not exist then, by removing it.
@@ -880,6 +926,7 @@
                        (throw (too-slow)))
                      run))
          snapshot (time-stage! stages :var-snapshot-ms #(var-snapshot targets))
+         captures (time-stage! stages :capture-scan-ms #(captured-functions targets))
          first-run (record!)
          retried? (not= :passed (:outcome first-run))
          recorded-run (if retried?
@@ -902,6 +949,7 @@
                                          :test-count (:test-count recorded-run)
                                          :test-ms (:test-ms plain-run)}
                                :note (str "Recording which tests call each function failed twice."
+                                          (capture-note captures)
                                           "\nFirst run: " (recording-failure first-run limit)
                                           "\nSecond run: " (recording-failure recorded-run limit)
                                           "\nEvery mutant now runs all " (:test-count recorded-run)
@@ -911,6 +959,7 @@
                       (throw (error/setup-error (str "The tests fail before any mutation; fix them first.\n"
                                                      (:output plain-run)))))))]
      (assoc result
+            :captured-functions captures
             :baseline-stages @stages
             :baseline-recording-stages @recording-stages))))
 

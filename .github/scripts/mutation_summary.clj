@@ -50,8 +50,8 @@
       (doseq [[target {:keys [id]}] far]
         (println (str "- `" target "` `" id "`")))))
   (println "\n### Where the time went\n")
-  (println (row ["Target" "Total" "JVMs" "All baselines" "Plan checks" "Mutants" "Other" "Prepare" "Load" "Baseline" "Write check" "Reused" "Test load" "Baseline key" "Snapshot" "Git ignored" "Recording" "Wrap" "Tests" "Fixtures/overhead" "Unwrap" "Guard start" "Cache write" "Plain" "Baseline other"]))
-  (println (row (repeat 25 "---")))
+  (println (row ["Target" "Total" "JVMs" "All baselines" "Plan checks" "Mutants" "Other" "Prepare" "Load" "Baseline" "Write check" "Reused" "Test load" "Baseline key" "Snapshot" "Git ignored" "Capture scan" "Recording" "Wrap" "Tests" "Fixtures/overhead" "Unwrap" "Guard start" "Cache write" "Plain" "Baseline other"]))
+  (println (row (repeat 26 "---")))
   (doseq [{:keys [target duration-ms jvms plan-ms mutants prepare-ms load-ms baseline-ms baseline-write-check-ms baseline-reused? test-load-ms baseline-stages baseline-recording-stages]} targets]
     (let [plans (reduce + 0 (vals plan-ms))
           mutant-ms (reduce + 0 (keep :ms mutants))
@@ -66,6 +66,7 @@
                      (baseline-time (:cache-key-ms baseline-stages))
                      (baseline-time (:guard-snapshot-ms baseline-stages))
                      (baseline-time (:git-ignored-ms baseline-stages))
+                     (baseline-time (:capture-scan-ms baseline-stages))
                      (baseline-time (:recording-ms baseline-stages))
                      (baseline-time (:wrap-ms baseline-recording-stages))
                      (baseline-time (:tests-ms baseline-recording-stages))
