@@ -241,7 +241,7 @@
   "Make the exact baseline key from all hashed files, the runner, classpath, tests and options."
   [root test-nss options]
   {:key (assoc (project-key root test-nss options)
-               :version 6
+               :version 7
                :classpath (mapv #(.getCanonicalPath (io/file %))
                                 (str/split (System/getProperty "java.class.path")
                                            (re-pattern java.io.File/pathSeparator))))})
@@ -252,9 +252,11 @@
 (defn- definition-key? [x]
   (and (vector? x) (= 2 (count x)) (every? symbol? x)))
 
-(defn- baseline-entry? [{:keys [key write-hashes covered ms]}]
+(defn- baseline-entry? [{:keys [key write-hashes created-folders guarded? covered ms]}]
   (and (map? key)
        (map? write-hashes) (every? string? (keys write-hashes)) (every? string? (vals write-hashes))
+       (set? created-folders) (every? string? created-folders)
+       (boolean? guarded?)
        (number? ms) (<= 0 ms) (map? covered)
        (map? (:tests covered))
        (every? definition-key? (keys (:tests covered)))
@@ -289,7 +291,7 @@
 (defn write-baseline!
   "Save a successful coverage record with its inputs, using the cache's safe write and warning."
   [file inputs baseline]
-  (let [entry (merge inputs (select-keys baseline [:covered :ms :note :write-hashes]))]
+  (let [entry (merge inputs (select-keys baseline [:covered :ms :note :write-hashes :created-folders :guarded? :baseline-command]))]
     (when (baseline-entry? entry)
       (let [destination (atom file)]
         (write-file! destination entry apply/write-whole)

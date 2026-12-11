@@ -13,7 +13,7 @@
    [mutacio.git :as git])
   (:import
    [java.io IOException]
-   [java.nio.file AccessDeniedException DirectoryIteratorException Files LinkOption NoSuchFileException Path]
+   [java.nio.file AccessDeniedException DirectoryIteratorException FileSystemException Files LinkOption NoSuchFileException Path]
    [java.nio.file.attribute BasicFileAttributes]))
 
 (def editor-files
@@ -163,6 +163,13 @@
   [root hashes]
   (every? (fn [[path hash]] (= hash (content-hash root path))) hashes))
 
+(defn created-folders-exist?
+  "Return true when every folder that the baseline created is still a folder, without following links."
+  [root folders]
+  (try
+    (every? #(some-> (file-attributes (.resolve (root-path root) ^String %)) .isDirectory) folders)
+    (catch FileSystemException _ false)))
+
 (defn changes
   "Return the files that snapshot `after` adds, changes or deletes against `before`, sorted, as [path change] pairs.
 
@@ -199,6 +206,8 @@
    :rules (atom (skip-rules skipped))
    :git? git?
    :files (atom after)
+   :created-folders (into #{} (keep (fn [[path kind]]
+                                      (when (and (= :folder kind) (not (contains? before path))) path))) after)
    :hashes (into {}
                  (keep (fn [[path change]]
                          (when-not (= :deleted change)

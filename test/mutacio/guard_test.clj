@@ -10,6 +10,28 @@
 
 (defn- set-time! [dir path millis] (.setLastModified (io/file dir path) millis))
 
+(deftest a-file-in-place-of-a-created-folder-ancestor-fails-the-folder-check
+  (fixtures/with-temp-dir
+    (fn [root]
+      (fixtures/write! root "out" "a file")
+      (is (false? (guard/created-folders-exist? root ["out/generated1/" "out/"]))))))
+
+(deftest baseline-created-folders-must-still-be-folders
+  (fixtures/with-temp-dir
+    (fn [root]
+      (.mkdir (io/file root "existing"))
+      (let [before (guard/snapshot root #{})]
+        (.mkdirs (io/file root "new/empty"))
+        (fixtures/write! root "new/note.txt" "bytes")
+        (let [folders (:created-folders (guard/start root #{} before (guard/snapshot root #{}) false))]
+          (is (= #{"new/" "new/empty/"} folders))
+          (is (guard/created-folders-exist? root #{}))
+          (is (guard/created-folders-exist? root folders))
+          (is (.delete (io/file root "new/empty")))
+          (is (false? (guard/created-folders-exist? root folders)))
+          (fixtures/write! root "new/empty" "a file")
+          (is (false? (guard/created-folders-exist? root folders))))))))
+
 (deftest stored-write-allowances-require-every-file-and-its-bytes
   (fixtures/with-temp-dir
     (fn [root]
