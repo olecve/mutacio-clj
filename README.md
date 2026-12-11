@@ -35,7 +35,7 @@ It needs JDK 21 or later, `deps.edn` and `clojure.test`. It does not run Clojure
 Add an alias to your `deps.edn`:
 
 ```clojure
-:mutate {:extra-deps {io.github.olecve/mutacio-clj {:git/tag "v0.1.7" :git/sha "f4bdc31"}}
+:mutate {:extra-deps {io.github.olecve/mutacio-clj {:git/tag "v0.1.8" :git/sha "fe754bc"}}
          :main-opts ["-m" "mutacio.main"]}
 ```
 
