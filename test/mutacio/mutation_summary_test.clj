@@ -55,3 +55,23 @@
                                 :exit 0})]
     (is (str/includes? output "| `app.core` |  |  | 40 ms |"))
     (is (str/includes? output "| `app.util` |  |  |  |"))))
+
+(deftest timing-table-prints-baseline-stages
+  (let [output (summary-output {:target 'app.core
+                                :test-load-ms 13
+                                :baseline-stages {:cache-key-ms 11
+                                                  :guard-snapshot-ms 21
+                                                  :git-ignored-ms 31
+                                                  :recording-ms 910
+                                                  :guard-start-ms 41
+                                                  :cache-write-ms 51
+                                                  :plain-ms 61
+                                                  :other-ms 71}
+                                :baseline-recording-stages {:wrap-ms 101
+                                                            :tests-ms 601
+                                                            :fixtures-and-test-overhead-ms 151
+                                                            :unwrap-ms 51
+                                                            :other-ms 6}})]
+    (is (str/includes? output "| Test load | Baseline key | Snapshot | Git ignored | Recording | Wrap | Tests | Fixtures/overhead | Unwrap | Guard start | Cache write | Plain | Baseline other |"))
+    (is (str/includes? output "| 13 ms | 11 ms | 21 ms | 31 ms | 910 ms | 101 ms | 601 ms | 151 ms | 51 ms | 41 ms | 51 ms | 61 ms | 71 ms |"))
+    (is (str/includes? output "are parts of Recording, summed over retries"))))

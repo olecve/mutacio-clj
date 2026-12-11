@@ -359,6 +359,48 @@ and cache data, and `:load-ms` for loading its namespace when the runner loads i
 entries' times sum to `:plan-ms`. Definitions with no stage check in this run have no entry. Both keys are absent when
 no check ran. The cache stores no plan times. One target with `-r run.edn` keeps this report at the top level.
 
+When a baseline or reuse step ran, `:baseline-stages` maps stage names to whole milliseconds. Its values add up to
+`:baseline-ms`. Each stage appears only when it ran. The shared baseline has the same stages in each target that used
+it. The stages describe the last JVM, as `:baseline-ms` does.
+
+| Key                  | Work timed                                                                                                                                   |
+| -------------------- | -------------------------------------------------------------------------------------------------------------------------------------------- |
+| `:cache-key-ms`      | Build the baseline key and read a possible cached record.                                                                                    |
+| `:write-check-ms`    | Check the cached record's guard status, allowed writes and created folders. Also reported as `:baseline-write-check-ms`, rounded separately. |
+| `:guard-snapshot-ms` | Take the file guard's snapshot before the tests.                                                                                             |
+| `:record-targets-ms` | List the target vars to record.                                                                                                              |
+| `:var-snapshot-ms`   | Save the vars' roots and spec instrumentation before recording.                                                                              |
+| `:recording-ms`      | Run with recording, including wrapping, fixtures, tests and cleanup. Sum all recording attempts.                                             |
+| `:retry-restore-ms`  | Restore the vars' saved state before a second recording attempt.                                                                             |
+| `:plain-ms`          | Run without recording after two recording failures.                                                                                          |
+| `:git-ignored-ms`    | Ask git for the paths it ignores.                                                                                                            |
+| `:guard-start-ms`    | Take the second snapshot, find baseline writes and hash them, and start the guard.                                                           |
+| `:cache-write-ms`    | Write the new baseline record and prune old records.                                                                                         |
+| `:other-ms`          | The rest of `:baseline-ms`, including bookkeeping, output, checks after a failed recording and rounding.                                     |
+
+`:baseline-recording-stages` breaks down `:recording-ms`. Keep it separate from `:baseline-stages` when adding times:
+these are parts of recording, not extra work. Each value is in whole milliseconds. Retries sum each stage across both
+recordings, including the failed one. A plain fallback has its own `:plain-ms` above; its test times are in
+`:test-namespace-ms`. A reused baseline reports only its current reuse stages and has no `:baseline-recording-stages`.
+It does not report old test times as work done in this run. Both stage maps stay out of the cache and the console.
+
+| Key                              | Work timed                                                                                                                                                                                                                      |
+| -------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `:wrap-ms`                       | Find the vars and tests, and install their recording wrappers.                                                                                                                                                                  |
+| `:tests-ms`                      | Sum the recorded test times from all recording attempts, before rounding.                                                                                                                                                       |
+| `:fixtures-and-test-overhead-ms` | The rest of the test run: fixtures, namespace hooks, dispatch, output capture and thread setup and waiting. Also includes time from tests with no recorded end event. These cannot be separated using the existing test events. |
+| `:unwrap-ms`                     | Restore the original functions and test metadata, including spec instrumentation.                                                                                                                                               |
+| `:other-ms`                      | The rest of `:recording-ms`, including bookkeeping and rounding.                                                                                                                                                                |
+
+The recording stages sum to `:recording-ms`. Nested tests can overlap in the recorded test times; in that case
+`:tests-ms` includes the overlap and `:other-ms` can be negative. A negative rest shows that overlap instead of hiding
+it. All durations keep submillisecond precision until their stage totals are converted to whole milliseconds.
+
+`:test-load-ms` times loading all test namespaces in `load-namespaces`, after loading the targets and before preparing
+the targets and starting the shared baseline. It is outside both `:load-ms` and `:baseline-ms` and is shared by the
+targets in that JVM. A target's `:load-ms` can itself include test namespaces that its dependencies require. The CI
+summary adds columns for test loading and the main baseline stages. Old reports leave these columns empty.
+
 With several targets, a path that ends in `.edn` writes one file for the whole run. `:targets` is a vector of the target
 reports in run order, each with its `:target`. A target given twice has two reports. `:totals` sums their counts.
 `:exit` is the run's exit code. `:duration-ms` is the run's time in milliseconds, including setup and baselines. For
