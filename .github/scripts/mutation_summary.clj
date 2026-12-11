@@ -50,9 +50,9 @@
       (doseq [[target {:keys [id]}] far]
         (println (str "- `" target "` `" id "`")))))
   (println "\n### Where the time went\n")
-  (println (row ["Target" "Total" "JVMs" "All baselines" "Plan checks" "Mutants" "Other" "Prepare" "Load" "Baseline" "Write check" "Reused" "Test load" "Baseline key" "Snapshot" "Git ignored" "Capture scan" "Recording" "Wrap" "Tests" "Fixtures/overhead" "Unwrap" "Guard start" "Cache write" "Plain" "Baseline other"]))
-  (println (row (repeat 26 "---")))
-  (doseq [{:keys [target duration-ms jvms plan-ms mutants prepare-ms load-ms baseline-ms baseline-write-check-ms baseline-reused? test-load-ms baseline-stages baseline-recording-stages]} targets]
+  (println (row ["Target" "Total" "JVMs" "All baselines" "Plan checks" "Mutants" "Other" "Prepare" "Load" "Baseline" "Write check" "Reused" "Test load" "Baseline key" "Snapshot" "Git ignored" "Capture scan" "Recording" "Wrap" "Tests" "Fixtures/overhead" "Unwrap" "Guard start" "Cache write" "Plain" "Baseline other" "Hint lookup" "Hints" "Inventory" "Grouping" "Manifest" "Jobs wall" "Merge"]))
+  (println (row (repeat 33 "---")))
+  (doseq [{:keys [target duration-ms jvms plan-ms mutants prepare-ms load-ms baseline-ms baseline-write-check-ms baseline-reused? test-load-ms baseline-stages baseline-recording-stages baseline-timing-hints?]} targets]
     (let [plans (reduce + 0 (vals plan-ms))
           mutant-ms (reduce + 0 (keep :ms mutants))
           baselines (if (some? jvms) (reduce + 0 (map :baseline-ms jvms)) baseline-ms)
@@ -75,13 +75,30 @@
                      (baseline-time (:guard-start-ms baseline-stages))
                      (baseline-time (:cache-write-ms baseline-stages))
                      (baseline-time (:plain-ms baseline-stages))
-                     (baseline-time (:other-ms baseline-stages))]))))
+                     (baseline-time (:other-ms baseline-stages))
+                     (baseline-time (:timing-hint-ms baseline-stages))
+                     (when (some? baseline-timing-hints?) (if baseline-timing-hints? "yes" "no"))
+                     (baseline-time (:inventory-ms baseline-stages))
+                     (baseline-time (:grouping-ms baseline-stages))
+                     (baseline-time (:manifest-ms baseline-stages))
+                     (baseline-time (:jobs-ms baseline-stages))
+                     (baseline-time (:merge-ms baseline-stages))]))))
   (println (str "\nTotal includes every JVM, including child startup and shutdown. All baselines sums their baseline and reuse steps."
                 " Shared setup and a shared baseline count for each target that used them."
                 " Prepare, Load, Baseline, Write check, Reused and baseline stages describe the last JVM."
                 " Wrap, Tests, Fixtures/overhead and Unwrap are parts of Recording, summed over retries."
                 " Fixtures/overhead also includes test dispatch, output capture and thread work. Test load happens before Baseline."
                 " Baseline includes reuse work and the write allowance check. Other is the total less Plan checks and Mutants; it includes baselines and JVM startup."))
+  (let [jobs (for [{:keys [target baseline-job-times]} targets
+                   job baseline-job-times] [target job])]
+    (when (seq jobs)
+      (println "\n### Baseline jobs (work)\n")
+      (println (row ["Target" "Job" "Work" "Accepted" "Recording" "Plain"]))
+      (println (row (repeat 6 "---")))
+      (doseq [[target {:keys [id work-ms accepted-ms stages]}] jobs]
+        (println (row [(str "`" target "`") (pr-str id) (baseline-time work-ms) (baseline-time accepted-ms)
+                       (baseline-time (:recording-ms stages)) (baseline-time (:plain-ms stages))])))
+      (println "\nWork includes failed attempts. Accepted work sets the serial timeout estimate. Job work can overlap in workers; do not subtract it from wall time.")))
   (let [slowest (->> (concat (for [{:keys [target mutants]} targets
                                    m mutants
                                    :when (:ms m)]

@@ -4176,3 +4176,20 @@
           (is (<= 20 (:git-ignored-ms baseline-stages)))
           (is (<= 40 (:guard-start-ms baseline-stages)))
           (is (<= 20 (:cache-write-ms baseline-stages))))))))
+
+(deftest a-supplied-job-baseline-keeps-work-times-and-provenance-in-the-edn-report
+  (fixtures/with-project "labels"
+    (fn []
+      (fixtures/with-temp-dir
+        (fn [root]
+          (let [nss '[mutacio.fixtures.target-test]
+                baseline (run/baseline {'mutacio.fixtures.target ["label"]} (run/plan-jobs nss 2 {}) nil)
+                file (io/file root "report.edn")
+                summary (run-target {:defs ["label"]
+                                     :baseline-result baseline
+                                     :report (str file)})
+                written (edn/read-string (slurp file))]
+            (is (every? nat-int? (vals (:baseline-stages written))))
+            (doseq [key [:baseline-job-times :baseline-timing-hints? :capture-provenance]]
+              (is (contains? baseline key))
+              (is (= (get baseline key) (get summary key) (get written key))))))))))

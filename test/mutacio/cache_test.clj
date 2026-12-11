@@ -8,7 +8,8 @@
    [mutacio.apply :as apply]
    [mutacio.cache :as cache]
    [mutacio.fixtures :as fixtures]
-   [mutacio.forms :as forms]))
+   [mutacio.forms :as forms]
+   [mutacio.run :as run]))
 
 (deftest mutant-id-names-definition-place-and-swap
   (is (= "holds-focus?/490:43/remove->filter"
@@ -1232,3 +1233,100 @@
           (System/setProperty "java.class.path" (str/join java.io.File/pathSeparator (map #(.getCanonicalPath (io/file %)) (str/split cp (re-pattern java.io.File/pathSeparator)))))
           (is (= (:key before) (:key (inputs {}))))
           (finally (System/setProperty "java.class.path" cp)))))))
+
+(defn- hint-inputs []
+  {:key {:version 7
+         :runner "runner"
+         :classpath ["classes"]
+         :targets '[target]
+         :test-nss ["tests"]
+         :options {:all-tests false
+                   :timeout nil}
+         :sources "before"
+         :baseline-mode :serial}})
+
+(deftest timing-hints-survive-changed-hashes-and-return-only-test-times
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [inputs (hint-inputs)
+            file (cache/baseline-file root (:key inputs))]
+        (cache/write-baseline! file inputs saved-baseline)
+        (let [changed (-> inputs (assoc-in [:key :sources] "after") (assoc-in [:key :runner] "changed runner hash") (assoc-in [:key :baseline-mode] :jobs) (assoc-in [:key :jobs] 4))]
+          (is (= (get-in saved-baseline [:covered :test-ms]) (cache/baseline-timing-hints root changed)))
+          (is (nil? (cache/read-baseline (cache/baseline-file root (:key changed)))))
+          (is (= (merge inputs saved-baseline) (cache/read-baseline file))))))))
+
+(deftest timing-hints-require-compatible-identities-schema-classpath-and-options
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [inputs (hint-inputs)]
+        (cache/write-baseline! (cache/baseline-file root (:key inputs)) inputs saved-baseline)
+        (doseq [[key value] [[:version 8] [:classpath ["elsewhere"]] [:targets '[other]]
+                             [:test-nss ["other-tests"]] [:options {:timeout 1000
+                                                                    :all-tests false}]]]
+          (is (nil? (cache/baseline-timing-hints root (assoc-in inputs [:key key] value))) (str key)))
+        (is (nil? (cache/baseline-timing-hints root {:key {}})))))))
+
+(deftest timing-hints-use-the-most-recent-compatible-record
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [old (hint-inputs)
+            newer (assoc-in old [:key :sources] "newer")
+            incompatible (assoc-in old [:key :targets] '[unrelated])
+            old-file (cache/baseline-file root (:key old))
+            new-file (cache/baseline-file root (:key newer))
+            other-file (cache/baseline-file root (:key incompatible))
+            new-times {'mutacio.fixtures.target-test/labels 9}]
+        (cache/write-baseline! old-file old saved-baseline)
+        (cache/write-baseline! new-file newer (assoc-in saved-baseline [:covered :test-ms] new-times))
+        (cache/write-baseline! other-file incompatible saved-baseline)
+        (.setLastModified old-file 1000)
+        (.setLastModified new-file 2000)
+        (.setLastModified other-file 3000)
+        (is (= new-times (cache/baseline-timing-hints root old)))))))
+
+(deftest corrupt-timing-hints-fall-back-to-an-older-record-or-no-hint
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [inputs (hint-inputs)
+            file (cache/baseline-file root (:key inputs))
+            newer (assoc-in inputs [:key :sources] "newer")
+            corrupt-file (cache/baseline-file root (:key newer))]
+        (is (nil? (cache/baseline-timing-hints root inputs)))
+        (cache/write-baseline! file inputs saved-baseline)
+        (.setLastModified file 1000)
+        (doseq [content ["invalid {" (pr-str (assoc-in (merge newer saved-baseline) [:covered :test-ms] {'tests/a -1}))
+                         (pr-str (assoc-in (merge newer saved-baseline) [:covered :test-ms] {'tests/a ##Inf}))]]
+          (spit corrupt-file content)
+          (.setLastModified corrupt-file 2000)
+          (is (= (get-in saved-baseline [:covered :test-ms]) (cache/baseline-timing-hints root inputs))))
+        (.delete file)
+        (is (nil? (cache/baseline-timing-hints root inputs)))))))
+
+(deftest timing-hint-lookup-and-packing-report-current-costs-after-an-edit
+  (fixtures/with-project "labels"
+    (fn []
+      (fixtures/with-temp-dir
+        (fn [root]
+          (let [inputs (hint-inputs)
+                changed (assoc-in inputs [:key :sources] "after")]
+            (cache/write-baseline! (cache/baseline-file root (:key inputs)) inputs saved-baseline)
+            (let [plan (run/plan-jobs '[mutacio.fixtures.target-test] 2 #(cache/baseline-timing-hints root changed))
+                  baseline (run/baseline {'mutacio.fixtures.target ["label"]} plan nil)]
+              (is (true? (:baseline-timing-hints? baseline)))
+              (is (every? #(contains? (:baseline-stages baseline) %) [:timing-hint-ms :inventory-ms :grouping-ms :jobs-ms :merge-ms]))
+              (is (= 1 (get-in baseline [:covered :test-count])))
+              (is (= '#{mutacio.fixtures.target-test/labels} (get-in baseline [:covered :tests '[mutacio.fixtures.target label]]))))))))))
+
+(deftest job-work-and-planning-times-stay-out-of-the-stored-baseline
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [inputs (hint-inputs)
+            file (cache/baseline-file root (:key inputs))]
+        (cache/write-baseline! file inputs (assoc saved-baseline :baseline-job-times [{:id 1
+                                                                                       :work-ms 5}]
+                                                  :baseline-timing-hints? true :capture-provenance []
+                                                  :baseline-stages {:merge-ms 1
+                                                                    :grouping-ms 2
+                                                                    :timing-hint-ms 1}))
+        (is (= (merge inputs saved-baseline) (cache/read-baseline file)))))))

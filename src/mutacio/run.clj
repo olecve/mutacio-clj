@@ -2,6 +2,7 @@
   "Load mutants into the target namespace and run its tests on each: coverage, test plans, timeouts and stuck threads."
   {:mutate/skip "the runner uses it to test each mutant, so a mutant here can break the run"}
   (:require
+   [clojure.set :as set]
    [clojure.string :as str]
    [clojure.test :as t]
    [mutacio.error :as error]
@@ -232,6 +233,40 @@
   [out err f]
   (with-scope (scope out err false) f))
 
+(defn namespace-job
+  "Describe a job that runs `test-nss` through the namespace runner in their given order."
+  ([test-nss] (namespace-job test-nss test-nss))
+  ([test-nss namespaces]
+   {:type :namespaces
+    :test-nss (vec test-nss)
+    :namespaces (vec namespaces)}))
+
+(defn test-job
+  "Describe a job that runs explicit `tests` of one namespace, with the full loaded `test-nss` inventory.
+
+  An empty test list runs nothing. Keep all loaded test namespaces in `test-nss` for nested call identity."
+  [test-nss tests]
+  (when (or (not-every? qualified-symbol? tests) (< 1 (count (distinct (map namespace tests)))))
+    (throw (error/setup-error "A test job must name tests of one namespace.")))
+  {:type :tests
+   :test-nss (vec test-nss)
+   :tests (vec tests)})
+
+(defn- as-job [job]
+  (cond
+    (map? job) job
+    (and (seq job) (every? map? job)) {:type :batch
+                                       :test-nss (vec (distinct (mapcat :test-nss job)))
+                                       :jobs (vec job)}
+    :else (namespace-job job)))
+
+(defn- execute-job! [{:keys [type namespaces tests jobs]}]
+  (case type
+    :namespaces (when (seq namespaces) (apply t/run-tests namespaces))
+    :tests (when (seq tests) (t/test-vars (mapv test-var tests)))
+    :batch (run! execute-job! jobs)
+    (throw (error/setup-error "Unknown baseline job type."))))
+
 (defn run-tests
   "Run the test namespaces quietly in a thread of their own, and return {:outcome … :killed-by … :output … :thread …}.
 
@@ -294,11 +329,13 @@
                                                           *out* console-out
                                                           *err* console-err
                                                           t/report report]
-                                                  (if (seq tests)
+                                                  (if (map? tests)
+                                                    (execute-job! tests)
+                                                    (if (seq tests)
                                                     ;; test-vars groups by namespace in a hash map, which loses the order of more
                                                     ;; than eight namespaces, so each namespace group gets a call of its own.
-                                                    (run! t/test-vars (partition-by (comp :ns meta) (mapv test-var tests)))
-                                                    (apply t/run-tests test-nss)))
+                                                      (run! t/test-vars (partition-by (comp :ns meta) (mapv test-var tests)))
+                                                      (apply t/run-tests test-nss))))
                                                 (if @failed :failed :passed)
                                                 (catch Throwable _ :failed)))))]
      (letfn [(run-thread []
@@ -321,6 +358,11 @@
        (if show-test-output?
          (run-thread)
          (with-process-streams stream stream run-thread))))))
+
+(defn- run-job [job timeout-ms watched-nss]
+  (if (and (= :namespaces (:type job)) (seq (:namespaces job)))
+    (run-tests (:namespaces job) timeout-ms nil nil watched-nss)
+    (run-tests (:test-nss job) timeout-ms job nil watched-nss)))
 
 (defonce ^:private instrument-options
   (atom {}))
@@ -475,6 +517,57 @@
         :when (:test (meta v))]
     v))
 
+(defn- whole-namespace? [ns-sym]
+  (let [n (find-ns ns-sym)]
+    (boolean (or (seq (:clojure.test/once-fixtures (meta n)))
+                 (and n (contains? (ns-interns n) 'test-ns-hook))))))
+
+(defn test-inventory
+  "Describe the full loaded inventory as plain data in namespace and discovery order."
+  [test-nss]
+  (mapv (fn [n] {:ns n
+                 :tests (mapv symbol (test-vars-of [n]))
+                 :whole? (whole-namespace? n)}) test-nss))
+
+(defn- test-units [tests whole-nss]
+  (mapcat (fn [group]
+            (if (contains? whole-nss (symbol (namespace (first group))))
+              [(vec group)]
+              (mapv vector group)))
+          (partition-by namespace tests)))
+
+(defn pack-jobs
+  "Pack the `inventory` into `n` jobs, placing costly units on the least loaded job first.
+
+  Keep once fixtures and hooks whole. Use test counts when hints are absent and weight missing times by one.
+  Break cost ties by inventory order, then job index. Restore inventory order within each job."
+  [inventory n test-ms]
+  (when-not (pos-int? n)
+    (throw (error/setup-error "The job count must be positive.")))
+  (let [test-nss (mapv :ns inventory)
+        units (mapcat (fn [{:keys [ns tests whole?]}]
+                        (if (and whole? (empty? tests))
+                          [(assoc (namespace-job test-nss [ns]) :assigned [])]
+                          (map (fn [group]
+                                 (assoc (if whole? (namespace-job test-nss [ns]) (test-job test-nss group)) :assigned group))
+                               (test-units tests (if whole? #{ns} #{}))))) inventory)
+        weighted (map-indexed (fn [i unit]
+                                {:order i
+                                 :unit (dissoc unit :assigned)
+                                 :cost (max 1 (reduce + 0 (map #(max 1 (get test-ms % 1)) (:assigned unit))))}) units)
+        packed (reduce (fn [jobs unit]
+                         (let [i (first (sort-by #(vector (:cost (nth jobs %)) %) (range n)))]
+                           (-> jobs (update-in [i :cost] + (:cost unit)) (update-in [i :units] conj unit))))
+                       (vec (repeat n {:cost 0
+                                       :units []}))
+                       (sort-by (juxt (comp - :cost) :order) weighted))]
+    (mapv (fn [i {:keys [units]}]
+            {:id i
+             :type :batch
+             :test-nss test-nss
+             :jobs (mapv :unit (sort-by :order units))})
+          (range n) packed)))
+
 (defn test-namespace-ms
   "Sum the recorded test times in `test-ms` by namespace."
   [test-ms]
@@ -524,7 +617,8 @@
 (defn coverage
   "Run the tests once with the functions of `targets` wrapped, and record their calls and test times.
 
-  `targets` maps each target symbol to its definition names. The record uses [target definition]
+  `job` is a [[namespace-job]], [[test-job]], packed job, or ordered list of jobs. Its :test-nss names the full loaded inventory.
+  A namespace list still describes the full serial job. `targets` maps each target symbol to its definition names. The record uses [target definition]
   symbol pairs for :tests, :recorded and :reached-outside. :test-ms maps test symbols to their
   time in milliseconds. :hooked? and :test-count keep what the plans need for selection.
 
@@ -534,8 +628,10 @@
   that a test or fixture adds are put back on the original functions after recording."
   ([target def-names test-nss timeout-ms]
    (target-coverage (coverage {target def-names} test-nss timeout-ms) target))
-  ([targets test-nss timeout-ms]
-   (let [started (System/nanoTime)
+  ([targets job timeout-ms]
+   (let [job (as-job job)
+         test-nss (:test-nss job)
+         started (System/nanoTime)
          stages (atom {})
          calls (atom {})
          recorders (atom {})
@@ -564,7 +660,7 @@
                                                              (apply original args))]]
                                       (swap! recorders assoc v recorder)
                                       (alter-var-root v (constantly recorder)))))
-                    (assoc (time-stage! stages :test-run-ms #(run-tests test-nss timeout-ms nil nil (into (vec test-nss) (keys targets))))
+                    (assoc (time-stage! stages :test-run-ms #(run-job job timeout-ms (into (vec test-nss) (keys targets))))
                            :tests @calls
                            :recorded (set (map first vars))
                            :reached-outside @reached-outside
@@ -629,11 +725,7 @@
 (defn- first-stage-tests
   [tests test-ms]
   (let [budget first-stage-min-ms
-        groups (mapcat (fn [group]
-                         (if (seq (:clojure.test/once-fixtures (meta (find-ns (symbol (namespace (first group)))))))
-                           [group]
-                           (map vector group)))
-                       (partition-by namespace tests))]
+        groups (test-units tests (into #{} (filter whole-namespace?) (map (comp symbol namespace) tests)))]
     (if (every? #(contains? test-ms %) tests)
       (loop [[group & more] groups
              prefix []
@@ -901,9 +993,97 @@
       (swap! instrumented-vars #(if entry (assoc % v entry) (dissoc % v))))
     (swap! instrument-options #(if options (assoc % v options) (dissoc % v)))))
 
+(defn- assigned-tests [inventory {:keys [type namespaces tests jobs]}]
+  (case type
+    :namespaces (mapcat (fn [n]
+                          (if-let [entry (some #(when (= n (:ns %)) %) inventory)]
+                            (:tests entry)
+                            (throw (error/setup-error (str "Unknown job namespace: " n))))) namespaces)
+    :tests (do
+             (when (or (not-every? qualified-symbol? tests) (< 1 (count (distinct (map namespace tests)))))
+               (throw (error/setup-error "A test job must name tests of one namespace.")))
+             tests)
+    :batch (mapcat #(assigned-tests inventory %) jobs)
+    (throw (error/setup-error "Unknown baseline job type."))))
+
+(defn- namespace-runs [{:keys [type namespaces jobs]}]
+  (case type
+    :namespaces namespaces
+    :batch (mapcat namespace-runs jobs)
+    []))
+
+(defn- accepted-baseline? [{:keys [outcome covered ms]}]
+  (and (or (nil? outcome) (= :passed outcome))
+       (number? ms) (<= 0 ms) (< ms Double/POSITIVE_INFINITY)
+       (map? covered) (map? (:tests covered))
+       (every? set? (vals (:tests covered)))
+       (set? (:recorded covered)) (set? (:reached-outside covered))
+       (boolean? (:hooked? covered)) (map? (:test-ms covered))
+       (every? #(and (number? %) (<= 0 %) (< % Double/POSITIVE_INFINITY)) (vals (:test-ms covered)))))
+
+(defn- validate-manifest! [inventory jobs]
+  (let [tests (mapcat :tests inventory)
+        assigned (mapcat #(assigned-tests inventory %) jobs)
+        namespaces (frequencies (mapcat namespace-runs jobs))]
+    (when (some #(not= 1 (get namespaces (:ns %))) (filter :whole? inventory))
+      (throw (error/setup-error "A baseline namespace with once fixtures or a hook must run whole, exactly once.")))
+    (when (or (not= (count jobs) (count (set (map :id jobs))))
+              (some #(nil? (:id %)) jobs)
+              (not= (count tests) (count (set tests)))
+              (not= (frequencies tests) (frequencies assigned)))
+      (throw (error/setup-error "The baseline job manifest must assign every test exactly once, with distinct job IDs.")))))
+
+(defn merge-baselines
+  "Merge accepted job records in manifest order, or stop setup when any required work is absent.
+
+  `inventory` comes from [[test-inventory]]. `jobs` is the assignment manifest with distinct :id values.
+  Each record is {:id job-id :baseline successful-baseline}. Arrival order does not affect the result.
+  With multiple jobs, check accepted work against the default limit. A single serial job keeps its test-thread limit."
+  ([inventory jobs records] (merge-baselines inventory jobs records {}))
+  ([inventory jobs records {:keys [timeout-ms baseline-limit]
+                            :or {baseline-limit baseline-limit-ms}}]
+   (validate-manifest! inventory jobs)
+   (let [by-id (into {} (map (juxt :id :baseline)) records)
+         accepted (mapv #(get by-id (:id %)) jobs)]
+     (when (or (empty? jobs)
+               (not= (frequencies (map :id jobs)) (frequencies (map :id records)))
+               (not-every? accepted-baseline? accepted))
+       (throw (error/setup-error "A baseline job failed, is missing, or has duplicate records.")))
+     (let [ms (reduce + 0 (map :ms accepted))
+           plain? (some :note accepted)
+           covered (mapv :covered accepted)
+           captures (vec (sort (set (mapcat :captured-functions accepted))))
+           count-tests (count (mapcat :tests inventory))
+           notes (fn [key]
+                   (seq (keep (fn [[job result]]
+                                (when-let [note (get result key)]
+                                  (str "Job " (:id job) ": " note)))
+                              (map vector jobs accepted))))]
+       (when (and (< 1 (count jobs)) (nil? timeout-ms) (<= baseline-limit ms))
+         (throw (error/setup-error (str "The tests ran past " baseline-limit " ms before any mutation. Raise --timeout."))))
+       (cond-> {:ms ms
+                :covered {:tests (if plain? {} (apply merge-with set/union (map :tests covered)))
+                          :recorded (if plain? #{} (apply set/intersection (map :recorded covered)))
+                          :reached-outside (apply set/union (map :reached-outside covered))
+                          :hooked? (boolean (some :hooked? covered))
+                          :test-count count-tests
+                          :test-ms (reduce #(merge-with + %1 (:test-ms %2)) {} covered)}
+                :captured-functions captures}
+         (notes :note) (assoc :note (str (str/join "\n" (notes :note))
+                                         (when (< 1 (count jobs))
+                                           (str "\nEvery mutant now runs all " count-tests " tests; selection is off for every target."))))
+         (notes :retry-note) (assoc :retry-note (str/join "\n" (notes :retry-note)))
+         (< 1 (count jobs)) (assoc :capture-provenance (mapv (fn [job result]
+                                                               {:id (:id job)
+                                                                :captured-functions (:captured-functions result)})
+                                                             jobs accepted)))))))
+
+(declare baseline-jobs)
+
 (defn baseline
   "Run the tests on the unmutated targets, recording which tests call each definition.
 
+  Accept a job, an ordered job list, or the timed plan from [[plan-jobs]]. A namespace list keeps the full serial path.
   Return {:ms … :covered … :note … :retry-note …}, or throw when the baseline cannot pass.
   A failed recording, or one past a given timeout, gets one more recording run. A pass keeps
   that run's record and time, with a :retry-note for the console. The retry starts from the state
@@ -914,54 +1094,103 @@
   ([target def-names test-nss timeout-ms]
    (update (baseline {target def-names} test-nss timeout-ms) :covered target-coverage target))
   ([targets test-nss timeout-ms]
-   (let [stages (atom {})
-         recording-stages (atom {})
-         limit (or timeout-ms baseline-limit-ms)
-         too-slow #(error/setup-error (str "The tests ran past " limit " ms before any mutation. Raise --timeout."))
-         record! (fn []
-                   (let [run (time-stage! stages :recording-ms #(timed (fn [] (coverage targets test-nss limit))))]
-                     (swap! recording-stages #(merge-with + % (:recording-stages run)))
-                     (when (and (not= :passed (:outcome run))
-                                (or (stuck? run) (and (= :timeout (:outcome run)) (not timeout-ms))))
-                       (throw (too-slow)))
-                     run))
-         snapshot (time-stage! stages :var-snapshot-ms #(var-snapshot targets))
-         captures (time-stage! stages :capture-scan-ms #(captured-functions targets))
-         first-run (record!)
-         retried? (not= :passed (:outcome first-run))
-         recorded-run (if retried?
-                        (do (time-stage! stages :retry-restore-ms #(restore-vars! snapshot))
-                            (record!))
-                        first-run)
-         result (if (= :passed (:outcome recorded-run))
-                  (cond-> {:ms (:ms recorded-run)
-                           :covered (select-keys recorded-run
-                                                 [:tests :recorded :reached-outside :hooked? :test-count :test-ms])}
-                    retried? (assoc :retry-note (str "The first recording run failed: " (recording-failure first-run limit)
-                                                     "\nThe second recording run passed; using its record.")))
-                  (let [plain-run (time-stage! stages :plain-ms #(timed (fn [] (run-tests test-nss limit nil nil (into (vec test-nss) (keys targets))))))]
-                    (case (:outcome plain-run)
-                      :passed {:ms (:ms plain-run)
-                               :covered {:tests {}
-                                         :recorded #{}
-                                         :reached-outside #{}
-                                         :hooked? false
-                                         :test-count (:test-count recorded-run)
-                                         :test-ms (:test-ms plain-run)}
-                               :note (str "Recording which tests call each function failed twice."
-                                          (capture-note captures)
-                                          "\nFirst run: " (recording-failure first-run limit)
-                                          "\nSecond run: " (recording-failure recorded-run limit)
-                                          "\nEvery mutant now runs all " (:test-count recorded-run)
-                                          " test" (when (not= 1 (:test-count recorded-run)) "s")
-                                          ", and none is reported as having no coverage.")}
-                      :timeout (throw (too-slow))
-                      (throw (error/setup-error (str "The tests fail before any mutation; fix them first.\n"
-                                                     (:output plain-run)))))))]
-     (assoc result
-            :captured-functions captures
-            :baseline-stages @stages
-            :baseline-recording-stages @recording-stages))))
+   (if (or (and (seq test-nss) (sequential? test-nss) (every? map? test-nss))
+           (and (map? test-nss) (nil? (:type test-nss)) (contains? test-nss :jobs)))
+     (baseline-jobs targets test-nss timeout-ms)
+     (let [job (as-job test-nss)
+           inventory-nss (:test-nss job)
+           stages (atom {})
+           recording-stages (atom {})
+           limit (or timeout-ms baseline-limit-ms)
+           too-slow #(error/setup-error (str "The tests ran past " limit " ms before any mutation. Raise --timeout."))
+           record! (fn []
+                     (let [run (time-stage! stages :recording-ms #(timed (fn [] (coverage targets test-nss limit))))]
+                       (swap! recording-stages #(merge-with + % (:recording-stages run)))
+                       (when (and (not= :passed (:outcome run))
+                                  (or (stuck? run) (and (= :timeout (:outcome run)) (not timeout-ms))))
+                         (throw (too-slow)))
+                       run))
+           snapshot (time-stage! stages :var-snapshot-ms #(var-snapshot targets))
+           captures (time-stage! stages :capture-scan-ms #(captured-functions targets))
+           first-run (record!)
+           retried? (not= :passed (:outcome first-run))
+           recorded-run (if retried?
+                          (do (time-stage! stages :retry-restore-ms #(restore-vars! snapshot))
+                              (record!))
+                          first-run)
+           result (if (= :passed (:outcome recorded-run))
+                    (cond-> {:ms (:ms recorded-run)
+                             :covered (select-keys recorded-run
+                                                   [:tests :recorded :reached-outside :hooked? :test-count :test-ms])}
+                      retried? (assoc :retry-note (str "The first recording run failed: " (recording-failure first-run limit)
+                                                       "\nThe second recording run passed; using its record.")))
+                    (let [plain-run (time-stage! stages :plain-ms #(timed (fn [] (run-job job limit (into (vec inventory-nss) (keys targets))))))]
+                      (case (:outcome plain-run)
+                        :passed {:ms (:ms plain-run)
+                                 :covered {:tests {}
+                                           :recorded #{}
+                                           :reached-outside #{}
+                                           :hooked? false
+                                           :test-count (:test-count recorded-run)
+                                           :test-ms (:test-ms plain-run)}
+                                 :note (str "Recording which tests call each function failed twice."
+                                            (capture-note captures)
+                                            "\nFirst run: " (recording-failure first-run limit)
+                                            "\nSecond run: " (recording-failure recorded-run limit)
+                                            "\nEvery mutant now runs all " (:test-count recorded-run)
+                                            " test" (when (not= 1 (:test-count recorded-run)) "s")
+                                            ", and none is reported as having no coverage.")}
+                        :timeout (throw (too-slow))
+                        (throw (error/setup-error (str "The tests fail before any mutation; fix them first.\n"
+                                                       (:output plain-run)))))))]
+       (assoc result
+              :captured-functions captures
+              :baseline-stages @stages
+              :baseline-recording-stages @recording-stages)))))
+
+(defn baseline-jobs
+  "Run manifest `jobs` one at a time in this JVM, with separate attempts, then merge their accepted records.
+
+  Every job must name the same full loaded :test-nss inventory. Keep per-job work times separate from wall phases."
+  [targets jobs timeout-ms]
+  (let [plan (when (map? jobs) jobs)
+        stages (atom (:baseline-stages plan {}))
+        jobs (mapv (fn [i job] (if (contains? job :id) job (assoc job :id i))) (range) (if plan (:jobs plan) jobs))
+        test-nss (:test-nss (first jobs))
+        inventory (time-stage! stages :inventory-ms #(test-inventory test-nss))
+        _ (time-stage! stages :manifest-ms
+                       #(do (when-not (every? (fn [job] (= test-nss (:test-nss job))) jobs)
+                              (throw (error/setup-error "Baseline jobs must use the same full inventory.")))
+                            (validate-manifest! inventory jobs)))
+        records (time-stage! stages :jobs-ms
+                             #(mapv (fn [job]
+                                      (let [started (System/nanoTime)
+                                            result (baseline targets job timeout-ms)]
+                                        {:id (:id job)
+                                         :baseline result
+                                         :work-ms (long (/ (- (System/nanoTime) started) 1e6))})) jobs))
+        result (time-stage! stages :merge-ms #(merge-baselines inventory jobs records {:timeout-ms timeout-ms}))]
+    (cond-> (assoc result :baseline-stages (into {} (map (fn [[k v]] [k (long v)])) @stages)
+                   :baseline-job-times (mapv (fn [{:keys [id baseline work-ms]}]
+                                               {:id id
+                                                :work-ms work-ms
+                                                :accepted-ms (long (:ms baseline))
+                                                :stages (into {} (map (fn [[k v]] [k (long v)])) (:baseline-stages baseline))
+                                                :recording-stages (into {} (map (fn [[k v]] [k (long v)])) (:baseline-recording-stages baseline))}) records))
+      plan (assoc :baseline-timing-hints? (:baseline-timing-hints? plan)))))
+
+(defn plan-jobs
+  "Time hint lookup, inventory grouping and packing, returning a plan for [[baseline-jobs]].
+
+  `hints` is a test-time map or a read-only function that returns one. A missing hint uses count balancing."
+  [test-nss n hints]
+  (let [stages (atom {})
+        test-ms (time-stage! stages :timing-hint-ms #(if (fn? hints) (hints) hints))
+        inventory (time-stage! stages :inventory-ms #(test-inventory test-nss))
+        jobs (time-stage! stages :grouping-ms #(pack-jobs inventory n test-ms))]
+    {:jobs jobs
+     :baseline-timing-hints? (boolean (seq test-ms))
+     :baseline-stages (into {} (map (fn [[k v]] [k (long v)])) @stages)}))
 
 (defn files-changed-stop
   "Return how the run stops after the mutant `result`, whose tests changed the `changed` files in the guard's root.
