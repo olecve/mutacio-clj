@@ -98,3 +98,13 @@
     (is (str/includes? output "### Baseline jobs (work)"))
     (is (str/includes? output "| `app.core` | :one | 500 ms | 20 ms | 400 ms | 30 ms |"))
     (is (str/includes? output "do not subtract it from wall time"))))
+
+(deftest timing-table-includes-the-baseline-coordinator-wall-phases
+  (let [output (summary-output {:target 'app.core
+                                :baseline-stages {:worker-start-ms 11
+                                                  :worker-load-ms 12
+                                                  :dispatch-ms 13
+                                                  :state-ms 14
+                                                  :worker-stop-ms 15}})]
+    (is (str/includes? output "| Worker start | Worker load | Dispatch | State | Worker stop |"))
+    (is (str/includes? output "| 11 ms | 12 ms | 13 ms | 14 ms | 15 ms |"))))

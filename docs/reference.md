@@ -414,14 +414,29 @@ it. The stages describe the last JVM, as `:baseline-ms` does.
 Programmatic baseline job runs also report `:timing-hint-ms`, `:inventory-ms`, `:grouping-ms`, `:manifest-ms`,
 `:jobs-ms` and `:merge-ms` in `:baseline-stages` when those steps run. `:baseline-timing-hints?` says whether planning
 found test-time hints. These keys are absent from the serial command path. Jobs still run sequentially in this JVM;
-there is no jobs command option.
+there is no jobs command option. The hidden `:mutacio.main/baseline-workers` entry sends the baseline through sequential
+queue workers. Explicit `:timeout` and `:all-tests` keep the serial path. The loop adds these wall phases:
+
+| Key                | Work timed                                                      |
+| ------------------ | --------------------------------------------------------------- |
+| `:worker-start-ms` | Build input identity and queue workers.                         |
+| `:worker-load-ms`  | Load all targets and tests, and wait for loaded replies.        |
+| `:dispatch-ms`     | Send initialization, snapshot permission, assignments and stop. |
+| `:state-ms`        | Handle replies and coordinator state changes.                   |
+| `:worker-stop-ms`  | Stop the baseline workers before the final guard check.         |
+
+`:jobs-ms` times dispatch wait and sequential job execution; sending and state handling have their own phases.
+`:merge-ms` times completeness checks, the accepted-work limit and merge. The first snapshot follows every loaded reply.
+The final guard check follows worker stop. A file change stops setup before any record or mutant.
 
 `:baseline-job-times` lists each job's `:id`, `:work-ms`, `:accepted-ms`, `:stages` and `:recording-stages` in manifest
-order. Times are whole milliseconds. Work includes scans, wrapping, failed attempts, retry restoration and a plain
-fallback. Accepted time covers only the successful attempt, including fixtures, and contributes to the baseline's `:ms`
-for the default mutant timeout. Keep these work times apart from wall phases; future workers can overlap them.
-`:capture-provenance` keeps captured-function pairs by job ID when records are merged. Current phase times, job work,
-hint availability and captures stay out of the stored scheduling record. The record keeps accepted test times.
+order. Queue-loop jobs also carry `:run-id`, `:worker`, `:generation`, `:job-id` and `:input-fingerprint`. Their
+`:capture-provenance` entries carry the same identities. Times are whole milliseconds. Work includes scans, wrapping,
+failed attempts, retry restoration and a plain fallback. Accepted time covers only the successful attempt, including
+fixtures, and contributes to the baseline's `:ms` for the default mutant timeout. Keep these work times apart from wall
+phases; future workers can overlap them. `:capture-provenance` keeps captured-function pairs by job ID when records are
+merged. Current phase times, job work, hint availability and captures stay out of the stored scheduling record. The
+record keeps accepted test times.
 
 `:baseline-recording-stages` breaks down `:recording-ms`. Keep it separate from `:baseline-stages` when adding times:
 these are parts of recording, not extra work. Each value is in whole milliseconds. Retries sum each stage across both
@@ -561,7 +576,9 @@ recorded-definition set keeps test selection off, with its note, count, times an
 The key holds the runner version, normalized classpath, ordered target namespaces, ordered test namespaces, `-a`,
 `--timeout` and the whole hash of every file under the outcome key's source, test and resource paths. This includes
 `deps.edn`, resources and test projects, with the same git ignore rules. A changed byte in any hashed file changes the
-key.
+key. The baseline key also holds `:baseline-mode`, either `:serial` or `:jobs`. Records from different modes do not
+serve each other. Worker count is absent. Older records without a mode require a new baseline. Outcome keys stay
+unchanged.
 
 With the same key, reuse the whole record only if every file named by its write allowances still exists with its stored
 hash and every folder the baseline created still exists as a folder. A guarded run also requires a record made with the
