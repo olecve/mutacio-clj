@@ -4519,8 +4519,12 @@
     (.start thread)
     (try
       (with-redefs [run/baseline (fn [& args] (Thread/sleep (long (get delays :baseline-job 0))) (apply baseline args))]
-        (f #(mutate/baseline-loop [] [] options [{:identity identity
-                                                  :connection main}] (fn []) {}) stopped))
+        ;; a mutant that breaks the worker must fail the test in seconds, not after the default limits of a real run
+        (f #(mutate/baseline-loop [] [] (merge {::mutate/load-wait-ms 5000
+                                                ::mutate/job-wait-ms 10000
+                                                ::mutate/stop-wait-ms 5000}
+                                               options) [{:identity identity
+                                                          :connection main}] (fn []) {}) stopped))
       (finally (.interrupt thread) (.join thread 5000)))
     (when @failure (throw @failure))))
 
