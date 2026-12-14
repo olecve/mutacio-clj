@@ -186,3 +186,97 @@
                                  :attempt 1} {:job-id 0
                                               :attempt 4} {:job-id 0}]]
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid" (transport/validate! (transport/message identity-fields :job-retrying payload))))))
+
+(defn- with-sockets [f]
+  (with-open [server (java.net.ServerSocket. 0 1 (java.net.InetAddress/getByName "127.0.0.1"))
+              client (java.net.Socket. "127.0.0.1" (.getLocalPort server))
+              accepted (.accept server)
+              main (transport/socket-transport accepted)
+              worker (transport/socket-transport client)]
+    (f main worker)))
+
+(deftest socket-round-trip-fixes-print-settings-and-flushes-utf8-lines
+  (with-sockets
+    (fn [main worker]
+      (let [message {:unicode "å雪\nline"
+                     :many (vec (range 50))
+                     :nested {:a/b {:c/d [1 2 3]}}}]
+        (binding [*print-length* 1 *print-level* 1 *print-meta* true *print-dup* true *print-readably* false *print-namespace-maps* true]
+          (transport/send! main message))
+        (is (= message (transport/receive! worker 1000)))
+        (transport/send! worker {:reply :received})
+        (is (= {:reply :received} (transport/receive! main 1000)))
+        (is (pos? (:write-bytes (transport/socket-times main))))
+        (is (pos? (:read-bytes (transport/socket-times main))))
+        (is (every? nat-int? (vals (transport/socket-times main))))))))
+
+(deftest socket-timeouts-include-a-nonblocking-zero
+  (with-sockets
+    (fn [main _]
+      (doseq [wait-ms [0 20]]
+        (let [started (System/nanoTime)]
+          (is (nil? (transport/receive! main wait-ms)))
+          (is (< (/ (- (System/nanoTime) started) 1e6) 500)))))))
+
+(deftest socket-malformed-lines-become-bounded-setup-errors
+  (with-sockets
+    (fn [main worker]
+      (let [writer (:writer worker)]
+        (.write ^java.io.Writer writer "{:unclosed\n") (.flush ^java.io.Writer writer)
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Malformed" (transport/receive! main 1000)))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Malformed" (transport/receive! main 0)))))))
+
+(deftest socket-lines-accept-only-one-plain-map
+  (doseq [line ["" "nil" "[]" "{} {}" "{} :mutacio.transport/eof" "{:a ##NaN}" "{:a #inst \"2020-01-01\"}" "#unknown {}" "{:a #=(System/exit 0)}"]]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Malformed" (transport/decode line))))
+  (is (= {:a [nil 'symbol :key 1/2 #{1}]} (transport/decode "{:a [nil symbol :key 1/2 #{1}]}")))
+  (doseq [message [[] {:opaque (Object.)}]]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"plain EDN" (transport/encode message))))
+  (with-sockets
+    (fn [main _]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"plain EDN" (transport/send! main {:opaque (Object.)}))))))
+
+(deftest connection-loss-wakes-the-inbox-and-the-loss-callback
+  (with-open [server (java.net.ServerSocket. 0 1 (java.net.InetAddress/getByName "127.0.0.1"))
+              client (java.net.Socket. "127.0.0.1" (.getLocalPort server))
+              accepted (.accept server)]
+    (let [lost (promise)]
+      (with-open [main (transport/socket-transport accepted #(deliver lost true))]
+        (.close client)
+        (is (true? (deref lost 1000 false)))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"closed" (transport/receive! main 1000)))))))
+
+(deftest a-blocked-socket-write-has-a-short-bound
+  (let [input (java.io.PipedInputStream.) peer (java.io.PipedOutputStream. input) release (java.util.concurrent.CountDownLatch. 1)
+        output (proxy [java.io.OutputStream] [] (write ([_] (.await release 1000 java.util.concurrent.TimeUnit/MILLISECONDS)) ([_ _ _] (.await release 1000 java.util.concurrent.TimeUnit/MILLISECONDS))))
+        socket (proxy [java.net.Socket] [] (getInputStream [] input) (getOutputStream [] output) (close [] (.countDown release) (.close peer) (.close input)))]
+    (with-open [connection (transport/socket-transport socket (fn []) 20)]
+      (let [started (System/nanoTime)]
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"write timed out" (transport/send! connection {:a 1})))
+        (is (< (/ (- (System/nanoTime) started) 1e6) 500))))))
+
+(deftest worker-stage-work-rejects-invalid-times
+  (doseq [message [(transport/message identity-fields :loaded {:load-ms -1}) (transport/message identity-fields :loaded {:load-ms "slow"}) (transport/message identity-fields :stopped {:lock-ms -1}) (transport/message identity-fields :stopped {:transport-times {:parse-ms -1}}) (transport/message identity-fields :stopped {:transport-times "slow"})]]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid" (transport/validate! message)))))
+
+(deftest socket-framing-and-inbox-work-over-private-streams
+  (let [to-main (java.nio.channels.Pipe/open) to-worker (java.nio.channels.Pipe/open)
+        main-input (java.nio.channels.Channels/newInputStream (.source to-main)) worker-output (java.nio.channels.Channels/newOutputStream (.sink to-main))
+        worker-input (java.nio.channels.Channels/newInputStream (.source to-worker)) main-output (java.nio.channels.Channels/newOutputStream (.sink to-worker))
+        socket (fn [input output] (proxy [java.net.Socket] [] (getInputStream [] input) (getOutputStream [] output) (close [] (.close ^java.io.InputStream input) (.close ^java.io.OutputStream output))))]
+    (with-open [main (transport/socket-transport (socket main-input main-output) (fn []) 1000)
+                worker (transport/socket-transport (socket worker-input worker-output) (fn []) 1000)]
+      (let [message {:unicode "雪å\nline"
+                     :items (vec (range 20))
+                     :nested {:a/b {:c/d [1 2]}}}]
+        (binding [*print-length* 1 *print-level* 1 *print-meta* true *print-dup* true *print-readably* false *print-namespace-maps* true]
+          (transport/send! main message))
+        (is (= message (transport/receive! worker 1000)))
+        (transport/send! worker {:reply :received})
+        (is (= {:reply :received} (transport/receive! main 1000)))
+        (is (nil? (transport/receive! main 0)))
+        (is (nil? (transport/receive! main 20)))
+        (is (pos? (:read-bytes (transport/socket-times main))))
+        (.write ^java.io.Writer (:writer worker) "{broken\n") (.flush ^java.io.Writer (:writer worker))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Malformed" (transport/receive! main 1000)))
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Malformed" (transport/receive! main 0)))))))

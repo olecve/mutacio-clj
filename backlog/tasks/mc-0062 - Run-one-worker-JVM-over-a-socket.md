@@ -6,7 +6,7 @@ labels: ["run"]
 milestone: m-0
 dependencies: ["MC-0061"]
 created_date: "2026-12-03"
-updated_date: "2026-12-11"
+updated_date: "2026-12-14"
 references: []
 ---
 
@@ -66,6 +66,53 @@ child-liveness portion of MC-0068 gates real-worker delivery, not completion of 
 uses this transport for N baseline workers. Mutant batches remain a later part of this task.
 
 <!-- SECTION:DESCRIPTION:END -->
+
+## Baseline implementation, 2026-12-14
+
+The baseline path is built behind the programmatic `:mutacio.main/socket-baseline` option. `main/socket-baseline` also
+provides a direct test entry. It starts one JVM through `mutacio.socket-worker`, with the parent's classpath, filtered
+JVM options and folder lock identity. Stdin carries the ephemeral loopback port, run identity and random token. Every
+socket message carries the run id and token. Workers load the complete ordered inventory, then use the existing baseline
+job, retry, fallback, merge and publication loops. Exact reuse starts no process. Explicit timeouts and all-tests mode
+keep the serial path. No `--jobs` command option is added.
+
+The socket uses one plain UTF-8 EDN map per flushed line, with fixed print settings, an inbox reader and bounded reads
+and writes. A malformed line becomes a setup error. Worker output is drained separately into `workers/<slot>.log` under
+the cache directory, with a bounded diagnostic tail. Startup and loading share one deadline from launch. Failure cleanup
+collects a bounded thread dump and ends only the owned Process. A shutdown hook handles coordinator shutdown; a lost
+parent connection halts the worker even during test code. Main checks the final guard after process cleanup and writes
+no partial baseline.
+
+Tests cover the real-worker/serial baseline comparison on baseline-jobs, ordered loading and spec instrumentation, retry
+and fallback boundaries, exact reuse, output isolation, bad tokens, malformed lines, wrong fingerprints, stale and
+duplicate replies, connection loss, coordinator death, a hung worker, a stuck shutdown after the stop reply, process
+ownership and failed publication. Transport tests cover UTF-8 round trips, fixed print settings, flushes, strict EDN,
+receive timeouts including zero, and a blocked write. Tests use 8 s for real startup/load, 3 s for jobs and idle
+commands, 1 s for shutdown and 200 ms for thread dumps. The hang test uses 6 s for startup/load; the nested-coordinator
+tests allow 10 s for both JVMs to start and 2 s for exit. Queue authentication tests and socket receives use at most 1
+s.
+
+Verification in this session:
+
+- `clojure -M:test` ran 818 tests with 3259 assertions. Its 7 failures and 16 errors came from the sandbox rejecting
+  loopback binds with `Operation not permitted`, including the assertions that expected a later worker failure. The
+  other test namespaces passed. Real worker startup and lifecycle checks remain unverified here and must pass in an
+  environment that permits loopback sockets.
+- Worker and CI timing tests passed: 21 tests, 67 assertions. Selected authentication, process ownership, bounded-write
+  and message-time validation tests passed. The startup-deadline regression passed alone. Socket framing, parsing,
+  flushing and zero-timeout behavior also passed over private streams without a network bind.
+- Additional checks drove the existing coordinator and worker loops through the EDN stream transport. The six-test
+  baseline matched serial coverage. Retry and plain fallback each completed two assignments, with the unrelated job
+  running once.
+- `clojure -M:cljfmt check src test test-projects` passed.
+  `clojure -M:clj-kondo --cache false --lint src test test-projects` passed with zero warnings. Prettier 3.9.9 passed
+  the check of every Markdown file using the cached package.
+
+No local mutation check or Codex review ran. No commit, push or branch switch was made.
+
+Main wall phases include process launch, connect, authentication, load, dispatch, merge and shutdown. Worker load and
+message write/parse work and byte counts are separate report data, with separate CI timing rows. Current times stay out
+of the cache. Mutant batches, worker replacement, multiple workers, core locks and warm workers remain open.
 
 ## History before 2026-12-11
 

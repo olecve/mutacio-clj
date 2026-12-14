@@ -4682,3 +4682,11 @@
                                                                                :record (empty-loop-record)}]]
                                             :stop [[90 :stopped {}]]
                                             [])))))))))
+
+(deftest a-socket-load-deadline-is-not-restarted-after-init-dispatch
+  (with-loop-project
+    (fn []
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"missing during worker-load-ms" (mutate/in-jvm-baseline loop-targets loop-test-nss {::mutate/load-deadline-ns 0
+                                                                                                                                            ::mutate/load-wait-ms 1000
+                                                                                                                                            ::mutate/job-wait-ms 1000
+                                                                                                                                            ::mutate/stop-wait-ms 1000} 1 (fn []) {}))))))

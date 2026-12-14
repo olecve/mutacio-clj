@@ -413,17 +413,40 @@ it. The stages describe the last JVM, as `:baseline-ms` does.
 
 Programmatic baseline job runs also report `:timing-hint-ms`, `:inventory-ms`, `:grouping-ms`, `:manifest-ms`,
 `:jobs-ms` and `:merge-ms` in `:baseline-stages` when those steps run. `:baseline-timing-hints?` says whether planning
-found test-time hints. These keys are absent from the serial command path. Jobs still run sequentially in this JVM;
-there is no jobs command option. The hidden `:mutacio.main/baseline-workers` entry sends the baseline through sequential
-queue workers. Explicit `:timeout` and `:all-tests` keep the serial path. The loop adds these wall phases:
+found test-time hints. These keys are absent from the serial command path. There is no jobs command option. The hidden
+`:mutacio.main/baseline-workers` entry sends the baseline through sequential queue workers. The hidden
+`:mutacio.main/socket-baseline` entry runs one real worker JVM instead. Both entries use the same baseline loops.
+Explicit `:timeout` and `:all-tests` keep the serial path. Exact baseline reuse starts no worker. The loop adds these
+wall phases:
 
-| Key                | Work timed                                                      |
-| ------------------ | --------------------------------------------------------------- |
-| `:worker-start-ms` | Build input identity and queue workers.                         |
-| `:worker-load-ms`  | Load all targets and tests, and wait for loaded replies.        |
-| `:dispatch-ms`     | Send initialization, snapshot permission, assignments and stop. |
-| `:state-ms`        | Handle replies and coordinator state changes.                   |
-| `:worker-stop-ms`  | Send stop and wait for each worker to confirm shutdown.         |
+| Key                | Work timed                                                        |
+| ------------------ | ----------------------------------------------------------------- |
+| `:worker-start-ms` | Build input identity and start queue workers or a worker process. |
+| `:worker-load-ms`  | Load all targets and tests, and wait for loaded replies.          |
+| `:dispatch-ms`     | Send initialization, snapshot permission, assignments and stop.   |
+| `:state-ms`        | Handle replies and coordinator state changes.                     |
+| `:worker-stop-ms`  | Send stop and wait for each worker to confirm shutdown.           |
+
+The socket entry also records `:worker-connect-ms` for bootstrap and the wait for the worker JVM to connect,
+`:worker-auth-ms` for the token exchange, and `:worker-shutdown-ms` for bounded process and I/O cleanup.
+`:worker-start-ms` covers process launch; JVM initialization before connecting is in `:worker-connect-ms`. On failure,
+thread dump collection has its own bounded `:worker-dump-ms` phase. Startup, authentication and loading share one 300000
+ms deadline from launch. A failed baseline stops setup before any reusable record is written.
+
+The socket entry reports `:baseline-transport-times` for coordinator message work, with `:write-ms`, `:parse-ms`,
+`:write-bytes` and `:read-bytes`. `:baseline-worker-times` holds the worker identity, folder liveness acquisition
+`:lock-ms`, `:load-ms` and its `:transport-times` with the same four message fields. These work intervals overlap wall
+phases. Keep them apart from `:baseline-stages`; they do not enter its sum or its `:other-ms`. The worker message totals
+end before its final stopped reply is written. All times are whole milliseconds. These fields stay out of the cache and
+console. The CI summary shows socket work separately.
+
+A worker writes stdout and stderr to `.mutate-cache/workers/<slot>.log`, or `workers/<slot>.log` under a configured
+cache directory. The coordinator drains both streams together and keeps the last 8192 characters for a setup error. The
+protocol uses a separate authenticated loopback socket, so test output cannot enter it. Worker logs are replaced when
+that slot starts. A worker receives its slot in `mutacio.worker` and `MUTACIO_WORKER`. The hidden JVM entry is
+`mutacio.socket-worker`, which reads its private bootstrap from stdin and joins the run's folder liveness lock.
+Connection loss halts the worker even during a load or test. The coordinator ends only processes it started and installs
+a shutdown hook for its worker.
 
 `:jobs-ms` times dispatch wait and sequential job execution; sending and state handling have their own phases.
 `:merge-ms` times completeness checks, the accepted-work limit and merge. The first snapshot follows every loaded reply.
@@ -433,11 +456,14 @@ publication. A file change stops setup before any record or mutant.
 The transport loop gives loading 300000 ms, each baseline attempt its test limit (600000 ms by default) plus 10000 ms,
 and shutdown 10000 ms. Only the next permitted retry restarts the attempt deadline. Ordinary, duplicate and stale
 messages do not extend it. Programmatic `:mutacio.main/load-wait-ms`, `:mutacio.main/job-wait-ms` and
-`:mutacio.main/stop-wait-ms` options override these bounds for transport tests. The input fingerprint normalizes
-targets, definition lists and test namespaces to ordered vectors and ignores ambient printing settings.
+`:mutacio.main/stop-wait-ms` options override these bounds for transport tests. The socket entry also accepts
+`:mutacio.main/command-wait-ms` for worker idle waits and `:mutacio.main/dump-wait-ms` for failure diagnostics. Socket
+writes have a bounded wait too; the coordinator uses `:mutacio.main/stop-wait-ms`, and workers use 10000 ms. The input
+fingerprint normalizes targets, definition lists and test namespaces to ordered vectors and ignores ambient printing
+settings.
 
 `:baseline-job-times` lists each job's `:id`, `:work-ms`, `:accepted-ms`, `:stages` and `:recording-stages` in manifest
-order. Queue-loop jobs also carry `:run-id`, `:worker`, `:generation`, `:job-id` and `:input-fingerprint`. Their
+order. Transport-loop jobs also carry `:run-id`, `:worker`, `:generation`, `:job-id` and `:input-fingerprint`. Their
 `:capture-provenance` entries carry the same identities. Times are whole milliseconds. Work includes scans, wrapping,
 failed attempts, retry restoration and a plain fallback. Accepted time covers only the successful attempt, including
 fixtures, and contributes to the baseline's `:ms` for the default mutant timeout. Keep these work times apart from wall

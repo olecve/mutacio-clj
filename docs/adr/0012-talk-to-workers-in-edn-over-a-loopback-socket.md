@@ -11,6 +11,10 @@ Explicit `--timeout` and `-a` use the serial baseline and start no baseline work
 and a separate supervisor margin. Messages cannot extend a current deadline. Replacement JVMs and `--jvm-per-target`
 children receive `--jobs` and retain ADR 0019's mode and fresh-command rules.
 
+2026-12-14: The baseline probe uses the separate hidden main namespace `mutacio.socket-worker` instead of a `--worker`
+command mode. The programmatic `:mutacio.main/socket-baseline` option starts one worker; the user-facing `--jobs` option
+remains in MC-0105. ADR 0019's loading and assigned-job sequence applies.
+
 ## Context
 
 This record builds on the main JVM and long-lived worker JVMs in

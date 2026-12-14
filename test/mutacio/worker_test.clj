@@ -152,3 +152,18 @@
   (with-redefs [io/resource (constantly nil)]
     (is (not= (worker/input-fingerprint '[[app ["a b"]]] [] options)
               (worker/input-fingerprint '[[app ["a" "b"]]] [] options)))))
+
+(deftest worker-projects-the-record-instead-of-sending-runtime-state
+  (let [[main connection] (transport/queue-pair) identity (identity-fields) job (assoc (run/namespace-job []) :id 0)]
+    (with-redefs [run/with-instrument-recording (fn [f] (f)) run/baseline (fn [& _] (-> (record) (assoc :snapshot (atom {}) :thread (Thread.)) (assoc-in [:covered :runtime] (Object.))))]
+      (worker/step {:phase :ready-for-baseline-job
+                    :identity identity
+                    :targets []
+                    :test-nss []
+                    :options options} connection (command identity :baseline-job {:job-id 0
+                                                                                  :job job})))
+    (is (= :job-started (:type (transport/receive! main 1))))
+    (let [reply (transport/receive! main 1)]
+      (is (= (record) (:record reply)))
+      (is (transport/plain? reply))
+      (is (= reply (transport/validate! reply))))))
