@@ -184,11 +184,11 @@
                        (recur (if (= attempt (get-in @state [:attempts job-id])) until (deadline wait-ms)))))))]
     (try
       (doseq [w workers]
-        (let [until (deadline load-wait-ms)]
-          (send! w :init {:targets targets
-                          :test-nss test-nss
-                          :options (baseline-options options)} :worker-load-ms)
-          (await! w #(contains? (:loaded %) (get-in w [:identity :worker])) :worker-load-ms until load-wait-ms nil)))
+        (send! w :init {:targets targets
+                        :test-nss test-nss
+                        :options (baseline-options options)} :worker-load-ms)
+        ;; the wait starts after the send, so work that the in-JVM driver does within the send does not use it up
+        (await! w #(contains? (:loaded %) (get-in w [:identity :worker])) :worker-load-ms (deadline load-wait-ms) load-wait-ms nil))
       (when-not (= :loaded (:phase @state)) (throw (error/setup-error "The baseline load barrier is incomplete.")))
       (snapshot!)
       (doseq [w workers] (send! w :snapshot {} :state-ms))
@@ -199,10 +199,9 @@
         (run/time-stage! stages :state-ms #(swap! state assoc :phase :ready-for-baseline-job :jobs jobs :assignments (into {} (map (fn [job w] [(:id job) (:identity w)]) jobs (cycle workers)))))
         (doseq [[job w] (map vector jobs (cycle workers))]
           (run/time-stage! stages :state-ms #(swap! state (fn [s] (-> s (assoc :phase :running) (update :dispatched conj (:id job)) (assoc-in [:attempts (:id job)] 1)))))
-          (let [until (deadline job-wait-ms)]
-            (send! w :baseline-job {:job-id (:id job)
-                                    :job job} :jobs-ms)
-            (await! w #(contains? (:records %) (:id job)) :jobs-ms until job-wait-ms (:id job))))
+          (send! w :baseline-job {:job-id (:id job)
+                                  :job job} :jobs-ms)
+          (await! w #(contains? (:records %) (:id job)) :jobs-ms (deadline job-wait-ms) job-wait-ms (:id job)))
         (when-not (= :ready-to-merge (:phase @state)) (throw (error/setup-error "The baseline assignment manifest is incomplete.")))
         (let [replies (mapv #(get-in @state [:records (:id %)]) jobs)
               merged (run/time-stage! stages :merge-ms #(merge-baseline-replies inventory jobs replies))
@@ -256,7 +255,11 @@
                            ; mutate: skip 0: the driver queues a command before it polls, so either wait returns it
                            :advance! #(let [command (transport/receive! worker-connection 0)] (when-not command (throw (error/setup-error "Missing queued baseline command."))) (swap! state worker/step worker-connection command))})) (range 1 (inc n)))
         start-ms (long (/ (- (System/nanoTime) setup-start) 1e6))
-        result (baseline-loop targets test-nss options workers snapshot! hints)]
+        ;; the driver queues every reply before the coordinator waits, so a reply that is not there at once never comes
+        result (baseline-loop targets test-nss (merge {::load-wait-ms 1000
+                                                       ::job-wait-ms 1000
+                                                       ::stop-wait-ms 1000}
+                                                      options) workers snapshot! hints)]
     (assoc result :baseline-stages (into {} (map (fn [[k v]] [k (long v)])) (assoc (:baseline-stages result) :worker-start-ms start-ms)))))
 
 (defn- baseline-guard [root skipped ignored before old reused? jobs?]
