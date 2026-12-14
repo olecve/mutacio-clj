@@ -1078,6 +1078,10 @@
                                                                 :captured-functions (:captured-functions result)})
                                                              jobs accepted)))))))
 
+(def ^:dynamic *baseline-retry!*
+  "Notify the coordinator before the next permitted baseline attempt."
+  (fn [_]))
+
 (declare baseline-jobs)
 
 (defn baseline
@@ -1115,7 +1119,8 @@
            first-run (record!)
            retried? (not= :passed (:outcome first-run))
            recorded-run (if retried?
-                          (do (time-stage! stages :retry-restore-ms #(restore-vars! snapshot))
+                          (do (*baseline-retry!* 2)
+                              (time-stage! stages :retry-restore-ms #(restore-vars! snapshot))
                               (record!))
                           first-run)
            result (if (= :passed (:outcome recorded-run))
@@ -1124,7 +1129,8 @@
                                                    [:tests :recorded :reached-outside :hooked? :test-count :test-ms])}
                       retried? (assoc :retry-note (str "The first recording run failed: " (recording-failure first-run limit)
                                                        "\nThe second recording run passed; using its record.")))
-                    (let [plain-run (time-stage! stages :plain-ms #(timed (fn [] (run-job job limit (into (vec inventory-nss) (keys targets))))))]
+                    (let [_ (*baseline-retry!* 3)
+                          plain-run (time-stage! stages :plain-ms #(timed (fn [] (run-job job limit (into (vec inventory-nss) (keys targets))))))]
                       (case (:outcome plain-run)
                         :passed {:ms (:ms plain-run)
                                  :covered {:tests {}

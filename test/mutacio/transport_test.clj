@@ -1,0 +1,188 @@
+(ns mutacio.transport-test
+  (:require [clojure.edn :as edn] [clojure.test :refer [deftest is]] [mutacio.transport :as transport]))
+
+(def ^:private identity-fields {:run-id "run"
+                                :worker 1
+                                :generation 1
+                                :input-fingerprint "hash"})
+
+(deftest two-queues-keep-both-directions-apart-and-bound-receive
+  (let [[main worker] (transport/queue-pair) message (transport/message identity-fields :stop {})]
+    (is (nil? (transport/receive! main 1)))
+    (transport/send! main message)
+    (is (= message (transport/receive! worker 1)))
+    (is (nil? (transport/receive! main 1)))
+    (transport/send! worker message)
+    (is (= message (transport/receive! main 1)))))
+
+(deftest protocol-values-round-trip-as-plain-edn
+  (let [message (transport/message identity-fields :baseline-job {:job-id 1
+                                                                  :job {:id 1
+                                                                        :type :tests
+                                                                        :test-nss '[app-test]
+                                                                        :tests '[app-test/one]}})]
+    (is (= message (edn/read-string (pr-str (transport/validate! message)))))
+    (doseq [value [(atom 1) (fn []) #'identity (Thread.) ##NaN]]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid" (transport/validate! (assoc message :extra value)))))))
+
+(deftest malformed-shapes-and-identities-stop-setup
+  (let [message (transport/message identity-fields :stop {})]
+    (doseq [invalid [(dissoc message :run-id) (assoc message :worker 0) (assoc message :generation -1) (assoc message :input-fingerprint nil) (assoc message :type :unknown) (assoc message :type :init) (assoc message :type :job-completed :job-id 1 :record {}) (assoc message :type :baseline-job :job-id 1 :job {:id 2})]]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid" (transport/validate! invalid))))))
+
+(deftest completion-rejects-malformed-records-and-failure-fields
+  (let [record {:ms 1
+                :covered {:tests {}
+                          :recorded #{}
+                          :reached-outside #{}
+                          :hooked? false
+                          :test-count 0
+                          :test-ms {}}}
+        message (transport/message identity-fields :job-completed {:job-id 0
+                                                                   :work-ms 1
+                                                                   :record record})]
+    (is (= message (transport/validate! message)))
+    (doseq [invalid [(assoc message :failure false) (assoc message :failure nil) (assoc message :failure "failed") (assoc message :work-ms -1)
+                     (assoc-in message [:record :ms] -1) (assoc-in message [:record :covered :tests] {['app 'f] #{'unqualified}})
+                     (assoc-in message [:record :covered :recorded] #{'not-a-definition-pair}) (assoc-in message [:record :covered :hooked?] nil)
+                     (assoc-in message [:record :covered :test-count] -1) (assoc-in message [:record :covered :test-ms] {'app-test/test -1})
+                     (assoc-in message [:record :captured-functions] [['unqualified 'unqualified]]) (assoc-in message [:record :note] 1)
+                     (assoc-in message [:record :baseline-stages] "bad-times") (assoc-in message [:record :outcome] :failed)]]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid" (transport/validate! invalid))))
+    (is (= "failed" (:failure (transport/validate! (-> message (dissoc :record) (assoc :failure "failed"))))))))
+
+(deftest init-validates-ordered-inputs-and-result-options
+  (let [message (transport/message identity-fields :init {:targets [['app.core ["f"]]]
+                                                          :test-nss '[app.core-test]
+                                                          :options {:timeout nil
+                                                                    :all-tests false
+                                                                    :show-test-output false}})]
+    (is (= message (transport/validate! message)))
+    (doseq [invalid [(assoc message :targets {'app.core ["f"]}) (assoc message :test-nss #{'app.core-test}) (assoc-in message [:options :timeout] 0) (assoc-in message [:options :all-tests] nil) (assoc-in message [:targets 0 1] [42])]]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid" (transport/validate! invalid))))))
+
+(deftest plain-values-reject-nonfinite-numbers-records-and-opaque-values
+  (doseq [value [nil false true :key 'a "s" 0 -1 1/2 [1] '(a) #{:a} {:a 1}]]
+    (is (true? (transport/plain? value))))
+  (doseq [value [##Inf ##-Inf ##NaN (Object.) (transport/->QueueTransport nil nil)
+                 [1 (Object.)] (list 1 (Object.)) #{1 (Object.)} {:a (Object.)} {(Object.) 1}]]
+    (is (false? (transport/plain? value)))))
+
+(deftest jobs-require-vectors-and-every-inventory-member
+  (let [base {:type :namespaces
+              :test-nss '[a b]
+              :namespaces '[a b]}]
+    (is (true? (transport/job? base)))
+    (is (true? (transport/job? {:type :namespaces
+                                :test-nss []
+                                :namespaces []})))
+    (doseq [invalid [nil [] (assoc base :type :unknown) (assoc base :test-nss '(a b))
+                     (assoc base :test-nss '[a 1]) (assoc base :namespaces '(a b))
+                     (assoc base :namespaces '[a outside])]]
+      (is (false? (transport/job? invalid))))))
+
+(deftest single-test-jobs-require-qualified-tests-from-one-inventory-namespace
+  (let [base {:type :tests
+              :test-nss '[a b]
+              :tests '[a/one a/two]}]
+    (is (true? (transport/job? base)))
+    (is (true? (transport/job? (assoc base :tests []))))
+    (doseq [tests ['(a/one) '[a/one unqualified] '[a/one outside/two] '[a/one b/two]]]
+      (is (false? (transport/job? (assoc base :tests tests)))))))
+
+(deftest batch-jobs-require-every-child-to-use-the-same-inventory
+  (let [child {:type :namespaces
+               :test-nss '[a b]
+               :namespaces '[a]}
+        base {:type :batch
+              :test-nss '[a b]
+              :jobs [child child]}]
+    (is (true? (transport/job? base)))
+    (is (true? (transport/job? (assoc base :jobs []))))
+    (doseq [jobs [(list child) [child (assoc child :type :unknown)] [child (assoc child :test-nss '[a])]]]
+      (is (false? (transport/job? (assoc base :jobs jobs)))))))
+
+(defn- completed-message []
+  (transport/message identity-fields :job-completed
+                     {:job-id 0
+                      :work-ms 0
+                      :record {:ms 0
+                               :covered {:tests {['app 'f] #{'app-test/one 'app-test/two}}
+                                         :recorded #{['app 'f]}
+                                         :reached-outside #{}
+                                         :hooked? false
+                                         :test-count 0
+                                         :test-ms {'app-test/one 0
+                                                   'app-test/two 1}}
+                               :captured-functions [['app/f 'other/g]]
+                               :baseline-stages {:one 0
+                                                 :two 1}
+                               :baseline-recording-stages {:one 0
+                                                           :two 1}}}))
+
+(deftest baseline-record-accepts-zero-work-and-test-times
+  (let [message (completed-message)]
+    (is (= message (transport/validate! message)))))
+
+(deftest definition-keys-require-exactly-two-symbols-in-a-vector
+  (let [message (completed-message)]
+    (doseq [key ['(app f) '[app] '[app f g] '[app 1] [1 'f]]]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid"
+                            (transport/validate! (assoc-in message [:record :covered :tests] {key #{'app-test/one}})))))))
+
+(deftest baseline-record-checks-every-test-identity
+  (let [message (completed-message)]
+    (doseq [[path value] [[[:record :covered :tests ['app 'f]] #{'app-test/one 'unqualified}]
+                          [[:record :covered :test-ms] {'app-test/one 0
+                                                        'unqualified 1}]
+                          [[:record :captured-functions] [['app/f 'other/g] ['app/f 'unqualified]]]]]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid" (transport/validate! (assoc-in message path value)))))))
+
+(deftest baseline-record-checks-every-time-and-definition
+  (let [message (completed-message)]
+    (doseq [[path value] [[[:record :covered :recorded] #{['app 'f] ['app 1]}]
+                          [[:record :covered :reached-outside] #{['app 'f] ['app 1]}]
+                          [[:record :covered :test-ms] {'app-test/one 0
+                                                        'app-test/two -1}]
+                          [[:record :baseline-stages] {:one 0
+                                                       :two -1}]
+                          [[:record :baseline-recording-stages] {:one 0
+                                                                 :two -1}]]]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid" (transport/validate! (assoc-in message path value)))))))
+
+(deftest init-checks-every-target-definition-and-test-namespace
+  (let [message (transport/message identity-fields :init
+                                   {:targets [['app ["f"]] ['other ["g"]]]
+                                    :test-nss '[app-test other-test]
+                                    :options {:timeout nil
+                                              :all-tests false
+                                              :show-test-output false}})]
+    (doseq [invalid [(assoc message :targets [['app ["f"]] ['other ["g" 1]]])
+                     (assoc message :targets [['app ["f"]] [1 ["g"]]])
+                     (assoc message :test-nss '[app-test 1])]]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid" (transport/validate! invalid))))))
+
+(deftest load-replies-allow-only-absent-or-string-failures
+  (doseq [failure [nil "failed"]]
+    (let [message (transport/message identity-fields :loaded {:failure failure})]
+      (is (= message (transport/validate! message)))))
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid" (transport/validate! (transport/message identity-fields :loaded {:failure false})))))
+
+(deftest control-and-job-start-replies-have-valid-shapes
+  (doseq [type [:snapshot :stop :stopped]]
+    (let [message (transport/message identity-fields type {})]
+      (is (= message (transport/validate! message)))))
+  (let [message (transport/message identity-fields :job-started {:job-id 0})]
+    (is (= message (transport/validate! message)))
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid" (transport/validate! (dissoc message :job-id))))))
+
+(deftest retry-replies-name-only-the-next-two-permitted-attempts
+  (doseq [attempt [2 3]]
+    (let [message (transport/message identity-fields :job-retrying {:job-id 0
+                                                                    :attempt attempt})]
+      (is (= message (transport/validate! message)))))
+  (doseq [payload [{:job-id nil
+                    :attempt 2} {:job-id 0
+                                 :attempt 1} {:job-id 0
+                                              :attempt 4} {:job-id 0}]]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid" (transport/validate! (transport/message identity-fields :job-retrying payload))))))

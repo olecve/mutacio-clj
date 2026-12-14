@@ -242,6 +242,7 @@
   [root test-nss options]
   {:key (assoc (project-key root test-nss options)
                :version 7
+               :baseline-mode (get options :baseline-mode :serial)
                :classpath (mapv #(.getCanonicalPath (io/file %))
                                 (str/split (System/getProperty "java.class.path")
                                            (re-pattern java.io.File/pathSeparator))))})

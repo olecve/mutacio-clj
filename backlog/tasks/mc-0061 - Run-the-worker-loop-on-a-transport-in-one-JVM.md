@@ -6,7 +6,7 @@ labels: ["run"]
 milestone: m-0
 dependencies: ["MC-0060", "MC-0054", "MC-0104"]
 created_date: "2026-12-03"
-updated_date: "2026-12-11"
+updated_date: "2026-12-14"
 references: []
 ---
 
@@ -45,20 +45,71 @@ completes only when each mutant has an outcome or is not reached.
 
 ### Acceptance checks
 
-- [ ] Sequential queue tests cover the full baseline lifecycle, whole hooks/once fixtures, split singles, and global
+- [x] Sequential queue tests cover the full baseline lifecycle, whole hooks/once fixtures, split singles, and global
       plain fallback.
-- [ ] Missing work, failed jobs, duplicate replies and old generations cannot produce a complete baseline.
+- [x] Missing work, failed jobs, duplicate replies and old generations cannot produce a complete baseline.
 - [ ] No test job starts before the load barrier and snapshot. No mutant starts before merged coverage.
-- [ ] A hidden in-JVM path gives serial calls and conservative flags without a new process.
+- [x] A hidden in-JVM path gives serial calls and conservative flags without a new process.
 - [ ] Later mutant checks cover stage expansion, timeout updates, late results and `:checked` before the next mutant.
 - [ ] A file change followed by an undo in the next mutant stops the run, even when messages are handled late.
-- [ ] Loop and job times remain distinct. Main alone writes the cache and reports.
+- [x] Loop and job times remain distinct. Main alone writes the cache and reports.
 
 ### Changes 2026-12-11
 
 Reordered for baseline jobs first and mutant batches later. Added MC-0104 as a dependency. The baseline portion gates
 MC-0062 and MC-0105. The mutant portion gates MC-0016, without delaying baseline delivery. The earlier full-suite
 startup and single-plan descriptions remain below as history.
+
+### Baseline implementation 2026-12-14
+
+The baseline portion is implemented. The mutant portion remains open.
+
+- `mutacio.transport/Transport` has send and receive-with-timeout operations. A pair of endpoints uses two queues.
+  `mutacio.worker/step` handles one command. `mutacio.worker/loop!` receives commands until stop. Main's
+  `baseline-state` accepts replies and `baseline-loop` drives the lifecycle. MC-0062 can supply socket endpoints to
+  these same functions, without the queue driver's `:advance!` callback.
+- Messages are plain EDN maps: `:init`, `:loaded`, `:snapshot`, `:baseline-job`, `:job-started`, `:job-completed`, and
+  `:stop`. Every message carries run, slot, generation and input fingerprint. Job messages also carry a job ID. The
+  fingerprint includes ordered targets, ordered test namespaces, their available source bytes and result options. Both
+  receivers validate shape and identity. Main owns the complete assignment manifest and accepts each job once. Old
+  generations and duplicate or late replies cannot fill missing work. A wrong current input stops setup.
+- The hidden programmatic `:mutacio.main/baseline-workers` option in main selects the loop. There is no CLI option. The
+  direct `in-jvm-baseline` entry supports comparisons. Workers have separate state and queue pairs, with no new threads
+  or processes. The caller pumps one command at a time. All workers load before the first snapshot, and all snapshot
+  permissions precede jobs. Thus recording wrappers never overlap in this JVM. Already loaded namespaces use normal
+  `require` semantics; these queue workers do not simulate fresh JVM state.
+- Each job uses MC-0104's full inventory wrapping, fixtures, hooks, nested identities, retry and plain fallback. Main
+  checks the accepted-work limit and merges with `run/merge-baselines`. One plain fallback disables selection globally.
+  Missing or failed jobs and changed files stop setup with exit 2, without a baseline record or mutant work.
+- Main stops workers before the final snapshot. A clean final guard check moves the coordinator from merged to ready for
+  mutants. Only main publishes the merged baseline and reports. The folder lock remains held throughout. Explicit
+  timeout and all-tests runs stay serial. Exact reuse starts no worker. Baseline keys distinguish serial and jobs modes,
+  without the worker count; outcome keys do not change.
+- Wall phases cover worker setup/load, dispatch, state processing, job wait, merge and stop. Job work and accepted times
+  retain run, worker, generation, job and input identity, apart from wall phases. The reference and CI timing table
+  describe these times. Main's two snapshots, guard and cache write keep their existing phases.
+
+Verification covers serial coverage equality on `baseline-jobs` (each fixtures, once fixtures, hook and nested test
+call), load and snapshot barriers, retry acceptance, global plain fallback, missing and failed jobs, duplicate replies,
+stale generations, wrong fingerprints, replies that name another transport slot, bounded receive, message shapes and EDN
+round trips. Other tests check the accepted-work limit with one worker, guard rejection before publication, main's
+single record/report publication, exit 2, exact reuse at another worker count, serial option routing and timing fields.
+
+Verification passed:
+
+- `clojure -M:test`: 753 tests, 3056 assertions, no failures or errors.
+- `clojure -M:cljfmt check src test test-projects`: all source files formatted correctly. Formatting fixes used
+  `clojure -M:cljfmt fix src test test-projects`.
+- `clojure -M:clj-kondo --cache false --lint src test test-projects`: zero errors and zero warnings.
+- `npm exec --yes prettier@3.9.9 -- --check "**/*.md"`, with Node v24.22.3 on PATH: all Markdown files pass.
+
+No timing test needed an isolated rerun. No local mutation check was run; CI owns it. Mutant batches, `:checked`,
+sockets, processes, worker supervision and core locks remain open.
+
+ADR 0019 needs no change for this portion. The task's statement that duplicate and old-generation replies cannot produce
+a complete baseline is interpreted as preventing them from filling missing assignments. A duplicate alongside all valid
+required replies is ignored and does not fail a complete run. Socket authentication and process deadlines remain MC-0062
+and MC-0063 work.
 
 <!-- SECTION:DESCRIPTION:END -->
 
