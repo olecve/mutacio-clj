@@ -44,6 +44,10 @@ Each `deftest` is isolated: it sets up the state it needs, cleans it up, and doe
 `deftest` changed. The runner assumes this of every suite it checks, our own too (ADR 0017). A run of the suite in a
 random order finds a test that breaks it.
 
+A test that waits for a thread, a queue, a process or a deadline passes short limits, a few seconds, not the defaults of
+a real run. A mutant that breaks what the test waits on then fails it in seconds. With real-run limits, one such mutant
+can cost ten minutes, and a pull request's mutation check can run out of time.
+
 ## Mutation testing new code
 
 Every branch a change adds needs a test that fails when the branch breaks. The runner checks this in CI, not on the

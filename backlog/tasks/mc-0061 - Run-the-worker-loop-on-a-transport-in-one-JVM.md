@@ -7,7 +7,7 @@ milestone: m-0
 dependencies: ["MC-0060", "MC-0054", "MC-0104"]
 created_date: "2026-12-03"
 updated_date: "2026-12-14"
-references: []
+references: ["https://github.com/olecve/mutacio-clj/pull/57"]
 ---
 
 ## Description
