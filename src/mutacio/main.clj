@@ -229,6 +229,12 @@
       (run/time-stage! stages :state-ms #(swap! state assoc :phase :ready-for-mutants)))
     (assoc @result :baseline-stages @stages)))
 
+(def ^:private in-jvm-wait-ms
+  "How long the coordinator waits for an in-JVM worker's reply.
+
+  The driver queues every reply before the coordinator waits, so a reply that is not there at once never comes."
+  1000)
+
 (defn in-jvm-baseline
   "Run the hidden baseline loop with `n` sequential queue workers.
 
@@ -255,10 +261,9 @@
                            ; mutate: skip 0: the driver queues a command before it polls, so either wait returns it
                            :advance! #(let [command (transport/receive! worker-connection 0)] (when-not command (throw (error/setup-error "Missing queued baseline command."))) (swap! state worker/step worker-connection command))})) (range 1 (inc n)))
         start-ms (long (/ (- (System/nanoTime) setup-start) 1e6))
-        ;; the driver queues every reply before the coordinator waits, so a reply that is not there at once never comes
-        result (baseline-loop targets test-nss (merge {::load-wait-ms 1000
-                                                       ::job-wait-ms 1000
-                                                       ::stop-wait-ms 1000}
+        result (baseline-loop targets test-nss (merge {::load-wait-ms in-jvm-wait-ms
+                                                       ::job-wait-ms in-jvm-wait-ms
+                                                       ::stop-wait-ms in-jvm-wait-ms}
                                                       options) workers snapshot! hints)]
     (assoc result :baseline-stages (into {} (map (fn [[k v]] [k (long v)])) (assoc (:baseline-stages result) :worker-start-ms start-ms)))))
 
