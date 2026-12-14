@@ -74,8 +74,10 @@
           :snapshot true
           :baseline-job (and (some? job-id) (job? (:job message)) (= job-id (get-in message [:job :id])))
           :job-started (some? job-id)
+          :job-retrying (and (some? job-id) (contains? #{2 3} (:attempt message)))
           :job-completed (and (some? job-id) (if (contains? message :failure) (and (string? failure) (not (contains? message :record))) (and (baseline-record? (:record message)) (nat-int? (:work-ms message)))))
           :stop true
+          :stopped true
           false))
     (throw (error/setup-error "Invalid baseline worker message.")))
   message)

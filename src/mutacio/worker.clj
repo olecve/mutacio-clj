@@ -5,7 +5,11 @@
 (defn input-fingerprint
   "Hash ordered targets, test namespaces, source bytes and result options."
   [targets test-nss options]
-  (cache/text-hash (pr-str [targets test-nss options (mapv (fn [n] (let [path (-> (str n) (str/replace "-" "_") (str/replace "." "/")) resource (some io/resource [(str path ".clj") (str path ".cljc")])] [n (when resource (cache/text-hash (slurp resource)))])) (concat (map first targets) test-nss))])))
+  (binding [*print-length* nil *print-level* nil *print-meta* false *print-dup* false *print-readably* true
+            ; mutate: skip false: either fixed way of printing namespaced maps gives both ends the same hash
+            *print-namespace-maps* false]
+    (let [targets (mapv (fn [[n defs]] [n (vec defs)]) targets) test-nss (vec test-nss)]
+      (cache/text-hash (pr-str [targets test-nss options (mapv (fn [n] (let [path (-> (str n) (str/replace "-" "_") (str/replace "." "/")) resource (some io/resource [(str path ".clj") (str path ".cljc")])] [n (when resource (cache/text-hash (slurp resource)))])) (concat (map first targets) test-nss))])))))
 
 (defn- load! [targets test-nss]
   (run/with-instrument-recording #(do (run! require (map first targets)) (run! require test-nss))))
@@ -34,14 +38,16 @@
                       (reply! :job-started {:job-id job-id})
                       (let [started (System/nanoTime)]
                         (try
-                          (let [record (run/with-instrument-recording (fn [] (binding [run/*show-test-output* (boolean (get-in state [:options :show-test-output]))] (run/baseline (into {} (:targets state)) job (get-in state [:options :timeout])))))]
+                          (let [record (run/with-instrument-recording (fn [] (binding [run/*baseline-retry!* #(reply! :job-retrying {:job-id job-id
+                                                                                                                                     :attempt %})
+                                                                                       run/*show-test-output* (boolean (get-in state [:options :show-test-output]))] (run/baseline (into {} (:targets state)) job (get-in state [:options :timeout])))))]
                             (reply! :job-completed {:job-id job-id
                                                     :record record
                                                     :work-ms (long (/ (- (System/nanoTime) started) 1e6))})
                             (update state :completed (fnil conj #{}) job-id))
                           (catch Exception e (reply! :job-completed {:job-id job-id
                                                                      :failure (ex-message e)}) (assoc state :phase :failed)))))
-      :stop (assoc state :phase :stopped)
+      :stop (do (reply! :stopped {}) (assoc state :phase :stopped))
       (throw (error/setup-error "Unexpected command in baseline worker.")))))
 
 (defn loop!

@@ -26,10 +26,10 @@
       (transport/send! main (command identity type payload)))
     (with-redefs [run/with-instrument-recording (fn [f] (swap! recording inc) (f)) run/baseline (fn [& args] (swap! calls conj args) (record))]
       (worker/loop! identity connection 1))
-    (let [replies (repeatedly 3 #(transport/receive! main 1))]
-      (is (= [:loaded :job-started :job-completed] (mapv :type replies)))
+    (let [replies (repeatedly 4 #(transport/receive! main 1))]
+      (is (= [:loaded :job-started :job-completed :stopped] (mapv :type replies)))
       (is (every? #(= identity (select-keys % transport/identity-keys)) replies))
-      (is (= (record) (:record (last replies)))))
+      (is (= (record) (:record (nth replies 2)))))
     (is (= 2 @recording))
     (is (= [[{} assigned nil]] @calls))))
 
@@ -102,3 +102,53 @@
         (is (= :job-started (:type (transport/receive! main 1))))
         (let [reply (transport/receive! main 1)] (is (= "plain failed" (:failure reply))) (is (not (contains? reply :record))))
         (is (= :stopped (:phase (worker/step state connection (command identity :stop {})))))))))
+
+(deftest fingerprint-ignores-ambient-printing-settings
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [file (io/file root "source.clj") targets (with-meta '[[app.core ["f"]]] {:extra true})]
+        (spit file "first")
+        (with-redefs [io/resource #(when (= "app/core.clj" %) file)]
+          (let [expected (worker/input-fingerprint targets [] options)]
+            (doseq [settings [{#'*print-length* 1} {#'*print-level* 1} {#'*print-meta* true}
+                              {#'*print-dup* true} {#'*print-readably* false} {#'*print-namespace-maps* true}]]
+              (with-bindings settings
+                (is (= expected (worker/input-fingerprint targets [] options)))))
+            (binding [*print-length* 1 *print-level* 1]
+              (let [before (worker/input-fingerprint targets [] options)]
+                (spit file "second")
+                (is (not= before (worker/input-fingerprint targets [] options)))))))))))
+
+(deftest fingerprint-normalizes-ordered-collections
+  (with-redefs [io/resource (constantly nil)]
+    (is (= (worker/input-fingerprint '((app.core ("f" "g"))) '(app.test) options)
+           (worker/input-fingerprint '[[app.core ["f" "g"]]] '[app.test] options)))))
+
+(deftest worker-announces-both-permitted-retries-before-the-next-work
+  (let [[main connection] (transport/queue-pair) identity (identity-fields) job (assoc (run/namespace-job []) :id 0)]
+    (with-redefs [run/coverage (fn [& _] {:outcome :failed
+                                          :output "recording failed"
+                                          :test-count 0})]
+      (worker/step {:phase :ready-for-baseline-job
+                    :identity identity
+                    :targets []
+                    :test-nss []
+                    :options options}
+                   connection (command identity :baseline-job {:job-id 0
+                                                               :job job})))
+    (let [replies (repeatedly 4 #(transport/receive! main 1))]
+      (is (= [:job-started :job-retrying :job-retrying :job-completed] (mapv :type replies)))
+      (is (= [2 3] (mapv :attempt (take 2 (rest replies)))))
+      (is (every? #(= 0 (:job-id %)) replies))
+      (is (string? (get-in (last replies) [:record :note]))))))
+
+(deftest fingerprint-ignores-namespace-metadata
+  (with-redefs [io/resource (constantly nil)]
+    (is (= (worker/input-fingerprint '[[app ["f"]]] '[app-test] options)
+           (worker/input-fingerprint [[(with-meta 'app {:origin :target}) ["f"]]]
+                                     [(with-meta 'app-test {:origin :test})] options)))))
+
+(deftest fingerprint-distinguishes-structured-string-inputs
+  (with-redefs [io/resource (constantly nil)]
+    (is (not= (worker/input-fingerprint '[[app ["a b"]]] [] options)
+              (worker/input-fingerprint '[[app ["a" "b"]]] [] options)))))

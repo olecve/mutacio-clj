@@ -423,11 +423,18 @@ queue workers. Explicit `:timeout` and `:all-tests` keep the serial path. The lo
 | `:worker-load-ms`  | Load all targets and tests, and wait for loaded replies.        |
 | `:dispatch-ms`     | Send initialization, snapshot permission, assignments and stop. |
 | `:state-ms`        | Handle replies and coordinator state changes.                   |
-| `:worker-stop-ms`  | Stop the baseline workers before the final guard check.         |
+| `:worker-stop-ms`  | Send stop and wait for each worker to confirm shutdown.         |
 
 `:jobs-ms` times dispatch wait and sequential job execution; sending and state handling have their own phases.
 `:merge-ms` times completeness checks, the accepted-work limit and merge. The first snapshot follows every loaded reply.
-The final guard check follows worker stop. A file change stops setup before any record or mutant.
+The final guard check follows confirmed worker shutdown. A missing confirmation stops setup with exit 2, before
+publication. A file change stops setup before any record or mutant.
+
+The transport loop gives loading 300000 ms, each baseline attempt its test limit (600000 ms by default) plus 10000 ms,
+and shutdown 10000 ms. Only the next permitted retry restarts the attempt deadline. Ordinary, duplicate and stale
+messages do not extend it. Programmatic `:mutacio.main/load-wait-ms`, `:mutacio.main/job-wait-ms` and
+`:mutacio.main/stop-wait-ms` options override these bounds for transport tests. The input fingerprint normalizes
+targets, definition lists and test namespaces to ordered vectors and ignores ambient printing settings.
 
 `:baseline-job-times` lists each job's `:id`, `:work-ms`, `:accepted-ms`, `:stages` and `:recording-stages` in manifest
 order. Queue-loop jobs also carry `:run-id`, `:worker`, `:generation`, `:job-id` and `:input-fingerprint`. Their

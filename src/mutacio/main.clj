@@ -111,11 +111,15 @@
                              (when failure (throw (error/setup-error (str "Baseline worker " worker " failed to load: " failure))))
                              (let [state (update state :loaded conj worker)]
                                (cond-> state (= (set (keys (:workers state))) (:loaded state)) (assoc :phase :loaded)))))
-      (contains? #{:job-started :job-completed} type)
+      (= :stopped type) (if (= :stopping (:phase state)) (update state :stopped conj worker) (throw (error/setup-error "Unexpected baseline stop reply.")))
+      (contains? #{:job-started :job-retrying :job-completed} type)
       (cond
         (or (not= identity assigned) (not (contains? (:dispatched state) job-id)) (contains? (:records state) job-id)) state
         (not= :running (:phase state)) (throw (error/setup-error "Baseline job reply arrived before dispatch."))
         (= :job-started type) (update state :started conj job-id)
+        (= :job-retrying type) (if (and (contains? (:started state) job-id) (= (:attempt reply) (inc (get-in state [:attempts job-id]))))
+                                 (assoc-in state [:attempts job-id] (:attempt reply))
+                                 state)
         :else (do
                 (when-not (contains? (:started state) job-id) (throw (error/setup-error "Baseline job completed without starting.")))
                 (when failure (throw (error/setup-error (str "Baseline job " job-id " failed: " failure))))
@@ -143,36 +147,48 @@
   `snapshot!` runs after every load reply and before any snapshot permission or job is sent.
   Main supplies ::baseline-guard-check! to approve the handoff after merge and worker stop."
   [targets test-nss options workers snapshot! hints]
-  (let [stages (atom {})
+  (let [targets (mapv (fn [[n defs]] [n (vec defs)]) targets)
+        test-nss (vec test-nss)
+        stages (atom {})
         result (atom nil)
+        stop-deadlines (atom {})
         identities (mapv :identity workers)
         state (atom {:phase :loading
+                     ; mutate: skip first: all worker identities name the same run
                      :run-id (:run-id (first identities))
                      :workers (into {} (map (juxt :worker identity)) identities)
                      :loaded #{}
+                     :stopped #{}
+                     :attempts {}
                      :assignments {}
                      :dispatched #{}
                      :started #{}
                      :records {}})
-        wait-ms (get options ::transport-wait-ms 1000)
+        load-wait-ms (get options ::load-wait-ms (get options ::transport-wait-ms 300000))
+        job-wait-ms (get options ::job-wait-ms (get options ::transport-wait-ms (+ (or (:timeout options) 600000) 10000)))
+        stop-wait-ms (get options ::stop-wait-ms (get options ::transport-wait-ms 10000))
         send! (fn [{:keys [identity connection advance!]} type payload stage]
                 (run/time-stage! stages :dispatch-ms #(transport/send! connection (transport/message identity type payload)))
                 (when advance! (run/time-stage! stages stage advance!)))
-        await! (fn [{:keys [connection identity]} done? stage]
-                 (let [deadline (+ (System/nanoTime) (* wait-ms 1000000))]
-                   (loop []
-                     (when-not (done? @state)
-                       (let [left (max 0 (long (/ (- deadline (System/nanoTime)) 1000000)))
-                             reply (when (pos? left) (run/time-stage! stages stage #(transport/receive! connection left)))]
-                         (when-not reply (throw (error/setup-error "A baseline worker or job is missing.")))
-                         (run/time-stage! stages :state-ms #(swap! state (fn [current] (let [next-state (baseline-state current reply)] (when-not (= (:worker identity) (:worker reply)) (throw (error/setup-error "Wrong baseline worker slot on this transport."))) next-state))))
-                         (recur))))))]
+        now (get options ::nano-time #(System/nanoTime))
+        deadline (fn [wait-ms] (+ (now) (.toNanos TimeUnit/MILLISECONDS wait-ms)))
+        await! (fn [{:keys [connection identity]} done? stage until wait-ms job-id]
+                 (loop [until until]
+                   (when-not (done? @state)
+                     ; mutate: skip 0: clamping expired nanoseconds to zero or one gives zero whole milliseconds
+                     (let [left (.toMillis TimeUnit/NANOSECONDS (max 0 (- until (now))))
+                           reply (when (pos? left) (run/time-stage! stages stage #(transport/receive! connection left)))
+                           attempt (get-in @state [:attempts job-id])]
+                       (when-not reply (throw (error/setup-error (str "A baseline worker or job is missing during " (name stage) "."))))
+                       (run/time-stage! stages :state-ms #(swap! state (fn [current] (when-not (= (:worker identity) (:worker reply)) (throw (error/setup-error "Wrong baseline worker slot on this transport."))) (baseline-state current reply))))
+                       (recur (if (= attempt (get-in @state [:attempts job-id])) until (deadline wait-ms)))))))]
     (try
       (doseq [w workers]
-        (send! w :init {:targets targets
-                        :test-nss (vec test-nss)
-                        :options (baseline-options options)} :worker-load-ms)
-        (await! w #(contains? (:loaded %) (get-in w [:identity :worker])) :worker-load-ms))
+        (let [until (deadline load-wait-ms)]
+          (send! w :init {:targets targets
+                          :test-nss test-nss
+                          :options (baseline-options options)} :worker-load-ms)
+          (await! w #(contains? (:loaded %) (get-in w [:identity :worker])) :worker-load-ms until load-wait-ms nil)))
       (when-not (= :loaded (:phase @state)) (throw (error/setup-error "The baseline load barrier is incomplete.")))
       (snapshot!)
       (doseq [w workers] (send! w :snapshot {} :state-ms))
@@ -182,10 +198,11 @@
             inventory (run/time-stage! stages :inventory-ms #(run/test-inventory test-nss))]
         (run/time-stage! stages :state-ms #(swap! state assoc :phase :ready-for-baseline-job :jobs jobs :assignments (into {} (map (fn [job w] [(:id job) (:identity w)]) jobs (cycle workers)))))
         (doseq [[job w] (map vector jobs (cycle workers))]
-          (run/time-stage! stages :state-ms #(swap! state (fn [s] (-> s (assoc :phase :running) (update :dispatched conj (:id job))))))
-          (send! w :baseline-job {:job-id (:id job)
-                                  :job job} :jobs-ms)
-          (await! w #(contains? (:records %) (:id job)) :jobs-ms))
+          (run/time-stage! stages :state-ms #(swap! state (fn [s] (-> s (assoc :phase :running) (update :dispatched conj (:id job)) (assoc-in [:attempts (:id job)] 1)))))
+          (let [until (deadline job-wait-ms)]
+            (send! w :baseline-job {:job-id (:id job)
+                                    :job job} :jobs-ms)
+            (await! w #(contains? (:records %) (:id job)) :jobs-ms until job-wait-ms (:id job))))
         (when-not (= :ready-to-merge (:phase @state)) (throw (error/setup-error "The baseline assignment manifest is incomplete.")))
         (let [replies (mapv #(get-in @state [:records (:id %)]) jobs)
               merged (run/time-stage! stages :merge-ms #(merge-baseline-replies inventory jobs replies))
@@ -202,7 +219,12 @@
                                                                                        :stages (into {} (map (fn [[k v]] [k (long v)])) (:baseline-stages record))
                                                                                        :recording-stages (into {} (map (fn [[k v]] [k (long v)])) (:baseline-recording-stages record))})) replies)))))
       (finally
-        (doseq [w workers] (send! w :stop {} :worker-stop-ms))))
+        (run/time-stage! stages :state-ms #(swap! state assoc :phase :stopping))
+        (doseq [w workers]
+          (run/time-stage! stages :state-ms #(swap! stop-deadlines assoc (get-in w [:identity :worker]) (deadline stop-wait-ms)))
+          (send! w :stop {} :worker-stop-ms))))
+    (doseq [w workers]
+      (await! w #(contains? (:stopped %) (get-in w [:identity :worker])) :worker-stop-ms (get @stop-deadlines (get-in w [:identity :worker])) stop-wait-ms nil))
     (when-let [check! (::baseline-guard-check! options)]
       (check!)
       (run/time-stage! stages :state-ms #(swap! state assoc :phase :ready-for-mutants)))
@@ -217,6 +239,7 @@
   (when-not (pos-int? n) (throw (error/setup-error "The baseline worker count must be positive.")))
   (let [setup-start (System/nanoTime)
         targets (mapv (fn [[n defs]] [n (vec defs)]) targets)
+        test-nss (vec test-nss)
         result-options (baseline-options options)
         fingerprint (worker/input-fingerprint targets test-nss result-options)
         run-id (str (java.util.UUID/randomUUID))
@@ -230,6 +253,7 @@
                                            :identity identity})]
                           {:identity identity
                            :connection main
+                           ; mutate: skip 0: the driver queues a command before it polls, so either wait returns it
                            :advance! #(let [command (transport/receive! worker-connection 0)] (when-not command (throw (error/setup-error "Missing queued baseline command."))) (swap! state worker/step worker-connection command))})) (range 1 (inc n)))
         start-ms (long (/ (- (System/nanoTime) setup-start) 1e6))
         result (baseline-loop targets test-nss options workers snapshot! hints)]
