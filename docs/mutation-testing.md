@@ -126,12 +126,13 @@ its first 20 lines. The runner's progress and report still print as usual. To se
 the console. A logging library that stored the original `System.err` or `System.out` before the first run still writes
 straight to the console.
 
-A failed recording gets one more try. This also applies when it runs past a limit given with `--timeout`. If the second
-try passes, the run uses its record and test times. The console names the first failure's test and shows its output, or
-gives the limit, and says that the second try passed. If both tries fail, the tests run without the record. When that
-plain run passes, each target's report and page name both recording failures and the cost: every mutant now runs all N
-tests, and none is reported as having no coverage. This can take much longer. For example, a test that compares a stored
-function with its Var can fail while recording wraps the function, yet pass without the record.
+A failed recording gets one more try. This also applies when it runs past a limit given with `--baseline-timeout` or
+`--timeout`. If the second try passes, the run uses its record and test times. The console names the first failure's
+test and shows its output, or gives the limit, and says that the second try passed. If both tries fail, the tests run
+without the record. When that plain run passes, each target's report and page name both recording failures and the cost:
+every mutant now runs all N tests, and none is reported as having no coverage. This can take much longer. For example, a
+test that compares a stored function with its Var can fail while recording wraps the function, yet pass without the
+record.
 
 A function value that a `def` captures at load time hides calls from test selection: the copy still calls the original
 function after recording replaces its var with a wrapper. Code that compares the copy and the wrapped function by
@@ -142,8 +143,9 @@ collects them: a wrapper such as `#(f %)` is a new function too, so it still com
 all pairs in `:captured-functions`, and the scan time in `:capture-scan-ms` of `:baseline-stages`. A reused baseline
 skips the scan, the key and the warning.
 
-A recording whose threads stay stuck stops the run. So does one past the default 10-minute baseline limit when no
-`--timeout` was given. A plain run that fails or times out still stops the run before any mutation.
+A recording whose threads stay stuck stops the run. So does one past the default 10-minute baseline limit when neither
+`--baseline-timeout` nor `--timeout` was given. A plain run that fails or times out still stops the run before any
+mutation.
 
 The console lists each survivor by line and column, the swap, and its function. For the first 10 lines with survivors,
 it shows the line before the swaps (`-`) once, and the line after each swap (`+`) under that swap, cut around the swap
@@ -156,6 +158,12 @@ A mutant that passes that limit gets one more run with three times as long, if i
 grace. The second run decides whether it was caught, passed, or still timed out. When a stuck mutant leaves work in this
 target or a later one, the run continues in child JVMs. `--timeout MS` sets an exact limit and gives a mutant no second
 run.
+
+The baseline may take up to 10 minutes by default. Use `--baseline-timeout MS` to give its recording attempts and plain
+fallback more time. It takes a positive whole number of milliseconds. It leaves mutant limits, their second run and plan
+checks unchanged. Their default limits still use the measured test times. With both options, `--baseline-timeout` sets
+the baseline limit and `--timeout` keeps its meaning for mutants. The baseline limit reaches child JVMs and stays out of
+both cache keys.
 
 The console and the page's source view say which planted bugs ran again. A timeout whose threads ended shows its limit
 and a larger value to try, such as "Its tests ran past 2400 ms. --timeout 7200 gives them more time." Run again with

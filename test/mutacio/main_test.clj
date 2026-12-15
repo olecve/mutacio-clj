@@ -550,16 +550,16 @@
                                                                         :fresh true
                                                                         :iterate true}
                                                                        ['a])))
-  (doseq [[option value] [[:test ['a-test]] [:test-dir ["spec"]] [:test-regex "-spec$"] [:src-dir ["lib"]] [:def ["f"]] [:since "main"] [:timeout 10] [:report "r.edn"]
+  (doseq [[option value] [[:test ['a-test]] [:test-dir ["spec"]] [:test-regex "-spec$"] [:src-dir ["lib"]] [:def ["f"]] [:since "main"] [:timeout 10] [:baseline-timeout 10] [:report "r.edn"]
                           [:html "r.html"] [:all-tests true] [:show-test-output true] [:jvm-per-target true] [:fresh true] [:iterate true]]]
     (is (= [(str "--apply and --restore run no tests, so they take no -t, --test-dir, --test-regex, --src-dir, -d, -s,"
-                 " --timeout, -r, --html, -a, --show-test-output, --jvm-per-target, --fresh or --iterate.")]
+                 " --timeout, --baseline-timeout, -r, --html, -a, --show-test-output, --jvm-per-target, --fresh or --iterate.")]
            (mutate/usage-errors {:apply "3:8:>"
                                  option value}
                                 ['a]))
         (str option))
     (is (= [(str "--apply and --restore run no tests, so they take no -t, --test-dir, --test-regex, --src-dir, -d, -s,"
-                 " --timeout, -r, --html, -a, --show-test-output, --jvm-per-target, --fresh or --iterate.")]
+                 " --timeout, --baseline-timeout, -r, --html, -a, --show-test-output, --jvm-per-target, --fresh or --iterate.")]
            (mutate/usage-errors {:restore true
                                  option value}
                                 []))
@@ -4395,7 +4395,7 @@
   (with-loop-project
     (fn []
       (let [events (atom []) step worker/step merge-baselines run/merge-baselines]
-        (with-redefs [worker/step (fn [state connection command] (let [next (step state connection command)] (when (= :stop (:type command)) (swap! events conj :stop)) next)) run/merge-baselines (fn [& args] (when (= 3 (count args)) (swap! events conj :merge)) (apply merge-baselines args))]
+        (with-redefs [worker/step (fn [state connection command] (let [next (step state connection command)] (when (= :stop (:type command)) (swap! events conj :stop)) next)) run/merge-baselines (fn [& args] (swap! events conj :merge) (apply merge-baselines args))]
           (mutate/in-jvm-baseline loop-targets loop-test-nss {::mutate/baseline-guard-check! #(swap! events conj :guard-approved)} 3 (fn []) {}))
         (is (= [:merge :stop :stop :stop :guard-approved] @events))))))
 
@@ -4598,7 +4598,7 @@
   (let [record (assoc (empty-loop-record) :ms 599999)]
     (is (= 599999 (:ms (@#'mutate/merge-baseline-replies [] [(assoc (run/namespace-job []) :id 0)]
                                                          [{:job-id 0
-                                                           :record record}]))))))
+                                                           :record record}] {}))))))
 
 (deftest shared-worker-baseline-snapshots-only-after-loading-and-shutdown
   (with-loop-project
@@ -4690,3 +4690,120 @@
                                                                                                                                             ::mutate/load-wait-ms 1000
                                                                                                                                             ::mutate/job-wait-ms 1000
                                                                                                                                             ::mutate/stop-wait-ms 1000} 1 (fn []) {}))))))
+
+(deftest baseline-timeout-parses-as-a-positive-whole-number
+  (let [{:keys [options errors]} (cli/parse-opts ["--baseline-timeout" "250"] @#'mutate/cli-options)]
+    (is (nil? errors))
+    (is (= 250 (:baseline-timeout options)))
+    (is (nil? (:timeout options)))))
+
+(deftest baseline-timeout-rejects-invalid-values
+  (doseq [value ["0" "-1" "1.5" "abc" "" "9223372036854775808"]]
+    (let [{:keys [errors]} (cli/parse-opts ["--baseline-timeout" value] @#'mutate/cli-options)]
+      (is (= 1 (count errors)) value)
+      (is (str/includes? (first errors) "Must be a positive whole number of milliseconds") value))))
+
+(deftest run-cli-forwards-baseline-timeout-to-the-run
+  (doseq [children? [false true]]
+    (let [received (atom nil)
+          run (fn [_ _ options] (reset! received options) 0)]
+      (with-redefs [mutate/run-test-namespaces (constantly [])
+                    mutate/mutate run
+                    mutate/mutate-in-children (fn [_ targets tests options] (run targets tests options))]
+        (is (= 0 (:result (fixtures/capture-console
+                           #(mutate/run-cli (cond-> ["app.core" "--baseline-timeout" "250"]
+                                              children? (conj "--jvm-per-target")) "unused.edn" nil))))))
+      (is (= 250 (:baseline-timeout @received)))
+      (is (nil? (:timeout @received))))))
+
+(deftest baseline-timeout-stops-a-slow-baseline-and-names-the-option
+  (fixtures/with-project "recording-baseline"
+    (fn []
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings)
+              {:slow-runs #{1 2}
+               :slow-plain? true})
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo
+                            #"^The tests ran past 50 ms before any mutation\. Raise --baseline-timeout\.$"
+                            (run-target (fixtures/target-of "recording-baseline")
+                                        {:defs ["label"]
+                                         :baseline-timeout 50})))
+      (is (= 3 @@(ns-resolve 'mutacio.fixtures.target-test 'runs))))))
+
+(deftest baseline-timeout-keeps-the-mutants-default-limit
+  (fixtures/with-project "labels"
+    (fn []
+      (let [context (atom nil)
+            baseline-ms (atom nil)
+            baseline run/baseline
+            run-all run/run-all]
+        (with-redefs [run/baseline (fn [& args]
+                                     (let [result (apply baseline args)]
+                                       (reset! baseline-ms (:ms result))
+                                       result))
+                      run/run-all (fn [options mutants]
+                                    (reset! context options)
+                                    (run-all options mutants))]
+          (let [summary (run-target {:baseline-timeout 1000
+                                     :all-tests true})]
+            (is (pos? (get-in summary [:totals :mutants])))
+            (is (<= 2000 (:timeout-ms @context)))
+            (is (false? (:fixed-timeout? @context)))
+            (is (= (run/default-timeout-ms @baseline-ms) (:timeout-ms @context)))))))))
+
+(deftest baseline-timeout-keeps-a-timed-out-mutants-second-run
+  (fixtures/with-project "retry-timeout"
+    (fn []
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:slow-runs #{2}})
+      (with-redefs [run/default-timeout-ms (constantly 50)]
+        (let [summary (run-target (fixtures/target-of "retry-timeout")
+                                  {:baseline-timeout 1000
+                                   :all-tests true})
+              mutant (first (:mutants summary))]
+          (is (true? (:retried? mutant)))
+          (is (= 150 (:timeout-ms mutant)))
+          (is (= :survived (:outcome mutant))))))))
+
+(deftest both-timeouts-keep-the-explicit-mutant-limit
+  (fixtures/with-project "labels"
+    (fn []
+      (let [context (atom nil)
+            run-all run/run-all]
+        (with-redefs [run/run-all (fn [options mutants]
+                                    (reset! context options)
+                                    (run-all options mutants))]
+          (run-target {:baseline-timeout 1000
+                       :timeout 500
+                       :all-tests true}))
+        (is (= 500 (:timeout-ms @context)))
+        (is (true? (:fixed-timeout? @context)))))))
+
+(deftest child-args-pass-baseline-timeout-without-setting-mutant-timeout
+  (is (= ["app.core" "-t" "app.core-test" "--baseline-timeout" "250" "-r" "report.edn"]
+         (mutate/child-args 'app.core '[app.core-test] {:baseline-timeout 250} "report.edn")))
+  (is (= ["app.core" "--timeout" "100" "--baseline-timeout" "250" "-r" "report.edn"]
+         (mutate/child-args 'app.core [] {:timeout 100
+                                          :baseline-timeout 250} "report.edn"))))
+
+(deftest worker-baselines-use-the-baseline-timeout
+  (with-loop-project
+    #(let [limits (atom [])
+           coverage run/coverage]
+       (with-redefs [run/coverage (fn [targets tests limit]
+                                    (swap! limits conj limit)
+                                    (coverage targets tests limit))]
+         (mutate/in-jvm-baseline loop-targets loop-test-nss {:baseline-timeout 2000} 2 (fn []) {}))
+       (is (seq @limits))
+       (is (every? #{2000} @limits)))))
+
+(deftest worker-accepted-work-uses-the-baseline-timeout
+  (let [job (assoc (run/namespace-job []) :id 0)
+        replies [{:job-id 0
+                  :record (assoc (empty-loop-record) :ms 50)}]]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"past 50 ms.*Raise --baseline-timeout"
+                          (@#'mutate/merge-baseline-replies [] [job] replies {:baseline-timeout 50})))
+    (is (= 50 (:ms (@#'mutate/merge-baseline-replies [] [job] replies {:baseline-timeout 51}))))))
+
+(deftest baseline-worker-wait-follows-baseline-timeout-before-timeout
+  (is (= [300000 10024 10024 10000]
+         (:waits (scripted-baseline {:baseline-timeout 24
+                                     :timeout 42} (successful-loop-replies))))))

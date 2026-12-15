@@ -129,16 +129,19 @@
       :else (throw (error/setup-error "Unexpected reply in baseline coordinator.")))))
 
 (defn- baseline-options [options]
-  {:timeout (:timeout options)
-   :all-tests (boolean (:all-tests options))
-   :show-test-output (boolean (:show-test-output options))})
+  (cond-> {:timeout (:timeout options)
+           :all-tests (boolean (:all-tests options))
+           :show-test-output (boolean (:show-test-output options))}
+    (:baseline-timeout options) (assoc :baseline-timeout (:baseline-timeout options))))
 
-(defn- merge-baseline-replies [inventory jobs replies]
+(defn- merge-baseline-replies [inventory jobs replies options]
   (let [records (mapv (fn [reply] {:id (:job-id reply)
                                    :baseline (:record reply)}) replies)
         accepted-ms (reduce + 0 (map (comp :ms :record) replies))]
-    (when (<= 600000 accepted-ms) (throw (error/setup-error "The tests ran past 600000 ms before any mutation. Raise --timeout.")))
-    (run/merge-baselines inventory jobs records)))
+    (when (<= (run/baseline-timeout-ms options) accepted-ms)
+      (throw (error/setup-error (run/baseline-timeout-message options))))
+    (run/merge-baselines inventory jobs records {:timeout-ms (:timeout options)
+                                                 :baseline-timeout (:baseline-timeout options)})))
 
 (defn baseline-loop
   "Coordinate baseline workers through transports, returning only a complete merged baseline.
@@ -167,7 +170,7 @@
                      :started #{}
                      :records {}})
         load-wait-ms (get options ::load-wait-ms (get options ::transport-wait-ms 300000))
-        job-wait-ms (get options ::job-wait-ms (get options ::transport-wait-ms (+ (or (:timeout options) 600000) 10000)))
+        job-wait-ms (get options ::job-wait-ms (get options ::transport-wait-ms (+ (run/baseline-timeout-ms options) 10000)))
         stop-wait-ms (get options ::stop-wait-ms (get options ::transport-wait-ms 10000))
         send! (fn [{:keys [identity connection advance!]} type payload stage]
                 (run/time-stage! stages :dispatch-ms #(transport/send! connection (transport/message identity type payload)))
@@ -206,7 +209,7 @@
           (await! w #(contains? (:records %) (:id job)) :jobs-ms (deadline job-wait-ms) job-wait-ms (:id job)))
         (when-not (= :ready-to-merge (:phase @state)) (throw (error/setup-error "The baseline assignment manifest is incomplete.")))
         (let [replies (mapv #(get-in @state [:records (:id %)]) jobs)
-              merged (run/time-stage! stages :merge-ms #(merge-baseline-replies inventory jobs replies))
+              merged (run/time-stage! stages :merge-ms #(merge-baseline-replies inventory jobs replies options))
               provenance (fn [reply] (select-keys reply [:run-id :worker :generation :job-id :input-fingerprint]))]
           (run/time-stage! stages :state-ms #(swap! state assoc :phase :merged))
           (reset! result (assoc merged :baseline-stages @stages
@@ -350,7 +353,7 @@
                                  (worker-baseline record-targets test-nss (assoc options ::baseline-guard-check! #(when guard-root (reset! worker-guard (run/time-stage! stages :guard-start-ms (fn [] (baseline-guard guard-root never-entered loop-git-ignored @worker-before (:old state) false true)))))) (::baseline-workers options)
                                                   #(when guard-root (reset! worker-before (run/time-stage! stages :guard-snapshot-ms (fn [] (guard/snapshot guard-root (guard/with-ignored never-entered loop-git-ignored))))))
                                                   #(when state (cache/baseline-timing-hints cache-root (:inputs state))))
-                                 (run/baseline (into {} record-targets) test-nss timeout)))
+                                 (run/baseline (into {} record-targets) test-nss options)))
         before-baseline (or before-baseline @worker-before)
         git-ignored (when before-baseline (if (and loop? (not reused?)) loop-git-ignored (run/time-stage! stages :git-ignored-ms #(git/ignored-paths guard-root))))
         _ (when (and before-baseline (nil? git-ignored)) (println guard/no-git-note))
@@ -745,12 +748,13 @@
 
 (defn child-args
   "Return the command-line arguments that run `target` alone against `test-nss`, as a run with `options` would, with its EDN report in `report`."
-  [target test-nss {:keys [defs since timeout all-tests fresh iterate show-test-output]} report]
+  [target test-nss {:keys [defs since timeout baseline-timeout all-tests fresh iterate show-test-output]} report]
   (vec (concat [(str target)]
                (mapcat #(vector "-t" (str %)) test-nss)
                (mapcat #(vector "-d" %) defs)
                (when since ["-s" since])
                (when timeout ["--timeout" (str timeout)])
+               (when baseline-timeout ["--baseline-timeout" (str baseline-timeout)])
                ["-r" report]
                (when all-tests ["-a"])
                (when fresh ["--fresh"])
@@ -1120,6 +1124,9 @@
    [nil "--timeout MS" "Milliseconds one test run may take; by default 1.5 times the first run plus 2 s"
     :parse-fn parse-long
     :validate [pos-int? "Must be a positive whole number of milliseconds"]]
+   [nil "--baseline-timeout MS" "Milliseconds the baseline may take; by default --timeout or 10 minutes"
+    :parse-fn parse-long
+    :validate [pos-int? "Must be a positive whole number of milliseconds"]]
    ["-r" "--report PATH" "Write EDN; with several targets, one file for a path ending in .edn, else a folder"]
    [nil "--html FILE" "Write the report as an HTML page that leads with the test gaps and how to close them"]
    ["-a" "--all-tests" "Run every test for each mutant, as for a test that only reads state another test wrote"]
@@ -1133,7 +1140,7 @@
 (def ^:private usage
   (str "Usage: clojure -M:test:mutate [TARGET … | --src-dir DIR …] [-t TEST-NS … | --test-dir DIR … --test-regex REGEX]"
        " [-d DEF …]"
-       " [-s REF] [--timeout MS]"
+       " [-s REF] [--timeout MS] [--baseline-timeout MS]"
        " [-r PATH] [--html FILE] [-a] [--show-test-output] [--jvm-per-target] [--fresh | --iterate] [-h]\n"
        "       clojure -M:test:mutate TARGET-NS --apply 'ROW:COL:OPERATOR'\n"
        "       clojure -M:test:mutate --restore\n"
@@ -1167,7 +1174,7 @@
                         test-search?
                         (seq (:src-dir options))
                         (seq (:def options))
-                        (some #(some? (get options %)) [:since :timeout :report :html :all-tests :jvm-per-target
+                        (some #(some? (get options %)) [:since :timeout :baseline-timeout :report :html :all-tests :jvm-per-target
                                                         :fresh :iterate :show-test-output]))]
     (cond-> []
       (and (:apply options) (:restore options))
@@ -1175,7 +1182,7 @@
 
       (and editing? run-option?)
       (conj (str "--apply and --restore run no tests, so they take no -t, --test-dir, --test-regex, --src-dir, -d, -s,"
-                 " --timeout, -r, --html, -a, --show-test-output, --jvm-per-target, --fresh or --iterate."))
+                 " --timeout, --baseline-timeout, -r, --html, -a, --show-test-output, --jvm-per-target, --fresh or --iterate."))
 
       (and (:fresh options) (:iterate options))
       (conj "Give --fresh or --iterate, not both.")
@@ -1281,6 +1288,7 @@
                                         :defs-by-target defs-by-target
                                         :since (:since options)
                                         :timeout (:timeout options)
+                                        :baseline-timeout (:baseline-timeout options)
                                         :report (:report options)
                                         :html (:html options)
                                         :all-tests (:all-tests options)

@@ -164,9 +164,9 @@
        (every? #(or (nil? %) (times? %)) (map record [:baseline-stages :baseline-recording-stages]))
        (or (nil? (:outcome record)) (= :passed (:outcome record)))))
 
-(defn- options? [{:keys [timeout all-tests show-test-output]
+(defn- options? [{:keys [timeout baseline-timeout all-tests show-test-output]
                   :as options}]
-  (and (map? options) (or (nil? timeout) (pos-int? timeout)) (boolean? all-tests) (boolean? show-test-output)))
+  (and (map? options) (or (nil? timeout) (pos-int? timeout)) (or (nil? baseline-timeout) (pos-int? baseline-timeout)) (boolean? all-tests) (boolean? show-test-output)))
 
 (defn validate!
   "Return `message`, or stop setup on an invalid shape before handling its identity."

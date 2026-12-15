@@ -45,7 +45,7 @@
                         (try
                           (let [record (run/with-instrument-recording (fn [] (binding [run/*baseline-retry!* #(reply! :job-retrying {:job-id job-id
                                                                                                                                      :attempt %})
-                                                                                       run/*show-test-output* (boolean (get-in state [:options :show-test-output]))] (run/baseline (into {} (:targets state)) job (get-in state [:options :timeout])))))]
+                                                                                       run/*show-test-output* (boolean (get-in state [:options :show-test-output]))] (run/baseline (into {} (:targets state)) job (:options state)))))]
                             (reply! :job-completed {:job-id job-id
                                                     :record (record-data record)
                                                     :work-ms (long (/ (- (System/nanoTime) started) 1e6))})

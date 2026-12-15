@@ -31,7 +31,7 @@
       (is (every? #(= identity (select-keys % transport/identity-keys)) replies))
       (is (= (record) (:record (nth replies 2)))))
     (is (= 2 @recording))
-    (is (= [[{} assigned nil]] @calls))))
+    (is (= [[{} assigned options]] @calls))))
 
 (deftest worker-waits-are-bounded
   (let [[_ connection] (transport/queue-pair)]

@@ -1330,3 +1330,19 @@
                                                                     :grouping-ms 2
                                                                     :timing-hint-ms 1}))
         (is (= (merge inputs saved-baseline) (cache/read-baseline file)))))))
+
+(deftest baseline-timeout-stays-out-of-outcome-and-baseline-cache-keys
+  (fixtures/with-temp-dir
+    (fn [root]
+      (fixtures/write! root "src/app.clj" "(ns app)")
+      (doseq [key-fn [cache/project-key cache/baseline-inputs]
+              options [{} {:timeout 100}]]
+        (is (= (key-fn root '[app-test] options)
+               (key-fn root '[app-test] (assoc options :baseline-timeout 250)))))
+      (is (= (cache/run-key {:sources "source"
+                             :runner "runner"
+                             :test-nss '[app-test]})
+             (cache/run-key {:sources "source"
+                             :runner "runner"
+                             :test-nss '[app-test]
+                             :baseline-timeout 250}))))))
