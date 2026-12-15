@@ -1,7 +1,7 @@
 (ns mutacio.socket-worker
   "Own one authenticated baseline worker process and its private socket."
   (:require [clojure.edn :as edn] [clojure.java.io :as io] [clojure.string :as str] [mutacio.cache :as cache] [mutacio.error :as error] [mutacio.lock :as lock] [mutacio.run :as run] [mutacio.transport :as transport] [mutacio.worker :as worker])
-  (:import (java.io Closeable IOException)
+  (:import (java.io ByteArrayOutputStream Closeable IOException)
            (java.net InetAddress InetSocketAddress ServerSocket Socket)
            (java.util UUID)
            (java.util.concurrent FutureTask TimeUnit TimeoutException))
@@ -26,28 +26,62 @@
   (receive! [_ timeout-ms]
     (when-let [message (transport/receive! connection timeout-ms)] (credentials! (select-keys credentials [:run-id :token]) message))))
 
+(defn- hello! [credentials message]
+  (credentials! credentials message)
+  (when-not (= :hello (:type message)) (throw (error/setup-error "Missing baseline worker hello.")))
+  message)
+
 (defn authenticate!
   "Accept only the hello for this run and token before allowing baseline messages."
   [connection credentials wait-ms]
-  (let [hello (credentials! credentials (transport/receive! connection wait-ms))]
-    (when-not (= :hello (:type hello)) (throw (error/setup-error "Missing baseline worker hello.")))
-    (transport/send! connection (assoc credentials :type :authenticated))
-    (->AuthenticatedTransport connection credentials false nil)))
+  (hello! credentials (transport/receive! connection wait-ms))
+  (transport/send! connection (assoc credentials :type :authenticated))
+  (->AuthenticatedTransport connection credentials false nil))
+
+(defn- accept-worker! [^ServerSocket server credentials until stop-wait-ms stages socket connection]
+  (loop []
+    (when (zero? (remaining-ms until)) (throw (error/setup-error "Baseline worker authentication timed out.")))
+    (run/time-stage! stages :worker-connect-ms
+                     #(do (.setSoTimeout server (int (max 1 (remaining-ms until))))
+                          (reset! socket (.accept server))))
+    (reset! connection (transport/socket-transport @socket (fn []) stop-wait-ms #(hello! credentials %)))
+    (if-let [authenticated
+             (try
+               (run/time-stage! stages :worker-auth-ms #(authenticate! @connection credentials (min 1000 (remaining-ms until))))
+               (catch Exception _ (.close ^Closeable @connection) nil))]
+      authenticated
+      (recur))))
 
 (defn- drain-output! [^Process process file tail open?]
   (try
-    (with-open [input (io/reader (.getInputStream process) :encoding "UTF-8") output (io/writer file :encoding "UTF-8" :append true)]
-      (let [buffer (char-array 2048)]
+    (with-open [input (.getInputStream process) output (io/output-stream file :append true)]
+      (let [buffer (byte-array 2048) recent (ByteArrayOutputStream.)]
         (loop []
           (when @open?
-            (if (.ready ^java.io.BufferedReader input)
-              (let [n (.read input buffer)]
-                (when (pos? n)
-                  (.write output buffer 0 n) (.flush output)
-                  (swap! tail (fn [previous] (let [text (str previous (String. buffer 0 n))] (subs text (max 0 (- (count text) 8192))))))
-                  (recur)))
-              (when (.isAlive process) (Thread/sleep 10) (recur)))))))
-    (catch IOException _ nil)))
+            (let [available (.available input)]
+              (if (pos? available)
+                (let [n (.read input buffer 0 (min available (alength buffer)))]
+                  (when (pos? n)
+                    (.write output buffer 0 n) (.flush output)
+                    (.write recent buffer 0 n)
+                    (let [bytes (.toByteArray recent) start (max 0 (- (alength bytes) 32768))
+                          text (String. bytes start (- (alength bytes) start) "UTF-8")]
+                      (.reset recent)
+                      (.write recent bytes start (- (alength bytes) start))
+                      (reset! tail (subs text (max 0 (- (count text) 8192)))))
+                    (recur)))
+                (when (.isAlive process) (Thread/sleep 10) (recur))))))))
+    (catch IOException _ nil)
+    (catch InterruptedException _ nil)))
+
+(defn- stop-output! [^Thread copying open? wait-ms]
+  (try
+    ;; Let bytes already in the pipe reach the log before stopping the copier.
+    (when (pos? wait-ms) (.join copying (long wait-ms)))
+    (finally
+      (reset! open? false)
+      (.interrupt copying)
+      (.join copying 1000))))
 
 (defn end-process!
   "End only the owned process, with one bounded wait after forced termination."
@@ -100,7 +134,7 @@
           (run/time-stage! stages :worker-start-ms #(reset! process (start-process! builder)))
           (transport/daemon "mutacio-worker-exit"
                             #(do (.waitFor ^Process @process)
-                                 (when-not @socket (.close server))))
+                                 (.close server)))
           (reset! copying (transport/daemon "mutacio-worker-output" #(drain-output! @process log tail output-open?)))
           (run/time-stage! stages :worker-connect-ms
                            #(do
@@ -108,11 +142,8 @@
                                 (.write stdin (str (transport/encode {:port (.getLocalPort server)
                                                                       :identity identity
                                                                       :credentials credentials
-                                                                      :command-wait-ms command-wait-ms}) "\n")) (.flush stdin))
-                              (.setSoTimeout server (int (max 1 (remaining-ms until))))
-                              (reset! socket (.accept server))
-                              (reset! connection (transport/socket-transport @socket (fn []) stop-wait-ms))))
-          (let [authenticated (run/time-stage! stages :worker-auth-ms #(authenticate! @connection credentials (remaining-ms until)))]
+                                                                      :command-wait-ms command-wait-ms}) "\n")) (.flush stdin))))
+          (let [authenticated (accept-worker! server credentials until stop-wait-ms stages socket connection)]
             (reset! result (f {:identity identity
                                :connection authenticated
                                :process @process
@@ -132,9 +163,10 @@
                                     (reset! exit-failure "The baseline worker did not exit during shutdown.")))
                                 (when-let [c @connection] (.close ^Closeable c))
                                 (finally
-                                  (when-let [p @process] (end-process! p stop-wait-ms))
-                                  (when-let [t @copying] (.join ^Thread t (long stop-wait-ms)))
-                                  (reset! output-open? false)))))
+                                  (try
+                                    (when-let [p @process] (end-process! p stop-wait-ms))
+                                    (finally
+                                      (when-let [t @copying] (stop-output! t output-open? stop-wait-ms))))))))
           (finally
             (when-let [s @socket] (.close ^Socket s))
             (try (.removeShutdownHook (Runtime/getRuntime) hook) (catch IllegalStateException _ nil))))))

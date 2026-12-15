@@ -6,7 +6,7 @@ labels: ["run"]
 milestone: m-0
 dependencies: ["MC-0061"]
 created_date: "2026-12-03"
-updated_date: "2026-12-14"
+updated_date: "2026-12-15"
 references: []
 ---
 
@@ -113,6 +113,59 @@ No local mutation check or Codex review ran. No commit, push or branch switch wa
 Main wall phases include process launch, connect, authentication, load, dispatch, merge and shutdown. Worker load and
 message write/parse work and byte counts are separate report data, with separate CI timing rows. Current times stay out
 of the cache. Mutant batches, worker replacement, multiple workers, core locks and warm workers remain open.
+
+## Review fixes, 2026-12-15
+
+Both findings were verified against the implementation.
+
+- The output copier used a character reader. A pipe with only the start of a UTF-8 character made its read block after
+  `ready()` returned true. Resetting the output flag did not wake it, and `join(0)` waited forever. The copier now polls
+  available raw bytes, writes those bytes to the log and decodes its bounded diagnostic tail separately. Cleanup allows
+  a bounded drain wait, signals and interrupts the copier, then waits at most 1000 ms for its streams to close. A zero
+  stop wait skips the first join. This cleanup also runs if ending the process throws.
+- The socket reader used unlimited `readLine()` before checking credentials. It now limits the hello to 4096 UTF-8 bytes
+  before its newline and checks its token and identity before reading another frame. Invalid connections close; the
+  coordinator accepts again within the same startup deadline. Each connection gets at most 1000 ms to authenticate.
+  Ordinary messages have a finite 64 MiB line limit. An excess byte is a protocol error even without a newline.
+
+Regression tests in `mutacio.socket-worker-io-test` use pipes and fake processes. They cover incomplete UTF-8 with the
+peer still open, closure of the output log, a zero stop wait, split UTF-8 across polls, the diagnostic tail bound,
+rejected connections followed by a valid worker over private streams, and an expired startup deadline. The original
+copier failed the incomplete-UTF-8 test: its thread and log remained open.
+
+`mutacio.transport-frame-test` uses in-memory streams and fake sockets. It covers refusal after one excess byte without
+reading the whole input, UTF-8 byte counting, exact limits, EOF, token validation before the next frame, connection
+closure, ordinary message limits and the larger limit after authentication. The real-socket test
+`rejected-bootstrap-connections-do-not-prevent-a-correct-worker-from-connecting` in `mutacio.socket-worker-test` sends a
+wrong token and an oversized hello without a newline, checks both connections close, then authenticates the correct
+worker and exchanges a message. It must run outside this sandbox, along with the existing real-socket and worker JVM
+tests. These tests were not weakened for the sandbox.
+
+Verification for these review fixes:
+
+- The final focused run of `mutacio.socket-worker-io-test` and `mutacio.transport-frame-test` passed: 11 tests, 42
+  assertions. The transport test also checks that the socket reader consumes only 4097 bytes of an oversized hello, with
+  no read ahead before authentication.
+- Selected socket-free tests in `mutacio.socket-worker-test` and `mutacio.transport-test` passed: 23 tests, 138
+  assertions. These include queue authentication, owned-process termination, framing over private streams and bounded
+  writes.
+- `clojure -M:test -r 'mutacio\.(?!(?:socket-worker|transport)-test$).*-test$'` ran 785 tests with 3112 assertions. It
+  ran `mutacio.apply-test`, `mutacio.cache-test`, `mutacio.forms-test`, `mutacio.git-test`, `mutacio.guard-test`,
+  `mutacio.html-test`, `mutacio.lock-test`, `mutacio.main-test`, `mutacio.mutation-summary-test`, `mutacio.parser-test`,
+  `mutacio.progress-test`, `mutacio.report-test`, `mutacio.run-test`, `mutacio.socket-worker-io-test`,
+  `mutacio.temp-dir-test`, `mutacio.transport-frame-test` and `mutacio.worker-test`. Five assertions in
+  `narrow-run-does-not-mark-gaps-as-new-after-full-run` failed because this session edited `transport.clj` during its
+  file guard. With edits stopped, that test passed on an isolated rerun: 10 assertions. There were no other failures and
+  no errors.
+- Cljfmt passed for `src test test-projects`. Uncached clj-kondo passed on the same paths with zero errors and zero
+  warnings. Prettier 3.9.9 passed for every Markdown file, with Node v24.22.3 on `PATH`.
+- The CLI requested uncached Clojure 1.12.8. Its dependency download failed in the sandbox, and the approval request
+  failed. All successful Clojure commands above used the cached version through
+  `-Sdeps '{:deps {org.clojure/clojure {:mvn/version "1.12.7"}}}'`. Project dependency files were not changed.
+
+No local mutation check, Codex review, commit, push or branch switch ran. To finish validation outside the sandbox, run
+`clojure -M:test -n mutacio.socket-worker-test -n mutacio.transport-test`. This includes the new real-socket reconnect
+test and all existing socket and worker lifecycle tests.
 
 ## History before 2026-12-11
 

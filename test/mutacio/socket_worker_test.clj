@@ -301,3 +301,36 @@
     (fn [root options]
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"during shutdown" (with-out-str (@#'main/shared-baseline targets test-nss (assoc options ::main/socket-baseline true)))))
       (is (empty? (filter #(str/starts-with? (.getName ^File %) ".baseline-") (file-seq (io/file root "cache"))))))))
+
+(deftest rejected-bootstrap-connections-do-not-prevent-a-correct-worker-from-connecting
+  (with-open [server (java.net.ServerSocket. 0 4 (java.net.InetAddress/getByName "127.0.0.1"))]
+    (let [credentials {:run-id "run"
+                       :token "secret"
+                       :worker 1
+                       :generation 1}
+          accepted (promise) stages (atom {}) socket (atom nil) connection (atom nil)
+          accepting (transport/daemon "test-accept-worker"
+                                      #(deliver accepted (try (@#'socket-worker/accept-worker! server credentials (socket-worker/deadline 3000) 100 stages socket connection)
+                                                              (catch Exception e e))))]
+      (try
+        (doseq [text [(str (transport/encode (assoc credentials :type :hello :token "wrong")) "\n")
+                      (apply str (repeat (inc transport/bootstrap-line-limit) "x"))]]
+          (with-open [client (java.net.Socket. "127.0.0.1" (.getLocalPort server))]
+            (.setSoTimeout client 1000)
+            (.write (.getOutputStream client) (.getBytes text "UTF-8"))
+            (.flush (.getOutputStream client))
+            (is (= -1 (.read (.getInputStream client))))))
+        (with-open [client (java.net.Socket. "127.0.0.1" (.getLocalPort server))
+                    worker (transport/socket-transport client (fn []) 100)]
+          (transport/send! worker (assoc credentials :type :hello))
+          (is (= (assoc credentials :type :authenticated) (transport/receive! worker 1000)))
+          (let [authenticated (deref accepted 1000 nil)]
+            (is (instance? mutacio.socket_worker.AuthenticatedTransport authenticated))
+            (when (instance? mutacio.socket_worker.AuthenticatedTransport authenticated)
+              (transport/send! worker (assoc credentials :type :loaded))
+              (is (= (assoc credentials :type :loaded) (transport/receive! authenticated 1000))))))
+        (is (pos? (:worker-auth-ms @stages)))
+        (finally
+          (.close server)
+          (when-let [c @connection] (.close ^Closeable c))
+          (.join accepting 1000))))))

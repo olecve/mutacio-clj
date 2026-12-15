@@ -448,6 +448,17 @@ that slot starts. A worker receives its slot in `mutacio.worker` and `MUTACIO_WO
 Connection loss halts the worker even during a load or test. The coordinator ends only processes it started and installs
 a shutdown hook for its worker.
 
+The first line sent to the coordinator is limited to 4096 bytes before its newline. The coordinator checks the hello and
+token before reading more frames. It closes an invalid connection and accepts another within the original startup
+deadline. Each connection has at most 1000 ms to authenticate, or the remaining startup time if shorter. After
+authentication, each line is limited to 64 MiB before its newline. A longer line closes the connection with a protocol
+error. Limits count UTF-8 bytes, not characters, and also apply when no newline arrives.
+
+Output logs preserve raw bytes. The diagnostic tail is decoded separately, so an incomplete UTF-8 character cannot block
+cleanup. Output cleanup gives the copier the configured stop wait to finish draining, then stops it with a final wait of
+at most 1000 ms. A stop wait of zero skips the drain wait; it never means an unlimited join. The log closes even if a
+test subprocess keeps the output pipe open.
+
 `:jobs-ms` times dispatch wait and sequential job execution; sending and state handling have their own phases.
 `:merge-ms` times completeness checks, the accepted-work limit and merge. The first snapshot follows every loaded reply.
 The final guard check follows confirmed worker shutdown. A missing confirmation stops setup with exit 2, before

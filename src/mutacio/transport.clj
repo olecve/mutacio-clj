@@ -1,7 +1,7 @@
 (ns mutacio.transport
   "Exchange plain baseline messages independently of their connection."
   (:require [clojure.edn :as edn] [clojure.java.io :as io] [mutacio.error :as error])
-  (:import (java.io Closeable PushbackReader StringReader)
+  (:import (java.io BufferedInputStream ByteArrayOutputStream Closeable InputStream PushbackReader StringReader)
            (java.net Socket)
            (java.util.concurrent ExecutionException FutureTask LinkedBlockingQueue TimeUnit TimeoutException)))
 
@@ -75,13 +75,32 @@
     (.close socket)
     (.join ^Thread @reader-thread 1000)))
 
+(def bootstrap-line-limit 4096)
+(def message-line-limit (* 64 1024 1024))
+
+(defn read-frame!
+  "Read one UTF-8 line with at most `limit` bytes before its newline.
+
+  Refuse an oversized frame after one excess byte, even without a newline."
+  [^InputStream input limit]
+  (let [bytes (ByteArrayOutputStream.)]
+    (loop []
+      (let [b (.read input)]
+        (cond
+          (= -1 b) (when (pos? (.size bytes)) (.toString bytes "UTF-8"))
+          (= 10 b) (.toString bytes "UTF-8")
+          (>= (.size bytes) limit) (throw (error/setup-error (str "Socket worker protocol line exceeds " limit " bytes.")))
+          :else (do (.write bytes b) (recur)))))))
+
 (defn socket-transport
   "Read UTF-8 protocol lines on a daemon thread so even a zero receive timeout is bounded.
 
-  Call `lost!` on EOF or a protocol error, including while the worker is busy in test code."
+  Call `lost!` on EOF or a protocol error, including while the worker is busy in test code.
+  When supplied, check the first frame with `authenticate` before reading ordinary messages."
   ([socket] (socket-transport socket (fn []) 10000))
   ([socket lost!] (socket-transport socket lost! 10000))
-  ([^Socket socket lost! write-wait-ms]
+  ([socket lost! write-wait-ms] (socket-transport socket lost! write-wait-ms nil))
+  ([^Socket socket lost! write-wait-ms authenticate]
    (let [inbox (LinkedBlockingQueue.) failure (atom nil) closed? (atom false) reader-thread (atom nil) times (atom {:write-ns 0
                                                                                                                     :parse-ns 0
                                                                                                                     :write-bytes 0
@@ -90,17 +109,20 @@
      (reset! reader-thread
              (daemon "mutacio-socket-reader"
                      #(try
-                        (with-open [reader (io/reader (.getInputStream socket) :encoding "UTF-8")]
-                          (loop []
-                            (if-let [line (.readLine ^java.io.BufferedReader reader)]
-                              (let [started (System/nanoTime) message (decode line)]
-                                (swap! times (fn [t] (-> t (update :parse-ns + (- (System/nanoTime) started)) (update :read-bytes + (alength (.getBytes (str line "\n") "UTF-8"))))))
-                                (.put inbox message)
-                                (recur))
-                              (throw (error/setup-error "The baseline worker connection closed.")))))
+                        (with-open [input (.getInputStream socket)]
+                          (let [buffered (BufferedInputStream. input)]
+                            (loop [first? (some? authenticate)]
+                              (if-let [line (read-frame! (if first? input buffered) (if first? bootstrap-line-limit message-line-limit))]
+                                (let [started (System/nanoTime) message (decode line)]
+                                  (swap! times (fn [t] (-> t (update :parse-ns + (- (System/nanoTime) started)) (update :read-bytes + (alength (.getBytes (str line "\n") "UTF-8"))))))
+                                  (when first? (authenticate message))
+                                  (.put inbox message)
+                                  (recur false))
+                                (throw (error/setup-error "The baseline worker connection closed."))))))
                         (catch Exception e
                           (reset! failure (if (::error/setup (ex-data e)) e (error/setup-error "The baseline worker connection failed.")))
                           (.offer inbox ::failed)
+                          (.close socket)
                           (when-not @closed? (lost!))))))
      connection)))
 
