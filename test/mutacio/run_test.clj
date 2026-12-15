@@ -2363,7 +2363,7 @@
       (is false "The accepted work must stop setup.")
       (catch clojure.lang.ExceptionInfo e
         (is (:mutacio.error/setup (ex-data e)))
-        (is (= (str "The tests ran past " limit " ms before any mutation. Raise --timeout.") (ex-message e)))))))
+        (is (= (str "The tests ran past " limit " ms before any mutation. Raise --baseline-timeout.") (ex-message e)))))))
 
 (deftest accepted-work-below-the-default-limit-passes
   (is (= 1400 (:ms (run/merge-baselines merge-inventory merge-jobs (accepted-jobs) {:baseline-limit 1401}))))
@@ -2515,3 +2515,45 @@
         result (run/merge-baselines inventory jobs records)]
     (is (= result (run/merge-baselines inventory jobs (reverse records))))
     (is (zero? (compare 1.0e16 (get-in result [:covered :test-ms 'example.a/first-test]))))))
+
+(deftest baseline-timeout-applies-to-the-recording-retry-and-plain-run
+  (fixtures/with-project "recording-baseline"
+    (fn []
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:slow-runs #{1 2}
+                                                                     :slow-plain? true})
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo
+                            #"^The tests ran past 50 ms before any mutation\. Raise --baseline-timeout\.$"
+                            (run/baseline 'mutacio.fixtures.target ["label"] '[mutacio.fixtures.target-test]
+                                          {:baseline-timeout 50
+                                           :timeout 2000})))
+      (is (= 3 @@(ns-resolve 'mutacio.fixtures.target-test 'runs))))))
+
+(deftest explicit-timeout-alone-keeps-its-baseline-limit-and-message
+  (fixtures/with-project "recording-baseline"
+    (fn []
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:slow-runs #{1 2}
+                                                                     :slow-plain? true})
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo
+                            #"^The tests ran past 50 ms before any mutation\. Raise --timeout\.$"
+                            (run/baseline 'mutacio.fixtures.target ["label"] '[mutacio.fixtures.target-test] 50)))
+      (is (= 3 @@(ns-resolve 'mutacio.fixtures.target-test 'runs))))))
+
+(deftest baseline-timeout-can-recover-a-slow-first-recording
+  (fixtures/with-project "recording-baseline"
+    (fn []
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:slow-runs #{1}})
+      (let [{:keys [retry-note ms note]}
+            (run/baseline 'mutacio.fixtures.target ["label"] '[mutacio.fixtures.target-test] {:baseline-timeout 50})]
+        (is (= 2 @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))
+        (is (str/includes? retry-note "ran past 50 ms"))
+        (is (< ms 50))
+        (is (nil? note))))))
+
+(deftest merged-baselines-use-the-baseline-timeout-even-with-an-explicit-timeout
+  (is (thrown-with-msg? clojure.lang.ExceptionInfo #"past 1400 ms.*Raise --baseline-timeout"
+                        (run/merge-baselines merge-inventory merge-jobs (accepted-jobs)
+                                             {:baseline-timeout 1400
+                                              :timeout-ms 2000})))
+  (is (= 1400 (:ms (run/merge-baselines merge-inventory merge-jobs (accepted-jobs)
+                                        {:baseline-timeout 1401
+                                         :timeout-ms 1000})))))

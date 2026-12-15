@@ -97,6 +97,7 @@ search finds, the console says how many. A gap may be one that a left-out test c
 | `-d`, `--def NAME`           | Mutate only this definition of the one target namespace. With several, use `ns/name` targets.                  |
 | `-s`, `--since REF`          | Mutate only the lines the branch changed since it left this git ref, such as `main`.                           |
 | `--timeout MS`               | The time limit of one test run. See [Timeouts](#timeouts) for the defaults.                                    |
+| `--baseline-timeout MS`      | The baseline limit only, in positive whole milliseconds. Default `--timeout` or 10 minutes.                    |
 | `-r PATH`, `--report PATH`   | Write EDN. With several targets: one file if the path ends in `.edn`, else a folder of reports.                |
 | `--html FILE`                | Write the report as an HTML page that leads with the test gaps.                                                |
 | `-a`, `--all-tests`          | Run every test for each mutant in the usual order, without stages. Use when namespaces share setup or cleanup. |
@@ -204,18 +205,20 @@ Every test runs instead in these cases:
 A test that only reads what another test wrote is not selected for the function that wrote it. A call that a background
 thread makes after its test ended counts for the test running then. Use `-a` for such a namespace.
 
-If recording the calls makes the tests fail, or run past a timeout given with `--timeout`, the recording runs once more.
-A second pass keeps its record and test times. The console says that the first recording failed and the second passed.
-It names the first failure's test and shows its output, or gives the time limit. If both recordings fail, the tests run
-without the record. A plain pass lets mutation testing go on. Each target's console report, EDN report and page say why
-both recordings failed: the test symbol and output, or the limit in milliseconds. The note says that the recording
-failed twice, every mutant now runs all N tests, and none is reported as having no coverage. The plain run's time sets
-the default mutant timeout. This fallback can take much longer because test selection is off.
+If recording the calls makes the tests fail, or run past a limit given with `--baseline-timeout` or `--timeout`, the
+recording runs once more. A second pass keeps its record and test times. The console says that the first recording
+failed and the second passed. It names the first failure's test and shows its output, or gives the time limit. If both
+recordings fail, the tests run without the record. A plain pass lets mutation testing go on. Each target's console
+report, EDN report and page say why both recordings failed: the test symbol and output, or the limit in milliseconds.
+The note says that the recording failed twice, every mutant now runs all N tests, and none is reported as having no
+coverage. The plain run's time sets the default mutant timeout. This fallback can take much longer because test
+selection is off.
 
 If a test fails before its fixture cleanup reaches the limit, the note keeps its output from before the interrupt.
 
-A stuck recording stops the run before another attempt. A recording past the default 10-minute baseline limit, with no
-`--timeout`, also stops it. A plain run that fails or times out stops it with the usual baseline error.
+A stuck recording stops the run before another attempt. A recording past the default 10-minute baseline limit, with
+neither `--baseline-timeout` nor `--timeout`, also stops it. A plain run that fails or times out stops it with the usual
+baseline error.
 
 ### Timeouts
 
@@ -224,7 +227,14 @@ comes from the baseline. For the first stage of a function's selected tests, it 
 check and the sum of its tests' baseline times. After expansion, the full plan sets the limit in the same way. Each
 remaining-stage run gets that full limit. The first expanded mutant's replay also gets the full limit. A test with no
 recorded time adds nothing to that sum, so the plan check still sets a lower bound. The baseline itself may take up to
-10 minutes. `--timeout MS` replaces both limits with exactly MS.
+10 minutes. `--timeout MS` replaces both limits with exactly MS. `--baseline-timeout MS` sets only the baseline's limit,
+for each recording attempt and the plain fallback. With both options, `--baseline-timeout` sets the baseline's limit and
+`--timeout` sets mutant and plan limits. Both options take a positive whole number of milliseconds.
+
+`--baseline-timeout` leaves mutant limits, their second run and plan checks unchanged. The default mutant timeout still
+comes from the accepted baseline's measured time. A baseline timeout message names `--baseline-timeout` to raise the
+limit, or `--timeout` when that option alone set it. Child JVMs, including replacements after a stuck mutant, get
+`--baseline-timeout`. It stays out of both the outcome and baseline cache keys.
 
 When a mutant passes the default limit and its threads end within the half-second grace, its tests run once more with
 three times that limit. The second run decides the outcome: a test failure kills it, a pass survives (or has no
