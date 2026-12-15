@@ -94,7 +94,12 @@
   [^ProcessBuilder builder]
   (.start builder))
 
-(defn- dump-threads! [java ^Process worker log wait-ms]
+(defn- dump-threads!
+  "Append a thread dump of `worker` to `log`, within `wait-ms`.
+
+  jcmd attaches to the worker, and the JVM writes `.attach_pid<pid>` in the worker's folder for that. An attach cut short
+  leaves the file behind, in the project, where the file guard would stop the run, so it is removed after the dump."
+  [java ^Process worker dir log wait-ms]
   (when (.isAlive worker)
     (try
       (let [command [(str (io/file (.getParentFile (io/file java)) "jcmd")) (str (.pid worker)) "Thread.print"]
@@ -104,7 +109,8 @@
              (finally
                (when (.isAlive process) (.destroyForcibly process))
                (.waitFor process (remaining-ms until) TimeUnit/MILLISECONDS))))
-      (catch IOException _ (spit log "\nCould not collect the worker thread dump.\n" :append true)))))
+      (catch IOException _ (spit log "\nCould not collect the worker thread dump.\n" :append true))
+      (finally (io/delete-file (io/file dir (str ".attach_pid" (.pid worker))) true)))))
 
 (defn with-worker
   "Start one worker from the parent's JVM description and call `f` with its transport.
@@ -150,7 +156,7 @@
                                :load-deadline-ns until} (remaining-ms until))))))
       (catch Exception e
         (when-let [line (::transport/line (ex-data e))] (spit log (str "\nMalformed worker protocol: " line "\n") :append true))
-        (when-let [p @process] (run/time-stage! stages :worker-dump-ms #(dump-threads! java p log dump-wait-ms)))
+        (when-let [p @process] (run/time-stage! stages :worker-dump-ms #(dump-threads! java p dir log dump-wait-ms)))
         (throw (error/setup-error (str (ex-message e) "\nWorker " (:worker identity) " log: " log (when (and @process (not (.isAlive ^Process @process))) (str " (exit " (.exitValue ^Process @process) ")")) (when-not (str/blank? @tail) (str "\n" @tail))))))
       (finally
         (try

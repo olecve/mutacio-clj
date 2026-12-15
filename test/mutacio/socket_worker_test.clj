@@ -334,3 +334,16 @@
           (.close server)
           (when-let [c @connection] (.close ^Closeable c))
           (.join accepting 1000))))))
+
+(deftest a-thread-dump-leaves-no-attach-file-in-the-worker-folder
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [process (sleeper root)
+            attach (io/file root (str ".attach_pid" (.pid ^Process process)))
+            log (io/file root "worker.log")]
+        (try
+          (spit attach "")
+          (@#'socket-worker/dump-threads! (str (io/file root "no-jdk" "bin" "java")) process (str root) log 2000)
+          (is (not (.exists attach)))
+          (finally (.destroyForcibly ^Process process)
+                   (.waitFor ^Process process 5 java.util.concurrent.TimeUnit/SECONDS)))))))
