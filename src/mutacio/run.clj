@@ -955,6 +955,17 @@
 
 (def ^:private baseline-limit-ms 600000)
 
+(defn baseline-timeout-ms
+  "Return the baseline limit, independent of mutant and plan limits."
+  [{:keys [baseline-timeout timeout]}]
+  (or baseline-timeout timeout baseline-limit-ms))
+
+(defn baseline-timeout-message
+  "Name the limit the baseline passed and the option that raises it."
+  [options]
+  (str "The tests ran past " (baseline-timeout-ms options) " ms before any mutation. Raise "
+       (if (and (:timeout options) (not (:baseline-timeout options))) "--timeout" "--baseline-timeout") "."))
+
 (def ^:private note-output-lines
   "How many of the first lines of a failed recording run's test output its note keeps.
 
@@ -1038,9 +1049,9 @@
 
   `inventory` comes from [[test-inventory]]. `jobs` is the assignment manifest with distinct :id values.
   Each record is {:id job-id :baseline successful-baseline}. Arrival order does not affect the result.
-  With multiple jobs, check accepted work against the default limit. A single serial job keeps its test-thread limit."
+  With multiple jobs, check accepted work against the baseline limit. A single serial job keeps its test-thread limit."
   ([inventory jobs records] (merge-baselines inventory jobs records {}))
-  ([inventory jobs records {:keys [timeout-ms baseline-limit]
+  ([inventory jobs records {:keys [timeout-ms baseline-limit baseline-timeout]
                             :or {baseline-limit baseline-limit-ms}}]
    (validate-manifest! inventory jobs)
    (let [by-id (into {} (map (juxt :id :baseline)) records)
@@ -1059,8 +1070,9 @@
                                 (when-let [note (get result key)]
                                   (str "Job " (:id job) ": " note)))
                               (map vector jobs accepted))))]
-       (when (and (< 1 (count jobs)) (nil? timeout-ms) (<= baseline-limit ms))
-         (throw (error/setup-error (str "The tests ran past " baseline-limit " ms before any mutation. Raise --timeout."))))
+       (when (and (< 1 (count jobs)) (or baseline-timeout (nil? timeout-ms))
+                  (<= (or baseline-timeout baseline-limit) ms))
+         (throw (error/setup-error (baseline-timeout-message {:baseline-timeout (or baseline-timeout baseline-limit)}))))
        (cond-> {:ms ms
                 :covered {:tests (if plain? {} (apply merge-with set/union (map :tests covered)))
                           :recorded (if plain? #{} (apply set/intersection (map :recorded covered)))
@@ -1087,6 +1099,7 @@
 (defn baseline
   "Run the tests on the unmutated targets, recording which tests call each definition.
 
+  Accept a timeout in milliseconds or options with `:timeout` and `:baseline-timeout`.
   Accept a job, an ordered job list, or the timed plan from [[plan-jobs]]. A namespace list keeps the full serial path.
   Return {:ms … :covered … :note … :retry-note …}, or throw when the baseline cannot pass.
   A failed recording, or one past a given timeout, gets one more recording run. A pass keeps
@@ -1097,21 +1110,23 @@
   baseline limit stops everything, since another run could share its state."
   ([target def-names test-nss timeout-ms]
    (update (baseline {target def-names} test-nss timeout-ms) :covered target-coverage target))
-  ([targets test-nss timeout-ms]
+  ([targets test-nss timeout-options]
    (if (or (and (seq test-nss) (sequential? test-nss) (every? map? test-nss))
            (and (map? test-nss) (nil? (:type test-nss)) (contains? test-nss :jobs)))
-     (baseline-jobs targets test-nss timeout-ms)
-     (let [job (as-job test-nss)
+     (baseline-jobs targets test-nss timeout-options)
+     (let [{:keys [timeout baseline-timeout]
+            :as options} (if (map? timeout-options) timeout-options {:timeout timeout-options})
+           job (as-job test-nss)
            inventory-nss (:test-nss job)
            stages (atom {})
            recording-stages (atom {})
-           limit (or timeout-ms baseline-limit-ms)
-           too-slow #(error/setup-error (str "The tests ran past " limit " ms before any mutation. Raise --timeout."))
+           limit (baseline-timeout-ms options)
+           too-slow #(error/setup-error (baseline-timeout-message options))
            record! (fn []
                      (let [run (time-stage! stages :recording-ms #(timed (fn [] (coverage targets test-nss limit))))]
                        (swap! recording-stages #(merge-with + % (:recording-stages run)))
                        (when (and (not= :passed (:outcome run))
-                                  (or (stuck? run) (and (= :timeout (:outcome run)) (not timeout-ms))))
+                                  (or (stuck? run) (and (= :timeout (:outcome run)) (not (or timeout baseline-timeout)))))
                          (throw (too-slow)))
                        run))
            snapshot (time-stage! stages :var-snapshot-ms #(var-snapshot targets))
@@ -1158,8 +1173,9 @@
   "Run manifest `jobs` one at a time in this JVM, with separate attempts, then merge their accepted records.
 
   Every job must name the same full loaded :test-nss inventory. Keep per-job work times separate from wall phases."
-  [targets jobs timeout-ms]
-  (let [plan (when (map? jobs) jobs)
+  [targets jobs timeout-options]
+  (let [options (if (map? timeout-options) timeout-options {:timeout timeout-options})
+        plan (when (map? jobs) jobs)
         stages (atom (:baseline-stages plan {}))
         jobs (mapv (fn [i job] (if (contains? job :id) job (assoc job :id i))) (range) (if plan (:jobs plan) jobs))
         test-nss (:test-nss (first jobs))
@@ -1171,11 +1187,12 @@
         records (time-stage! stages :jobs-ms
                              #(mapv (fn [job]
                                       (let [started (System/nanoTime)
-                                            result (baseline targets job timeout-ms)]
+                                            result (baseline targets job options)]
                                         {:id (:id job)
                                          :baseline result
                                          :work-ms (long (/ (- (System/nanoTime) started) 1e6))})) jobs))
-        result (time-stage! stages :merge-ms #(merge-baselines inventory jobs records {:timeout-ms timeout-ms}))]
+        result (time-stage! stages :merge-ms #(merge-baselines inventory jobs records {:timeout-ms (:timeout options)
+                                                                                       :baseline-timeout (:baseline-timeout options)}))]
     (cond-> (assoc result :baseline-stages (into {} (map (fn [[k v]] [k (long v)])) @stages)
                    :baseline-job-times (mapv (fn [{:keys [id baseline work-ms]}]
                                                {:id id
