@@ -156,7 +156,7 @@
       (catch ExecutionException e (throw (.getCause e)))
       (finally (.cancel task true)))))
 
-(defn- with-worker*
+(defn- with-worker-process
   "Start one worker from the parent's JVM description and call `f` with its transport.
 
   Keep startup and loading within `load-wait-ms` from launch. Always clean up this Process,
@@ -168,8 +168,8 @@
                                                                        ; mutate: skip 700000: one more millisecond does not change the default command allowance
                                                                                                  command-wait-ms 700000
                                                                        ; mutate: skip 10000: one more millisecond does not change the default dump allowance
-                                                                                                 dump-wait-ms 10000}} f]
-  (let [stages (atom {}) socket (atom nil) process (atom nil) connection (atom nil) tail (atom "") output-open? (atom true) copying (atom nil)
+                                                                                                 dump-wait-ms 10000}} f stages]
+  (let [socket (atom nil) process (atom nil) connection (atom nil) tail (atom "") output-open? (atom true) copying (atom nil)
         credentials (assoc (select-keys identity [:run-id :worker :generation]) :token (str (UUID/randomUUID)))
         log (io/file (or cache-dir cache/default-dir) "workers" (str (:worker identity) ".log"))
         hook (Thread. ^Runnable #(when-let [p @process] (.destroyForcibly ^Process p)))
@@ -177,69 +177,71 @@
     (io/make-parents log)
     (spit log "")
     (add-shutdown-hook! hook)
-    (run/with-failure-times stages
-      (fn []
+    (try
+      (with-open [server (server-socket)]
+        (.bind server (InetSocketAddress. (InetAddress/getByName "127.0.0.1") 0) 1)
+        (let [command (vec (concat [java] jvm-options ["-Dstdout.encoding=UTF-8" "-Dstderr.encoding=UTF-8" "-XX:+ExitOnOutOfMemoryError" (str "-Dmutacio.lock-dir=" (.getCanonicalPath (lock/lock-dir))) (str "-Dmutacio.worker=" (:worker identity)) (str "-Dmutacio.folder-lock=" (transport/encode folder-lock)) (str "-Dmutacio.worker-wait-ms=" load-wait-ms)] ["-cp" classpath "clojure.main" "-m" "mutacio.socket-worker"]))
+              builder (doto (ProcessBuilder. ^java.util.List command) (.directory (io/file dir)) (.redirectErrorStream true))]
+          (run! #(.remove (.environment builder) %) ["JAVA_TOOL_OPTIONS" "JDK_JAVA_OPTIONS" "_JAVA_OPTIONS"])
+          (.put (.environment builder) "MUTACIO_WORKER" (str (:worker identity)))
+          (reset! until (deadline load-wait-ms))
+          (run/time-stage! stages :worker-start-ms #(reset! process (start-process! builder)))
+          (transport/daemon "mutacio-worker-exit"
+                            #(do (.join (.onExit ^Process @process))
+                                 (when-let [s @socket] (.close ^Socket s))
+                                 (.close server)))
+          (reset! copying (transport/daemon "mutacio-worker-output" #(drain-output! @process log tail output-open?)))
+          (run/time-stage! stages :worker-connect-ms
+                           #(send-bootstrap! @process {:port (.getLocalPort server)
+                                                       :identity identity
+                                                       :credentials credentials
+                                                       :core-paths core-paths
+                                                       :command-wait-ms command-wait-ms} (remaining-ms @until)))
+          (let [authenticated (accept-worker! server credentials @until stop-wait-ms stages socket connection)]
+            (reset! result (f {:identity identity
+                               :connection authenticated
+                               :process @process
+                               :load-deadline-ns @until} (remaining-ms @until))))))
+      (catch Exception e
+        (when-let [line (::transport/line (ex-data e))] (spit log (str "\nMalformed worker protocol: " line "\n") :append true))
+        (when-let [p @process]
+          (run/time-stage! stages :worker-dump-ms
+                           #(bounded-task! dump-wait-ms (fn [] (dump-threads! java p dir log dump-wait-ms)))))
+        (reset! failure (ex-info (str (ex-message e) "\nWorker " (:worker identity) ", generation " (:generation identity) " log: " log (when (and @process (not (.isAlive ^Process @process))) (str " (exit " (.exitValue ^Process @process) ")")) (when-not (str/blank? @tail) (str "\n" @tail))) (assoc (ex-data e) ::error/setup true) e)))
+      (finally
         (try
-          (with-open [server (server-socket)]
-            (.bind server (InetSocketAddress. (InetAddress/getByName "127.0.0.1") 0) 1)
-            (let [command (vec (concat [java] jvm-options ["-Dstdout.encoding=UTF-8" "-Dstderr.encoding=UTF-8" "-XX:+ExitOnOutOfMemoryError" (str "-Dmutacio.lock-dir=" (.getCanonicalPath (lock/lock-dir))) (str "-Dmutacio.worker=" (:worker identity)) (str "-Dmutacio.folder-lock=" (transport/encode folder-lock)) (str "-Dmutacio.worker-wait-ms=" load-wait-ms)] ["-cp" classpath "clojure.main" "-m" "mutacio.socket-worker"]))
-                  builder (doto (ProcessBuilder. ^java.util.List command) (.directory (io/file dir)) (.redirectErrorStream true))]
-              (run! #(.remove (.environment builder) %) ["JAVA_TOOL_OPTIONS" "JDK_JAVA_OPTIONS" "_JAVA_OPTIONS"])
-              (.put (.environment builder) "MUTACIO_WORKER" (str (:worker identity)))
-              (reset! until (deadline load-wait-ms))
-              (run/time-stage! stages :worker-start-ms #(reset! process (start-process! builder)))
-              (transport/daemon "mutacio-worker-exit"
-                                #(do (.join (.onExit ^Process @process))
-                                     (when-let [s @socket] (.close ^Socket s))
-                                     (.close server)))
-              (reset! copying (transport/daemon "mutacio-worker-output" #(drain-output! @process log tail output-open?)))
-              (run/time-stage! stages :worker-connect-ms
-                               #(send-bootstrap! @process {:port (.getLocalPort server)
-                                                           :identity identity
-                                                           :credentials credentials
-                                                           :core-paths core-paths
-                                                           :command-wait-ms command-wait-ms} (remaining-ms @until)))
-              (let [authenticated (accept-worker! server credentials @until stop-wait-ms stages socket connection)]
-                (reset! result (f {:identity identity
-                                   :connection authenticated
-                                   :process @process
-                                   :load-deadline-ns @until} (remaining-ms @until))))))
-          (catch Exception e
-            (when-let [line (::transport/line (ex-data e))] (spit log (str "\nMalformed worker protocol: " line "\n") :append true))
-            (when-let [p @process]
-              (run/time-stage! stages :worker-dump-ms
-                               #(bounded-task! dump-wait-ms (fn [] (dump-threads! java p dir log dump-wait-ms)))))
-            (reset! failure (ex-info (str (ex-message e) "\nWorker " (:worker identity) ", generation " (:generation identity) " log: " log (when (and @process (not (.isAlive ^Process @process))) (str " (exit " (.exitValue ^Process @process) ")")) (when-not (str/blank? @tail) (str "\n" @tail))) (assoc (ex-data e) ::error/setup true) e)))
-          (finally
-            (try
-              (run/time-stage! stages :worker-shutdown-ms
-                               #(let [until (deadline stop-wait-ms)]
+          (run/time-stage! stages :worker-shutdown-ms
+                           #(let [until (deadline stop-wait-ms)]
+                              (try
+                                (when (and @result @process)
+                                  (if (.waitFor ^Process @process (quot (remaining-ms until) 2) TimeUnit/MILLISECONDS)
+                                    (when-not (zero? (.exitValue ^Process @process)) (reset! exit-failure (str "The baseline worker exited with code " (.exitValue ^Process @process) ".")))
+                                    (reset! exit-failure "The baseline worker did not exit during shutdown.")))
+                                (finally
                                   (try
-                                    (when (and @result @process)
-                                      (if (.waitFor ^Process @process (quot (remaining-ms until) 2) TimeUnit/MILLISECONDS)
-                                        (when-not (zero? (.exitValue ^Process @process)) (reset! exit-failure (str "The baseline worker exited with code " (.exitValue ^Process @process) ".")))
-                                        (reset! exit-failure "The baseline worker did not exit during shutdown.")))
+                                    (when-let [p @process] (end-process! p (remaining-ms until)))
                                     (finally
                                       (try
-                                        (when-let [p @process] (end-process! p (remaining-ms until)))
+                                        (when-let [c @connection] (transport/close-within! c (remaining-ms until)))
                                         (finally
-                                          (try
-                                            (when-let [c @connection] (transport/close-within! c (remaining-ms until)))
-                                            (finally
-                                              (when-let [t @copying] (stop-output! t output-open? (remaining-ms until)))))))))))
-              (catch Exception e
-                (if-let [primary @failure]
-                  (.addSuppressed ^Throwable primary e)
-                  (throw e)))
-              (finally
-                (when-let [s @socket] (.close ^Socket s))
-                (try (remove-shutdown-hook! hook) (catch IllegalStateException _ nil))))))
-        (when @failure (throw @failure))
-        (when-let [failure @exit-failure] (throw (error/setup-error (str failure "\nWorker log: " log (when-not (str/blank? @tail) (str "\n" @tail))))))
-        (-> @result
-            (assoc :baseline-resource-locks resource-locks)
-            (update :baseline-stages #(into {} (map (fn [[k v]] [k (long v)])) (merge-with + % @stages)))
-            (assoc :baseline-transport-times (transport/socket-times @connection)))))))
+                                          (when-let [t @copying] (stop-output! t output-open? (remaining-ms until)))))))))))
+          (catch Exception e
+            (if-let [primary @failure]
+              (.addSuppressed ^Throwable primary e)
+              (throw e)))
+          (finally
+            (when-let [s @socket] (.close ^Socket s))
+            (try (remove-shutdown-hook! hook) (catch IllegalStateException _ nil))))))
+    (when @failure (throw @failure))
+    (when-let [failure @exit-failure] (throw (error/setup-error (str failure "\nWorker log: " log (when-not (str/blank? @tail) (str "\n" @tail))))))
+    (-> @result
+        (assoc :baseline-resource-locks resource-locks)
+        (update :baseline-stages #(into {} (map (fn [[k v]] [k (long v)])) (merge-with + % @stages)))
+        (assoc :baseline-transport-times (transport/socket-times @connection)))))
+
+(defn- with-worker* [description identity limits f]
+  (let [stages (atom {})]
+    (run/with-failure-times stages #(with-worker-process description identity limits f stages))))
 
 (defn with-worker
   "Reserve the worker's cores and shared machine access before starting its load deadline."

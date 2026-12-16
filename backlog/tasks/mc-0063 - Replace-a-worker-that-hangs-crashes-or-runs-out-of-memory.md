@@ -165,6 +165,31 @@ run.
 Outside the sandbox, with real sockets and worker JVMs, the full suite passed: 947 tests, 4,272 assertions, no failures
 or errors. Formatting, lint and the Markdown check passed too.
 
+### Canceled CI follow-up, 2026-12-16
+
+Extracted the baseline, shared-baseline and socket-worker bodies behind small timing wrappers. Their old indentation
+stays intact, so unchanged logic no longer enters the changed-line check. Added direct tests for failed-job setup data,
+deadline equality, pending job diagnostics, failed-work defaults, report propagation and interrupted copier cleanup.
+Worker entry and bootstrap paths remain covered by in-JVM fakes.
+
+Main tests pass short real waits, advance fake time on an empty receive and bound receive, clock and job lookups. The
+job lookup bound catches loops that call neither receive nor the clock. Socket integration tests use the same guard
+fixture. Checked all 18 swaps after the logged timeout in order, plus the socket baseline. The three single-worker
+polling swaps at the former line 242 exhaust a stationary fake clock. The log cannot identify which consumed the
+complete silent interval. Each hand probe has a 30-second outer limit and verifies the restored source hash. Of 159
+distinct probes, 157 fail tests; the other two are the same equivalent poll-interval literal before and after
+extraction. That literal alone now has a skip reason. Removed the unused reader-cleanup skip marker.
+
+The changed namespaces ran 666 tests and 3,414 assertions. Their 10 failures and 16 errors belong to 23 tests that
+require loopback sockets, which the sandbox denies. The shared guard fixture passed 83 fast tests and 723 assertions;
+the tight coordinator loop still fails in seconds. The interrupted copier test also passes and rejects the missing-join
+swap. The full suite ran once: 963 tests and 4,282 assertions, with the same 10 failures and 16 errors in those 23
+socket tests. Cljfmt passed; clj-kondo reported zero errors and warnings. The six source hashes still match after all
+tests.
+
+Outside the sandbox the full suite passed: 963 tests, 4,361 assertions, no failures. Local mutation checks of the
+changed lines, each against the file's own tests, killed every mutant: lock 36, main 65, transport 33, socket worker 33.
+
 ## History before 2026-12-11
 
 The text below records the earlier scope. The current scope is above.

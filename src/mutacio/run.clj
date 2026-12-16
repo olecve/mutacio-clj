@@ -1107,7 +1107,7 @@
 
 (declare baseline-jobs)
 
-(defn baseline
+(defn- baseline*
   "Run the tests on the unmutated targets, recording which tests call each definition.
 
   Accept a timeout in milliseconds or options with `:timeout` and `:baseline-timeout`.
@@ -1119,9 +1119,7 @@
   A plain pass turns off test selection and times mutants by that run. Its :note names both
   failures and the cost, for the reports and cache. A stuck recording or one past the default
   baseline limit stops everything, since another run could share its state."
-  ([target def-names test-nss timeout-ms]
-   (update (baseline {target def-names} test-nss timeout-ms) :covered target-coverage target))
-  ([targets test-nss timeout-options]
+  ([targets test-nss timeout-options stages]
    (if (or (and (seq test-nss) (sequential? test-nss) (every? map? test-nss))
            (and (map? test-nss) (nil? (:type test-nss)) (contains? test-nss :jobs)))
      (baseline-jobs targets test-nss timeout-options)
@@ -1129,63 +1127,68 @@
             :as options} (if (map? timeout-options) timeout-options {:timeout timeout-options})
            job (as-job test-nss)
            inventory-nss (:test-nss job)
-           stages (atom {})
-           recording-stages (atom {})]
-       (with-failure-times stages
-         (fn []
-           (let [limit (baseline-timeout-ms options)
-                 too-slow #(error/setup-error (baseline-timeout-message options))
-                 record! (fn []
-                           (let [run (time-stage! stages :recording-ms #(timed (fn [] (coverage targets test-nss limit))))]
-                             (swap! recording-stages #(merge-with + % (:recording-stages run)))
-                             (when-not (= :passed (:outcome run))
-                               (swap! stages update :failed-work-ms (fnil + 0) (or (:ms run) 0)))
-                             (when (and (not= :passed (:outcome run))
-                                        (or (stuck? run) (and (= :timeout (:outcome run)) (not (or timeout baseline-timeout)))))
-                               (throw (too-slow)))
-                             run))
-                 snapshot (time-stage! stages :var-snapshot-ms #(var-snapshot targets))
-                 captures (time-stage! stages :capture-scan-ms #(captured-functions targets))
-                 first-run (record!)
-                 retried? (not= :passed (:outcome first-run))
-                 recorded-run (if retried?
-                                (do (*baseline-retry!* 2)
-                                    (time-stage! stages :retry-restore-ms #(restore-vars! snapshot))
-                                    (record!))
-                                first-run)
-                 result (if (= :passed (:outcome recorded-run))
-                          (cond-> {:ms (:ms recorded-run)
-                                   :covered (select-keys recorded-run
-                                                         [:tests :recorded :reached-outside :hooked? :test-count :test-ms])}
-                            retried? (assoc :retry-note (str "The first recording run failed: " (recording-failure first-run limit)
-                                                             "\nThe second recording run passed; using its record.")))
-                          (let [_ (*baseline-retry!* 3)
-                                plain-run (time-stage! stages :plain-ms #(timed (fn [] (run-job job limit (into (vec inventory-nss) (keys targets))))))
-                                _ (when-not (= :passed (:outcome plain-run))
-                                    (swap! stages update :failed-work-ms (fnil + 0) (:ms plain-run)))]
-                            (case (:outcome plain-run)
-                              :passed {:ms (:ms plain-run)
-                                       :covered {:tests {}
-                                                 :recorded #{}
-                                                 :reached-outside #{}
-                                                 :hooked? false
-                                                 :test-count (:test-count recorded-run)
-                                                 :test-ms (:test-ms plain-run)}
-                                       :note (str "Recording which tests call each function failed twice."
-                                                  (capture-note captures)
-                                                  "\nFirst run: " (recording-failure first-run limit)
-                                                  "\nSecond run: " (recording-failure recorded-run limit)
-                                                  "\nEvery mutant now runs all " (:test-count recorded-run)
-                                                  " test" (when (not= 1 (:test-count recorded-run)) "s")
-                                                  ", and none is reported as having no coverage.")}
-                              :timeout (throw (too-slow))
-                              (throw (error/setup-error (str "The tests fail before any mutation; fix them first.\n"
-                                                             (:output plain-run)))))))]
-             (cond-> (assoc result
-                            :captured-functions captures
-                            :baseline-stages (dissoc @stages :failed-work-ms)
-                            :baseline-recording-stages @recording-stages)
-               (contains? @stages :failed-work-ms) (assoc :baseline-failed-work-ms (long (:failed-work-ms @stages)))))))))))
+           recording-stages (atom {})
+           limit (baseline-timeout-ms options)
+           too-slow #(error/setup-error (baseline-timeout-message options))
+           record! (fn []
+                     (let [run (time-stage! stages :recording-ms #(timed (fn [] (coverage targets test-nss limit))))]
+                       (swap! recording-stages #(merge-with + % (:recording-stages run)))
+                       (when-not (= :passed (:outcome run))
+                         (swap! stages update :failed-work-ms (fnil + 0) (or (:ms run) 0)))
+                       (when (and (not= :passed (:outcome run))
+                                  (or (stuck? run) (and (= :timeout (:outcome run)) (not (or timeout baseline-timeout)))))
+                         (throw (too-slow)))
+                       run))
+           snapshot (time-stage! stages :var-snapshot-ms #(var-snapshot targets))
+           captures (time-stage! stages :capture-scan-ms #(captured-functions targets))
+           first-run (record!)
+           retried? (not= :passed (:outcome first-run))
+           recorded-run (if retried?
+                          (do (*baseline-retry!* 2)
+                              (time-stage! stages :retry-restore-ms #(restore-vars! snapshot))
+                              (record!))
+                          first-run)
+           result (if (= :passed (:outcome recorded-run))
+                    (cond-> {:ms (:ms recorded-run)
+                             :covered (select-keys recorded-run
+                                                   [:tests :recorded :reached-outside :hooked? :test-count :test-ms])}
+                      retried? (assoc :retry-note (str "The first recording run failed: " (recording-failure first-run limit)
+                                                       "\nThe second recording run passed; using its record.")))
+                    (let [_ (*baseline-retry!* 3)
+                          plain-run (time-stage! stages :plain-ms #(timed (fn [] (run-job job limit (into (vec inventory-nss) (keys targets))))))
+                          _ (when-not (= :passed (:outcome plain-run))
+                              (swap! stages update :failed-work-ms (fnil + 0) (:ms plain-run)))]
+                      (case (:outcome plain-run)
+                        :passed {:ms (:ms plain-run)
+                                 :covered {:tests {}
+                                           :recorded #{}
+                                           :reached-outside #{}
+                                           :hooked? false
+                                           :test-count (:test-count recorded-run)
+                                           :test-ms (:test-ms plain-run)}
+                                 :note (str "Recording which tests call each function failed twice."
+                                            (capture-note captures)
+                                            "\nFirst run: " (recording-failure first-run limit)
+                                            "\nSecond run: " (recording-failure recorded-run limit)
+                                            "\nEvery mutant now runs all " (:test-count recorded-run)
+                                            " test" (when (not= 1 (:test-count recorded-run)) "s")
+                                            ", and none is reported as having no coverage.")}
+                        :timeout (throw (too-slow))
+                        (throw (error/setup-error (str "The tests fail before any mutation; fix them first.\n"
+                                                       (:output plain-run)))))))]
+       (cond-> (assoc result
+                      :captured-functions captures
+                      :baseline-stages (dissoc @stages :failed-work-ms)
+                      :baseline-recording-stages @recording-stages)
+         (contains? @stages :failed-work-ms) (assoc :baseline-failed-work-ms (long (:failed-work-ms @stages))))))))
+
+(defn baseline
+  "Record a complete baseline, attaching measured phases if setup fails."
+  ([target def-names test-nss timeout-ms]
+   (update (baseline {target def-names} test-nss timeout-ms) :covered target-coverage target))
+  ([targets test-nss timeout-options]
+   (let [stages (atom {})]
+     (with-failure-times stages #(baseline* targets test-nss timeout-options stages)))))
 
 (defn baseline-jobs
   "Run manifest `jobs` one at a time in this JVM, with separate attempts, then merge their accepted records.

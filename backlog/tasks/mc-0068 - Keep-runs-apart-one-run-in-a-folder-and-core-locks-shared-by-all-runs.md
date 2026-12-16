@@ -200,6 +200,21 @@ Found by three review rounds of ADR 0014:
 - **The lock folder.** Per host, so a shared home folder does not join two machines. Needs `FileChannel` locks between
   processes, such as on a local disk.
 
+### Canceled CI follow-up, 2026-12-16
+
+Added fast tests for the exact lock deadline, the setup flag on a machine wait failure and a direct one-millisecond
+pause on an interrupted caller. All three fail on their corresponding hand changes. Added direct coverage of an empty
+inherited reservation and resource fields in failure and combined reports. The lock behavior and existing resource
+bounds stay unchanged. The only new skip is the coordinator's event-poll interval, whose exact size changes reply
+latency. Source hashes are checked after each hand probe.
+
+The changed namespaces ran 666 tests and 3,414 assertions. All reported failures are the sandbox's loopback denial in 23
+socket tests. The new lock tests pass, and each rejects its reported survivor or uncovered body change. The full suite
+ran once: 963 tests and 4,282 assertions, with the same socket-only failures. Cljfmt and clj-kondo passed.
+
+Outside the sandbox the full suite passed: 963 tests, 4,361 assertions, no failures. Local mutation checks of the
+changed lines, each against the file's own tests, killed every mutant: lock 36, main 65, transport 33, socket worker 33.
+
 ## Implementation notes, 2026-12-11
 
 Part 1 implements canonical-folder exclusion before every command's checks, loading, cache access and editing paths.

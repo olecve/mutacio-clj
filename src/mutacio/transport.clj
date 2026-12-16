@@ -79,9 +79,7 @@
     (let [item (or (.poll inbox) (when-let [e @failure] (throw e)) (.poll inbox (max 0 (long timeout-ms)) TimeUnit/MILLISECONDS))]
       (if (= ::failed item) (throw @failure) item)))
   Closeable
-  (close [this] (close-within! this
-                            ; mutate: skip 1000: one more millisecond does not change the default reader cleanup allowance
-                               1000)))
+  (close [this] (close-within! this 1000)))
 
 (defn close-within!
   "Close a socket transport and join its reader within the remaining shutdown allowance."

@@ -672,10 +672,39 @@
       (let [error (try (invoke! (fn [& _] (throw (ex-info "job missing" {:baseline-stages {:jobs-ms 23}
                                                                          :baseline-failed-work-ms 23}))))
                        nil (catch clojure.lang.ExceptionInfo e e))]
+        (is (true? (:mutacio.error/setup (ex-data error))))
         (is (= 23 (:baseline-failed-work-ms (ex-data error))))
         (is (= 23 (get-in (ex-data error) [:baseline-stages :jobs-ms])))
         (doseq [k [:worker-start-ms :worker-connect-ms :worker-auth-ms :worker-dump-ms :worker-shutdown-ms]]
           (is (nat-int? (get-in (ex-data error) [:baseline-stages k]))))))))
+
+(deftest interrupted-output-stop-still-joins-with-its-remaining-budget
+  (let [started (CountDownLatch. 1) release (CountDownLatch. 1) open? (atom true)
+        caller (Thread/currentThread)
+        copying (transport/daemon "test-interrupted-output"
+                                  #(try
+                                     (.countDown started)
+                                     (.await release 5000 TimeUnit/MILLISECONDS)
+                                     (catch InterruptedException _
+                                       ;; A scheduler delay must not make a missing join pass.
+                                       (let [until (+ (System/nanoTime) 1000000000)]
+                                         (try
+                                           (while (and (< (System/nanoTime) until)
+                                                       (not-any? (fn [^StackTraceElement frame] (= "join" (.getMethodName frame)))
+                                                                 (.getStackTrace caller))
+                                                       (not (.await release 1 TimeUnit/MILLISECONDS))))
+                                           (catch InterruptedException _ nil))))))]
+    (try
+      (is (.await started 500 TimeUnit/MILLISECONDS))
+      (with-redefs-fn {#'socket-worker/nano-time (constantly 0)}
+        #(do (.interrupt (Thread/currentThread))
+             (is (thrown? InterruptedException (@#'socket-worker/stop-output! copying open? 1000)))
+             (is (false? @open?))
+             (is (not (.isAlive copying)))))
+      (finally
+        (Thread/interrupted)
+        (.countDown release) (.interrupt copying) (.join copying 500)
+        (is (not (.isAlive copying)))))))
 
 (deftest worker-resources-are-acquired-before-launch-or-use-an-existing-reservation
   (let [events (atom []) description {:folder-lock :folder}

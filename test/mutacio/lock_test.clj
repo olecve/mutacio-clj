@@ -7,6 +7,7 @@
    [clojure.tools.cli :as cli]
    [mutacio.apply :as apply]
    [mutacio.cache :as cache]
+   [mutacio.error :as error]
    [mutacio.fixtures :as fixtures]
    [mutacio.lock :as lock]
    [mutacio.main :as main]
@@ -620,3 +621,28 @@
                             (lock/with-folder *project* nil identity))))
     (is (= before @@#'lock/registry))
     (is (= :done (lock/with-folder *project* nil (constantly :done))))))
+
+(deftest lock-deadline-does-not-round-an-extra-nanosecond-up-to-a-poll
+  (let [clock (atom 0) pauses (atom [])]
+    (with-redefs-fn {#'lock/nano-time #(deref clock)
+                     #'lock/pause! (fn [ms]
+                                     (swap! pauses conj ms)
+                                     (when (< 1 (count @pauses))
+                                       (throw (AssertionError. "lock polled past its deadline")))
+                                     (reset! clock 1000000))}
+      #(is (= {:ms 0} (@#'lock/wait-for! (fn [] (reset! clock 1) nil) 1))))
+    (is (= [] @pauses))))
+
+(deftest machine-timeout-is-a-setup-failure-with-its-wait-time
+  (with-redefs-fn {#'lock/wait-for! (fn [_ wait-ms] (is (= 0 wait-ms)) {:ms 0})}
+    #(let [failure (try (lock/with-resources {:machine-wait-ms 0}
+                          (fn [_] (throw (AssertionError. "entered without machine access"))))
+                        (catch clojure.lang.ExceptionInfo e e))]
+       (is (true? (::error/setup (ex-data failure))))
+       (is (= {:machine-wait-ms 0} (:resource-locks (ex-data failure)))))))
+
+(deftest pause-observes-an-already-interrupted-caller
+  (try
+    (.interrupt (Thread/currentThread))
+    (is (thrown? InterruptedException (@#'lock/pause! 1)))
+    (finally (Thread/interrupted))))

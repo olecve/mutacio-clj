@@ -5,6 +5,7 @@
    [clojure.java.shell :as shell]
    [clojure.string :as str]
    [mutacio.git :as git]
+   [mutacio.main :as main]
    [mutacio.run :as run]
    [mutacio.temp-dir :as temp-dir]))
 
@@ -167,3 +168,43 @@
     (when-not (.canExecute dir)
       (f))
     (finally (.setExecutable dir true false))))
+
+(defn- bounded-job [job]
+  (let [calls (atom 0)
+        lookup (fn [k fallback]
+                 (when (> (swap! calls inc) 256)
+                   (throw (AssertionError. "baseline job lookup budget exhausted")))
+                 (get job k fallback))]
+    (proxy [clojure.lang.APersistentMap] []
+      (valAt ([k] (lookup k nil)) ([k fallback] (lookup k fallback)))
+      (containsKey [k] (contains? job k))
+      (entryAt [k] (find job k))
+      (assoc [k v] (assoc job k v))
+      (without [k] (dissoc job k))
+      (count [] (count job))
+      (seq [] (seq job))
+      (empty [] {}))))
+
+(defn with-short-baseline-waits
+  "Bound baseline waits and progress so broken coordinators cannot keep test threads running."
+  [f]
+  (let [baseline-loop main/baseline-loop]
+    (with-redefs [main/baseline-loop
+                  (fn [targets tests options workers snapshot! hints]
+                    (let [calls (atom 0)
+                          plan-jobs run/plan-jobs
+                          now (get options ::main/nano-time #(System/nanoTime))
+                          options (merge (when-not (or (::main/nano-time options)
+                                                       (::main/transport-wait-ms options))
+                                           {::main/load-wait-ms 2000
+                                            ::main/job-wait-ms 2500
+                                            ::main/stop-wait-ms 500}) options)]
+                      (with-redefs [run/plan-jobs (fn [& args]
+                                                    (update (apply plan-jobs args) :jobs #(mapv bounded-job %)))]
+                        (baseline-loop targets tests
+                                       (assoc options ::main/nano-time
+                                              #(do (when (> (swap! calls inc) 256)
+                                                     (throw (AssertionError. "baseline clock call budget exhausted")))
+                                                   (now)))
+                                       workers snapshot! hints))))]
+      (f))))

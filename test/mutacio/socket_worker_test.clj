@@ -1,6 +1,8 @@
 (ns mutacio.socket-worker-test
-  (:require [clojure.java.io :as io] [clojure.string :as str] [clojure.test :refer [deftest is]] [mutacio.fixtures :as fixtures] [mutacio.lock :as lock] [mutacio.main :as main] [mutacio.run :as run] [mutacio.socket-worker :as socket-worker] [mutacio.transport :as transport] [mutacio.worker :as worker])
+  (:require [clojure.java.io :as io] [clojure.string :as str] [clojure.test :refer [deftest is use-fixtures]] [mutacio.fixtures :as fixtures] [mutacio.lock :as lock] [mutacio.main :as main] [mutacio.run :as run] [mutacio.socket-worker :as socket-worker] [mutacio.transport :as transport] [mutacio.worker :as worker])
   (:import (java.io Closeable File) (java.util.concurrent TimeUnit)))
+
+(use-fixtures :each fixtures/with-short-baseline-waits)
 
 (def ^:private targets {'mutacio.fixtures.target ["label" "fixture" "unused"]})
 (def ^:private test-nss '[mutacio.fixtures.target-test mutacio.fixtures.job-once-test mutacio.fixtures.job-hook-test])
