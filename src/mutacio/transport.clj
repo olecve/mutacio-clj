@@ -55,13 +55,22 @@
   [name f]
   (doto (Thread. ^Runnable f name) (.setDaemon true) (.start)))
 
+(declare close-within!)
+
+(def ^:dynamic *send-deadline-ns* nil)
+
+(defn send-wait-ms
+  "Limit a write to its connection allowance and remaining phase time."
+  [limit until now]
+  (min limit (if until (max 0 (long (/ (- until now) 1e6))) Long/MAX_VALUE)))
+
 (defrecord SocketTransport [^Socket socket writer ^LinkedBlockingQueue inbox failure closed? reader-thread times write-wait-ms]
   Transport
   (send! [_ message]
     (let [started (System/nanoTime) line (str (encode message) "\n") task (FutureTask. ^java.util.concurrent.Callable #(locking writer (.write ^java.io.Writer writer line) (.flush ^java.io.Writer writer)))]
       (try
         (daemon "mutacio-socket-writer" #(.run task))
-        (.get task (long write-wait-ms) TimeUnit/MILLISECONDS)
+        (.get task (long (send-wait-ms write-wait-ms *send-deadline-ns* (System/nanoTime))) TimeUnit/MILLISECONDS)
         (swap! times #(-> % (update :write-ns + (- (System/nanoTime) started)) (update :write-bytes + (alength (.getBytes line "UTF-8")))))
         (catch TimeoutException _ (.close socket) (throw (error/setup-error "The baseline worker message write timed out.")))
         (catch ExecutionException _ (throw (error/setup-error "Could not write to the baseline worker connection.")))
@@ -70,10 +79,19 @@
     (let [item (or (.poll inbox) (when-let [e @failure] (throw e)) (.poll inbox (max 0 (long timeout-ms)) TimeUnit/MILLISECONDS))]
       (if (= ::failed item) (throw @failure) item)))
   Closeable
-  (close [_]
-    (reset! closed? true)
-    (.close socket)
-    (.join ^Thread @reader-thread 1000)))
+  (close [this] (close-within! this
+                            ; mutate: skip 1000: one more millisecond does not change the default reader cleanup allowance
+                               1000)))
+
+(defn close-within!
+  "Close a socket transport and join its reader within the remaining shutdown allowance."
+  [connection wait-ms]
+  (if (instance? SocketTransport connection)
+    (do
+      (reset! (:closed? connection) true)
+      (.close ^Socket (:socket connection))
+      (when (pos? wait-ms) (.join ^Thread @(:reader-thread connection) (long wait-ms))))
+    (.close ^Closeable connection)))
 
 (def bootstrap-line-limit 4096)
 (def message-line-limit (* 64 1024 1024))
@@ -166,6 +184,7 @@
        (times? (:test-ms covered)) (every? qualified-symbol? (keys (:test-ms covered)))
        (or (nil? captured-functions) (and (vector? captured-functions) (every? #(and (definition-key? %) (every? qualified-symbol? %)) captured-functions)))
        (every? #(or (nil? %) (string? %)) [note retry-note])
+       (or (nil? (:baseline-failed-work-ms record)) (nat-int? (:baseline-failed-work-ms record)))
        (every? #(or (nil? %) (times? %)) (map record [:baseline-stages :baseline-recording-stages]))
        (or (nil? (:outcome record)) (= :passed (:outcome record)))))
 
@@ -186,9 +205,15 @@
           :baseline-job (and (some? job-id) (job? (:job message)) (= job-id (get-in message [:job :id])))
           :job-started (some? job-id)
           :job-retrying (and (some? job-id) (contains? #{2 3} (:attempt message)))
-          :job-completed (and (some? job-id) (if (contains? message :failure) (and (string? failure) (not (contains? message :record))) (and (baseline-record? (:record message)) (nat-int? (:work-ms message)))))
+          :job-completed (and (some? job-id) (if (contains? message :failure)
+                                               (and (string? failure) (not (contains? message :record))
+                                                    (or (nil? (:work-ms message)) (nat-int? (:work-ms message)))
+                                                    (or (nil? (:baseline-stages message)) (and (map? (:baseline-stages message)) (every? nat-int? (vals (:baseline-stages message))))))
+                                               (and (baseline-record? (:record message)) (nat-int? (:work-ms message)))))
           :stop true
-          :stopped (and (or (nil? (:transport-times message)) (and (map? (:transport-times message)) (every? nat-int? (vals (:transport-times message))))) (or (nil? (:lock-ms message)) (nat-int? (:lock-ms message))))
+          :stopped (and (or (nil? (:transport-times message)) (and (map? (:transport-times message)) (every? nat-int? (vals (:transport-times message)))))
+                        (or (nil? (:resource-waits message)) (and (map? (:resource-waits message)) (every? nat-int? (vals (:resource-waits message)))))
+                        (or (nil? (:lock-ms message)) (nat-int? (:lock-ms message))))
           false))
     (throw (error/setup-error "Invalid baseline worker message.")))
   message)

@@ -90,13 +90,14 @@
                                                   :merge-ms 16}
                                 :baseline-job-times [{:id :one
                                                       :work-ms 500
+                                                      :failed-work-ms 80
                                                       :accepted-ms 20
                                                       :stages {:recording-ms 400
                                                                :plain-ms 30}}]})]
     (is (str/includes? output "| Hint lookup | Hints | Inventory | Grouping | Manifest | Jobs wall | Merge |"))
     (is (str/includes? output "| 11 ms | yes | 12 ms | 13 ms | 14 ms | 15 ms | 16 ms |"))
     (is (str/includes? output "### Baseline jobs (work)"))
-    (is (str/includes? output "| `app.core` | :one | 500 ms | 20 ms | 400 ms | 30 ms |"))
+    (is (str/includes? output "| `app.core` | :one | 500 ms | 20 ms | 80 ms | 400 ms | 30 ms |"))
     (is (str/includes? output "do not subtract it from wall time"))))
 
 (deftest timing-table-includes-the-baseline-coordinator-wall-phases
@@ -133,3 +134,14 @@
     (is (str/includes? output "| `app.core` | main |  |  | 31 ms | 32 ms | 100 | 200 |"))
     (is (str/includes? output "| `app.core` | worker 1/1 | 40 ms | 41 ms | 42 ms | 43 ms | 200 | 100 |"))
     (is (str/includes? output "Do not add these to baseline wall time"))))
+
+(deftest timing-table-shows-resource-waits-and-discarded-baseline-work
+  (let [output (summary-output {:target 'app.core
+                                :lock-ms 1
+                                :resource-locks {:core-wait-ms 2
+                                                 :machine-wait-ms 3}
+                                :baseline-resource-locks {:core-wait-ms 4
+                                                          :machine-wait-ms 5}
+                                :baseline-failed-work-ms 6})]
+    (is (str/includes? output "| Folder lock | Core wait | Machine wait | Worker core wait | Worker machine wait | Failed baseline work |"))
+    (is (str/includes? output "| 1 ms | 2 ms | 3 ms | 4 ms | 5 ms | 6 ms |"))))

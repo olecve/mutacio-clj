@@ -14,9 +14,11 @@
       (recur)))
   0)
 
-(defn- start-child [control identity]
+(defn- start-child [control identity core-paths]
   (let [command [(str (io/file (System/getProperty "java.home") "bin" "java"))
                  (str "-Dmutacio.folder-lock=" (pr-str identity))
+                 (str "-Dmutacio.core-paths=" (pr-str core-paths))
+                 (str "-Dmutacio.lock-dir=" (System/getProperty "mutacio.lock-dir"))
                  "-Dmutacio.child=true"
                  "-cp" (System/getProperty "java.class.path")
                  "clojure.main" "-m" "mutacio.lock-process" "child" control]
@@ -32,10 +34,14 @@
   (case mode
     "environment" (do (System/clearProperty "mutacio.lock-dir") (println (str (lock/lock-dir))))
     "configured" (println (str (lock/lock-dir)))
+    "resources" (lock/with-resources {:cores 1
+                                      :core-wait-ms 0
+                                      :machine-wait-ms 0}
+                  #(prn (:resource-locks %)))
     "command" (main/-main "--help")
     "child" (with-redefs [main/mutate (fn [& _] (hold control))]
               (main/-main "unused" "-t" "unused-test"))
-    "parent" (with-redefs [main/mutate (fn [_ _ options] (start-child control (:folder-lock options)))]
+    "parent" (with-redefs [main/mutate (fn [_ _ options] (start-child control (:folder-lock options) (:core-paths options)))]
                (main/-main "unused" "-t" "unused-test"))
     "hold" (with-redefs [main/mutate (fn [& _] (hold control))]
              (main/-main "unused" "-t" "unused-test"))

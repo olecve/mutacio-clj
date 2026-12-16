@@ -112,7 +112,7 @@
                              (when failure (throw (error/setup-error (str "Baseline worker " worker " failed to load: " failure))))
                              (let [state (-> state (update :loaded conj worker) (assoc-in [:worker-times worker :load-ms] (:load-ms reply)))]
                                (cond-> state (= (set (keys (:workers state))) (:loaded state)) (assoc :phase :loaded)))))
-      (= :stopped type) (if (= :stopping (:phase state)) (-> state (update :stopped conj worker) (update-in [:worker-times worker] merge (select-keys reply [:transport-times :lock-ms]))) (throw (error/setup-error "Unexpected baseline stop reply.")))
+      (= :stopped type) (if (= :stopping (:phase state)) (-> state (update :stopped conj worker) (update-in [:worker-times worker] merge (select-keys reply [:transport-times :lock-ms :resource-waits]))) (throw (error/setup-error "Unexpected baseline stop reply.")))
       (contains? #{:job-started :job-retrying :job-completed} type)
       (cond
         (or (not= identity assigned) (not (contains? (:dispatched state) job-id)) (contains? (:records state) job-id)) state
@@ -123,7 +123,11 @@
                                  state)
         :else (do
                 (when-not (contains? (:started state) job-id) (throw (error/setup-error "Baseline job completed without starting.")))
-                (when failure (throw (error/setup-error (str "Baseline job " job-id " failed: " failure))))
+                (when failure (throw (ex-info (str "Baseline job " job-id " failed: " failure
+                                                   " (worker " worker ", generation " generation ")")
+                                              {::error/setup true
+                                               :baseline-stages (:baseline-stages reply)
+                                               :baseline-failed-work-ms (:work-ms reply)})))
                 (let [state (assoc-in state [:records job-id] reply)]
                   (cond-> state (= (set (map :id (:jobs state))) (set (keys (:records state)))) (assoc :phase :ready-to-merge)))))
       :else (throw (error/setup-error "Unexpected reply in baseline coordinator.")))))
@@ -156,6 +160,7 @@
         stages (atom {})
         result (atom nil)
         failed? (atom false)
+        stop-failure (atom nil)
         stop-deadlines (atom {})
         identities (mapv :identity workers)
         state (atom {:phase :loading
@@ -172,74 +177,119 @@
         load-wait-ms (get options ::load-wait-ms (get options ::transport-wait-ms 300000))
         job-wait-ms (get options ::job-wait-ms (get options ::transport-wait-ms (+ (run/baseline-timeout-ms options) 10000)))
         stop-wait-ms (get options ::stop-wait-ms (get options ::transport-wait-ms 10000))
-        send! (fn [{:keys [identity connection advance!]} type payload stage]
-                (run/time-stage! stages :dispatch-ms #(transport/send! connection (transport/message identity type payload)))
-                (when advance! (run/time-stage! stages stage advance!)))
         now (get options ::nano-time #(System/nanoTime))
         deadline (fn [wait-ms] (+ (now) (.toNanos TimeUnit/MILLISECONDS wait-ms)))
-        await! (fn [{:keys [connection identity]} done? stage until wait-ms job-id]
+        send! (fn [{:keys [identity connection advance!]} type payload stage until]
+                (run/time-stage! stages :dispatch-ms #(binding [transport/*send-deadline-ns* until]
+                                                        (transport/send! connection (transport/message identity type payload))))
+                (when advance! (run/time-stage! stages stage advance!)))
+        receive! (fn [{:keys [connection identity]} stage until wait-ms job-id poll-ms]
+                   ; mutate: skip 0: clamping expired nanoseconds to zero or one gives zero whole milliseconds
+                   (let [left (.toMillis TimeUnit/NANOSECONDS (max 0 (- until (now))))
+                         allowance (min left poll-ms)
+                         reply (when (pos? allowance) (run/time-stage! stages stage #(transport/receive! connection allowance)))
+                         attempt (get-in @state [:attempts job-id])]
+                     (when (or (>= (now) until) (and (nil? reply) (= allowance left)))
+                       (throw (error/setup-error (str "A baseline worker or job is missing during " (name stage) "."))))
+                     (when reply
+                       (run/time-stage! stages :state-ms #(swap! state (fn [current] (when-not (= (:worker identity) (:worker reply)) (throw (error/setup-error "Wrong baseline worker slot on this transport."))) (baseline-state current reply)))))
+                     (if (= attempt (get-in @state [:attempts job-id])) until (deadline wait-ms))))
+        await! (fn [w done? stage until wait-ms job-id]
                  (loop [until until]
                    (when-not (done? @state)
-                     ; mutate: skip 0: clamping expired nanoseconds to zero or one gives zero whole milliseconds
-                     (let [left (.toMillis TimeUnit/NANOSECONDS (max 0 (- until (now))))
-                           reply (when (pos? left) (run/time-stage! stages stage #(transport/receive! connection left)))
-                           attempt (get-in @state [:attempts job-id])]
-                       (when-not reply (throw (error/setup-error (str "A baseline worker or job is missing during " (name stage) "."))))
-                       (run/time-stage! stages :state-ms #(swap! state (fn [current] (when-not (= (:worker identity) (:worker reply)) (throw (error/setup-error "Wrong baseline worker slot on this transport."))) (baseline-state current reply))))
-                       (recur (if (= attempt (get-in @state [:attempts job-id])) until (deadline wait-ms)))))))]
-    (try
-      (doseq [w workers]
-        (send! w :init {:targets targets
-                        :test-nss test-nss
-                        :options (baseline-options options)} :worker-load-ms)
-        ;; the wait starts after the send, so work that the in-JVM driver does within the send does not use it up
-        (await! w #(contains? (:loaded %) (get-in w [:identity :worker])) :worker-load-ms (get options ::load-deadline-ns (deadline load-wait-ms)) load-wait-ms nil))
-      (when-not (= :loaded (:phase @state)) (throw (error/setup-error "The baseline load barrier is incomplete.")))
-      (snapshot!)
-      (doseq [w workers] (send! w :snapshot {} :state-ms))
-      (let [plan (run/plan-jobs test-nss (count workers) hints)
-            jobs (:jobs plan)
-            _ (swap! stages #(merge-with + % (:baseline-stages plan)))
-            inventory (run/time-stage! stages :inventory-ms #(run/test-inventory test-nss))]
-        (run/time-stage! stages :state-ms #(swap! state assoc :phase :ready-for-baseline-job :jobs jobs :assignments (into {} (map (fn [job w] [(:id job) (:identity w)]) jobs (cycle workers)))))
-        (doseq [[job w] (map vector jobs (cycle workers))]
-          (run/time-stage! stages :state-ms #(swap! state (fn [s] (-> s (assoc :phase :running) (update :dispatched conj (:id job)) (assoc-in [:attempts (:id job)] 1)))))
-          (send! w :baseline-job {:job-id (:id job)
-                                  :job job} :jobs-ms)
-          (await! w #(contains? (:records %) (:id job)) :jobs-ms (deadline job-wait-ms) job-wait-ms (:id job)))
-        (when-not (= :ready-to-merge (:phase @state)) (throw (error/setup-error "The baseline assignment manifest is incomplete.")))
-        (let [replies (mapv #(get-in @state [:records (:id %)]) jobs)
-              merged (run/time-stage! stages :merge-ms #(merge-baseline-replies inventory jobs replies options))
-              provenance (fn [reply] (select-keys reply [:run-id :worker :generation :job-id :input-fingerprint]))]
-          (run/time-stage! stages :state-ms #(swap! state assoc :phase :merged))
-          (reset! result (assoc merged :baseline-stages @stages
-                                :baseline-timing-hints? (:baseline-timing-hints? plan)
-                                :capture-provenance (mapv #(assoc (provenance %) :id (:job-id %) :captured-functions (get-in % [:record :captured-functions])) replies)
-                                :baseline-job-times (mapv (fn [{:keys [job-id record work-ms]
-                                                                :as reply}]
-                                                            (merge (provenance reply) {:id job-id
-                                                                                       :work-ms work-ms
-                                                                                       :accepted-ms (long (:ms record))
-                                                                                       :stages (into {} (map (fn [[k v]] [k (long v)])) (:baseline-stages record))
-                                                                                       :recording-stages (into {} (map (fn [[k v]] [k (long v)])) (:baseline-recording-stages record))})) replies)))))
-      (catch Exception e (reset! failed? true) (throw e))
-      (finally
-        (run/time-stage! stages :state-ms #(swap! state assoc :phase :stopping))
+                     (recur (receive! w stage until wait-ms job-id Long/MAX_VALUE)))))]
+    (run/with-failure-times stages
+      (fn []
+        (try
+          (let [until (get options ::load-deadline-ns (deadline load-wait-ms))]
+            (doseq [w workers]
+              (send! w :init {:targets targets
+                              :test-nss test-nss
+                              :options (baseline-options options)} :worker-load-ms until)
+              (when (:advance! w)
+                (await! w #(contains? (:loaded %) (get-in w [:identity :worker])) :worker-load-ms (deadline load-wait-ms) load-wait-ms nil)))
+            (doseq [w workers :when (not (:advance! w))]
+              (await! w #(contains? (:loaded %) (get-in w [:identity :worker])) :worker-load-ms until load-wait-ms nil)))
+          (when-not (= :loaded (:phase @state)) (throw (error/setup-error "The baseline load barrier is incomplete.")))
+          (snapshot!)
+          (doseq [w workers] (send! w :snapshot {} :state-ms (deadline stop-wait-ms)))
+          (let [plan (run/plan-jobs test-nss (count workers) hints)
+                jobs (:jobs plan)
+                _ (swap! stages #(merge-with + % (:baseline-stages plan)))
+                inventory (run/time-stage! stages :inventory-ms #(run/test-inventory test-nss))]
+            (run/time-stage! stages :state-ms #(swap! state assoc :phase :ready-for-baseline-job :jobs jobs :assignments (into {} (map (fn [job w] [(:id job) (:identity w)]) jobs (cycle workers)))))
+            (let [pending (group-by #(get-in @state [:assignments (:id %) :worker]) jobs)
+                  active (atom {})
+                  dispatch! (fn [w remaining]
+                              (when-let [job (first remaining)]
+                                (run/time-stage! stages :state-ms #(swap! state (fn [s] (-> s (assoc :phase :running) (update :dispatched conj (:id job)) (assoc-in [:attempts (:id job)] 1)))))
+                                (let [until (deadline job-wait-ms)]
+                                  (send! w :baseline-job {:job-id (:id job)
+                                                          :job job} :jobs-ms until)
+                                  (when (:advance! w)
+                                    (await! w #(contains? (:records %) (:id job)) :jobs-ms (deadline job-wait-ms) job-wait-ms (:id job)))
+                                  (swap! active assoc (get-in w [:identity :worker]) {:job job
+                                                                                      :later (next remaining)
+                                                                                      :until until}))))]
+              (doseq [w workers] (dispatch! w (get pending (get-in w [:identity :worker]))))
+              (while (seq @active)
+                (doseq [w workers
+                        :let [slot (get-in w [:identity :worker])]
+                        :when (contains? @active slot)]
+                  (let [{:keys [job later until]} (get @active slot)
+                        until (if (contains? (:records @state) (:id job)) until
+                                  (receive! w :jobs-ms until job-wait-ms (:id job)
+                                            (if (= 1 (count @active)) Long/MAX_VALUE (get options ::event-wait-ms 20))))]
+                    (if (contains? (:records @state) (:id job))
+                      (do (swap! active dissoc slot) (dispatch! w later))
+                      (swap! active assoc-in [slot :until] until))))))
+            (when-not (= :ready-to-merge (:phase @state)) (throw (error/setup-error "The baseline assignment manifest is incomplete.")))
+            (let [replies (mapv #(get-in @state [:records (:id %)]) jobs)
+                  merged (run/time-stage! stages :merge-ms #(merge-baseline-replies inventory jobs replies options))
+                  provenance (fn [reply] (select-keys reply [:run-id :worker :generation :job-id :input-fingerprint]))]
+              (run/time-stage! stages :state-ms #(swap! state assoc :phase :merged))
+              (reset! result (assoc merged :baseline-stages @stages
+                                    :baseline-timing-hints? (:baseline-timing-hints? plan)
+                                    :capture-provenance (mapv #(assoc (provenance %) :id (:job-id %) :captured-functions (get-in % [:record :captured-functions])) replies)
+                                    :baseline-job-times (mapv (fn [{:keys [job-id record work-ms]
+                                                                    :as reply}]
+                                                                (merge (provenance reply) {:id job-id
+                                                                                           :work-ms work-ms
+                                                                                           :accepted-ms (long (:ms record))
+                                                                                           :failed-work-ms (:baseline-failed-work-ms record 0)
+                                                                                           :stages (into {} (map (fn [[k v]] [k (long v)])) (:baseline-stages record))
+                                                                                           :recording-stages (into {} (map (fn [[k v]] [k (long v)])) (:baseline-recording-stages record))})) replies)))))
+          (catch Exception e
+            (reset! failed? true)
+            (throw (ex-info (str (ex-message e) " Baseline phase: " (name (:phase @state))
+                                 "; pending jobs: " (pr-str (remove (set (keys (:records @state))) (:dispatched @state))) ".")
+                            (assoc (ex-data e) :baseline-failed-work-ms (long (get @stages :jobs-ms 0))) e)))
+          (finally
+            (run/time-stage! stages :state-ms #(swap! state assoc :phase :stopping))
+            (doseq [w workers]
+              (run/time-stage! stages :state-ms #(swap! stop-deadlines assoc (get-in w [:identity :worker]) (deadline stop-wait-ms)))
+              ;; A failed socket worker is dumped and forced down by its process scope, without another write wait.
+              (when-not (and @failed? (:process w))
+                (try (send! w :stop {} :worker-stop-ms (get @stop-deadlines (get-in w [:identity :worker])))
+                     (when (:advance! w)
+                       (swap! stop-deadlines assoc (get-in w [:identity :worker]) (deadline stop-wait-ms))
+                       (await! w #(contains? (:stopped %) (get-in w [:identity :worker])) :worker-stop-ms (get @stop-deadlines (get-in w [:identity :worker])) stop-wait-ms nil))
+                     (catch Exception e (when-not @failed? (compare-and-set! stop-failure nil e))))))
+            (when-let [e @stop-failure]
+              (throw (ex-info (ex-message e) (assoc (ex-data e) ::error/setup true
+                                                    :baseline-failed-work-ms (long (get @stages :jobs-ms 0))) e)))))
         (doseq [w workers]
-          (run/time-stage! stages :state-ms #(swap! stop-deadlines assoc (get-in w [:identity :worker]) (deadline stop-wait-ms)))
-          (try (send! w :stop {} :worker-stop-ms) (catch Exception e (when-not @failed? (throw e)))))))
-    (doseq [w workers]
-      (await! w #(contains? (:stopped %) (get-in w [:identity :worker])) :worker-stop-ms (get @stop-deadlines (get-in w [:identity :worker])) stop-wait-ms nil))
-    (when-let [check! (::baseline-guard-check! options)]
-      (check!)
-      (run/time-stage! stages :state-ms #(swap! state assoc :phase :ready-for-mutants)))
-    (cond-> (assoc @result :baseline-stages @stages)
-      (some :transport-times (vals (:worker-times @state))) (assoc :baseline-worker-times (mapv (fn [identity] (merge identity (get-in @state [:worker-times (:worker identity)]))) identities)))))
+          (await! w #(contains? (:stopped %) (get-in w [:identity :worker])) :worker-stop-ms (get @stop-deadlines (get-in w [:identity :worker])) stop-wait-ms nil))
+        (when-let [check! (::baseline-guard-check! options)]
+          (check!)
+          (run/time-stage! stages :state-ms #(swap! state assoc :phase :ready-for-mutants)))
+        (cond-> (assoc @result :baseline-stages @stages)
+          (some :transport-times (vals (:worker-times @state))) (assoc :baseline-worker-times (mapv (fn [identity] (merge identity (get-in @state [:worker-times (:worker identity)]))) identities)))))))
 
 (def ^:private in-jvm-wait-ms
-  "How long the coordinator waits for an in-JVM worker's reply.
+  "Bound the reply wait after an in-JVM driver finishes its synchronous command.
 
-  The driver queues every reply before the coordinator waits, so a reply that is not there at once never comes."
+  The driver queues every reply before this wait starts. Loads and jobs do not use this allowance."
   1000)
 
 (defn in-jvm-baseline
@@ -274,7 +324,7 @@
                                                       options) workers snapshot! hints)]
     (assoc result :baseline-stages (into {} (map (fn [[k v]] [k (long v)])) (assoc (:baseline-stages result) :worker-start-ms start-ms)))))
 
-(declare this-jvm)
+(declare this-jvm with-folder-lock)
 
 (defn socket-baseline
   "Run the hidden baseline loop through one real worker JVM.
@@ -282,24 +332,28 @@
   Acquire folder ownership when called directly; a running command supplies its existing identity."
   [targets test-nss options snapshot! hints]
   (if-not (:folder-lock options)
-    (lock/with-folder (lock/project-folder) nil #(socket-baseline targets test-nss (assoc options :folder-lock (:identity %)) snapshot! hints))
+    (with-folder-lock options #(socket-baseline targets test-nss % snapshot! hints))
     (let [started (System/nanoTime) targets (mapv (fn [[n defs]] [n (vec defs)]) targets) test-nss (vec test-nss)
           identity {:run-id (str (java.util.UUID/randomUUID))
                     :worker 1
                     :generation 1
                     :input-fingerprint (worker/input-fingerprint targets test-nss (baseline-options options))}
           setup-ms (long (/ (- (System/nanoTime) started) 1e6))
-          result (socket-worker/with-worker (assoc (this-jvm) :folder-lock (:folder-lock options)) identity
-                   {:cache-dir (:cache-dir options)
+          result (try (lock/with-resources (select-keys options [:cores :core-wait-ms :machine-wait-ms])
+                        (fn [{:keys [core-paths resource-locks]}]
+                          (socket-worker/with-worker (assoc (this-jvm) :folder-lock (:folder-lock options) :core-paths core-paths :resource-locks resource-locks) identity
+                            {:cache-dir (:cache-dir options)
                     ; mutate: skip 300000: one more millisecond does not change the default startup allowance
-                    :load-wait-ms (get options ::load-wait-ms 300000)
+                             :load-wait-ms (get options ::load-wait-ms 300000)
                     ; mutate: skip 10000: one more millisecond does not change the default shutdown allowance
-                    :stop-wait-ms (get options ::stop-wait-ms 10000)
+                             :stop-wait-ms (get options ::stop-wait-ms 10000)
                     ; mutate: skip 700000: one more millisecond does not change the default command allowance
-                    :command-wait-ms (get options ::command-wait-ms 700000)
+                             :command-wait-ms (get options ::command-wait-ms 700000)
                     ; mutate: skip 10000: one more millisecond does not change the default dump allowance
-                    :dump-wait-ms (get options ::dump-wait-ms 10000)}
-                   (fn [connection remaining-ms] (baseline-loop targets test-nss (-> options (assoc ::load-wait-ms remaining-ms ::load-deadline-ns (:load-deadline-ns connection)) (dissoc ::baseline-guard-check!)) [connection] snapshot! hints)))]
+                             :dump-wait-ms (get options ::dump-wait-ms 10000)}
+                            (fn [connection remaining-ms] (baseline-loop targets test-nss (-> options (assoc ::load-wait-ms remaining-ms ::load-deadline-ns (:load-deadline-ns connection)) (dissoc ::baseline-guard-check!)) [connection] snapshot! hints)))))
+                      (catch Exception e
+                        (throw (ex-info (ex-message e) (assoc (ex-data e) :baseline-resource-locks (:resource-locks (ex-data e))) e))))]
       (when-let [check! (::baseline-guard-check! options)] (check!))
       (update-in result [:baseline-stages :worker-start-ms] + setup-ms))))
 
@@ -321,71 +375,74 @@
   "Reuse an exact baseline record, or run every test and store the calls, times and write allowances."
   [targets test-nss {:keys [timeout guard-root cache cache-dir fresh baseline-targets baseline-command]
                      :as options}]
-  (let [baseline-start (System/nanoTime)
-        loop? (and (or (::baseline-workers options) (::socket-baseline options)) (not (:all-tests options)) (nil? timeout))
-        options (assoc options :baseline-mode (if loop? :jobs :serial))
-        worker-before (atom nil)
-        worker-guard (atom nil)
-        stages (atom {})
-        cache-root (or cache-dir (some-> cache :file io/file .getParentFile))
-        state (when (or cache-dir (:root cache))
-                (run/time-stage! stages :cache-key-ms #(reusable-baseline (or baseline-targets (keys targets)) test-nss {:cache-root cache-root
-                                                                                                                         :root (or (:root cache) guard-root ".")} options)))
-        write-check (when-let [old (:old state)]
-                      (run/time-stage! stages :write-check-ms #(let [started (System/nanoTime)]
-                                                                 {:matches? (and (or (and (not fresh) (nil? baseline-command))
-                                                                                     (and baseline-command (= baseline-command (:baseline-command old))))
-                                                                                 (or (not guard-root) (:guarded? old))
-                                                                                 (guard/write-hashes-match? (or guard-root (:root cache) ".") (:write-hashes old))
-                                                                                 (guard/created-folders-exist? (or guard-root (:root cache) ".") (:created-folders old)))
-                                                                  :ms (Math/round (/ (- (System/nanoTime) started) 1e6))})))
-        old (when (:matches? write-check) (:old state))
-        reused? (some? old)
-        never-entered (when guard-root (guard/skipped-dirs guard-root cache-root))
-        loop-git-ignored (when (and loop? guard-root (not reused?)) (run/time-stage! stages :git-ignored-ms #(git/ignored-paths guard-root)))
-        before-baseline (when (and guard-root (or reused? (not loop?))) (run/time-stage! stages :guard-snapshot-ms #(guard/snapshot guard-root (into never-entered (:folders guard/editor-files)))))
-        _ (if reused?
-            (println (str "Baseline: reused the record of " (counted (get-in old [:covered :test-count]) "test") "."))
-            (println (str "Baseline: " (counted (count (run/test-vars-of test-nss)) "test") " in "
-                          (counted (count test-nss) "namespace")
-                          (when (< 1 (count targets)) (str ", for " (str/join ", " (keys targets))))
-                          ", to record which tests call each function …")))
-        _ (flush)
-        record-targets (when-not reused? (run/time-stage! stages :record-targets-ms #(mapv (fn [n] [n (mapv str (keys (ns-interns n)))]) (or baseline-targets (keys targets)))))
-        {:keys [ms retry-note]
-         :as baseline} (or old (if loop?
-                                 (worker-baseline record-targets test-nss (assoc options ::baseline-guard-check! #(when guard-root (reset! worker-guard (run/time-stage! stages :guard-start-ms (fn [] (baseline-guard guard-root never-entered loop-git-ignored @worker-before (:old state) false true)))))) (::baseline-workers options)
-                                                  #(when guard-root (reset! worker-before (run/time-stage! stages :guard-snapshot-ms (fn [] (guard/snapshot guard-root (guard/with-ignored never-entered loop-git-ignored))))))
-                                                  #(when state (cache/baseline-timing-hints cache-root (:inputs state))))
-                                 (run/baseline (into {} record-targets) test-nss options)))
-        before-baseline (or before-baseline @worker-before)
-        git-ignored (when before-baseline (if (and loop? (not reused?)) loop-git-ignored (run/time-stage! stages :git-ignored-ms #(git/ignored-paths guard-root))))
-        _ (when (and before-baseline (nil? git-ignored)) (println guard/no-git-note))
-        file-guard (if (and loop? (not reused?)) @worker-guard
-                       (when before-baseline (run/time-stage! stages :guard-start-ms #(baseline-guard guard-root never-entered git-ignored before-baseline (:old state) reused? false))))
-        baseline (assoc baseline :write-hashes (:hashes file-guard {})
-                        :created-folders (:created-folders file-guard #{})
-                        :guarded? (some? file-guard)
-                        :baseline-command baseline-command)
-        _ (when (and state (not reused?)) (run/time-stage! stages :cache-write-ms #(cache/write-baseline! (:file state) (:inputs state) (dissoc baseline :baseline-stages :baseline-recording-stages))))
-        baseline-ms (Math/round (/ (- (System/nanoTime) baseline-start) 1e6))
-        _ (when retry-note (println retry-note))
-        _ (when-not reused?
-            (println (String/format Locale/ROOT "Baseline passed in %.1f s." (to-array [(/ baseline-ms 1000.0)])))
-            (when-not (:note baseline)
-              (some-> (run/capture-warning (:captured-functions baseline)) println))
-            (report/print-test-times (run/test-namespace-ms (get-in baseline [:covered :test-ms])) ms))]
-    (cond-> (assoc baseline :guard file-guard :baseline-ms baseline-ms :baseline-reused? reused?
-                   :baseline-stages (run/stage-times (merge-with + @stages (:baseline-stages baseline)) baseline-ms))
-      (seq (:baseline-recording-stages baseline)) (assoc :baseline-recording-stages (run/stage-times (:baseline-recording-stages baseline) (long (get-in baseline [:baseline-stages :recording-ms]))))
-      write-check (assoc :baseline-write-check-ms (:ms write-check)))))
+  (let [stages (atom {})]
+    (run/with-failure-times stages
+      (fn []
+        (let [baseline-start (System/nanoTime)
+              loop? (and (or (::baseline-workers options) (::socket-baseline options)) (not (:all-tests options)) (nil? timeout))
+              options (assoc options :baseline-mode (if loop? :jobs :serial))
+              worker-before (atom nil)
+              worker-guard (atom nil)
+              cache-root (or cache-dir (some-> cache :file io/file .getParentFile))
+              state (when (or cache-dir (:root cache))
+                      (run/time-stage! stages :cache-key-ms #(reusable-baseline (or baseline-targets (keys targets)) test-nss {:cache-root cache-root
+                                                                                                                               :root (or (:root cache) guard-root ".")} options)))
+              write-check (when-let [old (:old state)]
+                            (run/time-stage! stages :write-check-ms #(let [started (System/nanoTime)]
+                                                                       {:matches? (and (or (and (not fresh) (nil? baseline-command))
+                                                                                           (and baseline-command (= baseline-command (:baseline-command old))))
+                                                                                       (or (not guard-root) (:guarded? old))
+                                                                                       (guard/write-hashes-match? (or guard-root (:root cache) ".") (:write-hashes old))
+                                                                                       (guard/created-folders-exist? (or guard-root (:root cache) ".") (:created-folders old)))
+                                                                        :ms (Math/round (/ (- (System/nanoTime) started) 1e6))})))
+              old (when (:matches? write-check) (:old state))
+              reused? (some? old)
+              never-entered (when guard-root (guard/skipped-dirs guard-root cache-root))
+              loop-git-ignored (when (and loop? guard-root (not reused?)) (run/time-stage! stages :git-ignored-ms #(git/ignored-paths guard-root)))
+              before-baseline (when (and guard-root (or reused? (not loop?))) (run/time-stage! stages :guard-snapshot-ms #(guard/snapshot guard-root (into never-entered (:folders guard/editor-files)))))
+              _ (if reused?
+                  (println (str "Baseline: reused the record of " (counted (get-in old [:covered :test-count]) "test") "."))
+                  (println (str "Baseline: " (counted (count (run/test-vars-of test-nss)) "test") " in "
+                                (counted (count test-nss) "namespace")
+                                (when (< 1 (count targets)) (str ", for " (str/join ", " (keys targets))))
+                                ", to record which tests call each function …")))
+              _ (flush)
+              record-targets (when-not reused? (run/time-stage! stages :record-targets-ms #(mapv (fn [n] [n (mapv str (keys (ns-interns n)))]) (or baseline-targets (keys targets)))))
+              {:keys [ms retry-note]
+               :as baseline} (or old (if loop?
+                                       (worker-baseline record-targets test-nss (assoc options ::baseline-guard-check! #(when guard-root (reset! worker-guard (run/time-stage! stages :guard-start-ms (fn [] (baseline-guard guard-root never-entered loop-git-ignored @worker-before (:old state) false true)))))) (::baseline-workers options)
+                                                        #(when guard-root (reset! worker-before (run/time-stage! stages :guard-snapshot-ms (fn [] (guard/snapshot guard-root (guard/with-ignored never-entered loop-git-ignored))))))
+                                                        #(when state (cache/baseline-timing-hints cache-root (:inputs state))))
+                                       (run/baseline (into {} record-targets) test-nss options)))
+              before-baseline (or before-baseline @worker-before)
+              git-ignored (when before-baseline (if (and loop? (not reused?)) loop-git-ignored (run/time-stage! stages :git-ignored-ms #(git/ignored-paths guard-root))))
+              _ (when (and before-baseline (nil? git-ignored)) (println guard/no-git-note))
+              file-guard (if (and loop? (not reused?)) @worker-guard
+                             (when before-baseline (run/time-stage! stages :guard-start-ms #(baseline-guard guard-root never-entered git-ignored before-baseline (:old state) reused? false))))
+              baseline (assoc baseline :write-hashes (:hashes file-guard {})
+                              :created-folders (:created-folders file-guard #{})
+                              :guarded? (some? file-guard)
+                              :baseline-command baseline-command)
+              _ (when (and state (not reused?)) (run/time-stage! stages :cache-write-ms #(cache/write-baseline! (:file state) (:inputs state) (dissoc baseline :baseline-stages :baseline-recording-stages))))
+              baseline-ms (Math/round (/ (- (System/nanoTime) baseline-start) 1e6))
+              _ (when retry-note (println retry-note))
+              _ (when-not reused?
+                  (println (String/format Locale/ROOT "Baseline passed in %.1f s." (to-array [(/ baseline-ms 1000.0)])))
+                  (when-not (:note baseline)
+                    (some-> (run/capture-warning (:captured-functions baseline)) println))
+                  (report/print-test-times (run/test-namespace-ms (get-in baseline [:covered :test-ms])) ms))]
+          (cond-> (assoc baseline :guard file-guard :baseline-ms baseline-ms :baseline-reused? reused?
+                         :baseline-stages (run/stage-times (merge-with + @stages (:baseline-stages baseline)) baseline-ms))
+            (seq (:baseline-recording-stages baseline)) (assoc :baseline-recording-stages (run/stage-times (:baseline-recording-stages baseline) (long (get-in baseline [:baseline-stages :recording-ms]))))
+            write-check (assoc :baseline-write-check-ms (:ms write-check))))))))
 
 (defn- write-target-report
   "Write the final EDN report and page of one target to the requested paths."
-  [summary {:keys [report html in-child? lock-ms]}]
+  [summary {:keys [report html in-child? lock-ms resource-locks]}]
   (when report
     (spit report (with-out-str (pprint/pprint (cond-> summary
                                                 (some? lock-ms) (assoc :lock-ms lock-ms)
+                                                resource-locks (assoc :resource-locks resource-locks)
                                                 in-child? (assoc :page-context (:page-context (meta summary)))))))
     (println (str "Report written to " report)))
   (when html
@@ -396,6 +453,17 @@
                                                             :test-nss (:tests summary)
                                                             :since (:since summary)})))
     (println (str "HTML report written to " html))))
+
+(defn- baseline-failure-report! [e target test-nss options]
+  (let [summary (merge (report/summarize {:stopped (ex-message e)})
+                       {:target target
+                        :tests test-nss
+                        :exit 2
+                        :stop-reason :baseline-failed
+                        :baseline-failure (ex-message e)}
+                       (select-keys (ex-data e) [:baseline-stages :baseline-failed-work-ms :resource-locks :baseline-resource-locks]))]
+    (write-target-report summary options)
+    summary))
 
 (defn- with-jvm
   [summary start]
@@ -439,7 +507,10 @@
          :as baseline}
         (when baseline?
           (or baseline-result
-              (shared-baseline {target def-names} test-nss options)))
+              (try (shared-baseline {target def-names} test-nss options)
+                   (catch Exception e
+                     (baseline-failure-report! e target test-nss options)
+                     (throw e)))))
         covered (when covered (run/target-coverage covered target))
         file-guard (some-> (:guard baseline) guard/reference)
         timeout-ms (when ms (or timeout (run/default-timeout-ms ms)))
@@ -505,7 +576,7 @@
                       (some? load-ms) (assoc :load-ms load-ms)
                       (some? test-load-ms) (assoc :test-load-ms test-load-ms)
                       ; a target whose outcomes all come from the cache still ran beside the shared baseline
-                      (or baseline baseline-result) (merge (select-keys (or baseline baseline-result) [:baseline-ms :baseline-reused? :baseline-write-check-ms :baseline-stages :baseline-recording-stages :baseline-job-times :baseline-worker-times :baseline-transport-times :baseline-timing-hints? :capture-provenance :captured-functions])))
+                      (or baseline baseline-result) (merge (select-keys (or baseline baseline-result) [:baseline-ms :baseline-reused? :baseline-write-check-ms :baseline-stages :baseline-recording-stages :baseline-failed-work-ms :baseline-job-times :baseline-worker-times :baseline-resource-locks :baseline-transport-times :baseline-timing-hints? :capture-provenance :captured-functions])))
                     (assoc :target target :tests test-nss :since since :exit (report/exit-code summary) :restarts []
                            :test-namespace-ms (run/test-namespace-ms (:test-ms covered))
                            :prepare-ms prepare-ms))
@@ -580,12 +651,16 @@
   (if (::folder-lock options)
     (f options)
     (lock/with-folder (or (::folder options) (lock/project-folder)) (:folder-lock options) (boolean (:until-exit? options))
-      #(f (assoc options ::folder-lock % :folder-lock (:identity %) :lock-ms (:ms %))))))
+      (fn [folder]
+        (lock/with-resources (cond-> (select-keys options [:cores :core-wait-ms :machine-wait-ms :until-exit?])
+                               (:folder-lock options) (assoc :inherited (or (:core-paths options) [])))
+          #(f (assoc options ::folder-lock folder :folder-lock (:identity folder) :lock-ms (:ms folder)
+                     :core-paths (:core-paths %) :resource-locks (:resource-locks %))))))))
 
 (defn- finish-run
   "Write the combined report when requested, print the totals, and return the run's exit code."
-  [summaries report started one-target? lock-ms]
-  (let [summary (assoc (report/run-summary summaries started) :lock-ms lock-ms)]
+  [summaries report started one-target? lock-ms resource-locks]
+  (let [summary (assoc (report/run-summary summaries started) :lock-ms lock-ms :resource-locks resource-locks)]
     (when report
       (spit report (with-out-str (pprint/pprint summary)))
       (println (str "Report written to " report)))
@@ -658,9 +733,16 @@
                              targets files)
                   _ (doseq [job jobs] (some-> job :prepared :message println))
                   baseline-result (when (some (comp :baseline? :prepared) jobs)
-                                    (shared-baseline (into (array-map) (map (fn [{:keys [target prepared]}]
-                                                                              [target (:def-names prepared)])) jobs)
-                                                     test-nss (assoc options :guard-root guard-root)))
+                                    (try
+                                      (shared-baseline (into (array-map) (map (fn [{:keys [target prepared]}]
+                                                                                [target (:def-names prepared)])) jobs)
+                                                       test-nss (assoc options :guard-root guard-root))
+                                      (catch Exception e
+                                        (let [summaries (mapv (fn [{:keys [target options]}]
+                                                                [target (baseline-failure-report! e target test-nss options)]) jobs)]
+                                          (when combined-report
+                                            (spit combined-report (with-out-str (pprint/pprint (assoc (report/run-summary summaries started) :exit 2 :lock-ms (:lock-ms options) :resource-locks (:resource-locks options)))))))
+                                        (throw e))))
                   setup-ms (:duration-ms (report/with-duration {} started))
                   handoff-guard (atom (:guard baseline-result))
                   summaries (loop [[{:keys [target file source prepared]
@@ -720,7 +802,7 @@
           ;; the file guard of a later target that goes on in a new JVM.
               (doseq [[_ summary] summaries]
                 (write-target-report summary (:output-options (meta summary))))
-              (finish-run summaries combined-report started one-target? (:lock-ms options)))))))))
+              (finish-run summaries combined-report started one-target? (:lock-ms options) (:resource-locks options)))))))))
 
 ;; One JVM for each target
 
@@ -820,14 +902,14 @@
   [[exit-wait-ms]] after the child ended, the run goes on without the rest of it. A JVM that
   cannot start stops the run with a setup error. When this JVM ends first, such as on Ctrl-C, the
   child ends with it."
-  [{:keys [java jvm-options classpath dir cache-dir baseline-targets baseline-command folder-lock]} args ^File report]
+  [{:keys [java jvm-options classpath dir cache-dir baseline-targets baseline-command folder-lock core-paths]} args ^File report]
   (let [command (concat [java] jvm-options encoding-options child-options
                         (when cache-dir [(str "-Dmutacio.cache-dir=" (.getCanonicalPath (io/file cache-dir)))])
                         (when baseline-targets [(str "-Dmutacio.baseline-targets=" (pr-str baseline-targets))])
                         (when baseline-command [(str "-Dmutacio.baseline-command=" baseline-command)])
-                        (if folder-lock
-                          [(str "-Dmutacio.folder-lock=" (pr-str folder-lock))]
-                          [(str "-Dmutacio.lock-dir=" (.getCanonicalPath (lock/lock-dir)))])
+                        [(str "-Dmutacio.lock-dir=" (.getCanonicalPath (lock/lock-dir)))]
+                        (when folder-lock [(str "-Dmutacio.folder-lock=" (pr-str folder-lock))
+                                           (str "-Dmutacio.core-paths=" (pr-str (or core-paths [])))])
                         ["-cp" classpath "clojure.main" "-m" "mutacio.main"]
                         args)
         process (try
@@ -909,7 +991,8 @@
     (when (and (.exists report-file) (not (.delete report-file)))
       (throw (error/setup-error (str "Could not delete the report of an earlier run, " report-file "."))))
     (let [{:keys [exit ended?]} (run-child (assoc jvm :cache-dir cache-dir :baseline-targets (:baseline-targets options)
-                                                  :baseline-command (:baseline-command options) :folder-lock (:folder-lock options))
+                                                  :baseline-command (:baseline-command options) :folder-lock (:folder-lock options)
+                                                  :core-paths (:core-paths options))
                                            (child-args target test-nss options (.getAbsolutePath report-file))
                                            report-file)
           result (read-report report-file)
@@ -1028,7 +1111,7 @@
           (write-target-report summary (assoc options
                                               :report (output-file (:report options) target ".edn" one-target?)
                                               :html (output-file (:html options) target ".html" one-target?))))
-        (finish-run summaries combined-report started one-target? (:lock-ms options))))))
+        (finish-run summaries combined-report started one-target? (:lock-ms options) (:resource-locks options))))))
 
 (def ^:private default-test-dirs ["test"])
 
@@ -1287,7 +1370,9 @@
                            test-nss (run-test-namespaces (assoc options ::tests-selected? tests-selected?))
                            run-options {::folder-lock (::folder-lock jvm)
                                         :folder-lock (:folder-lock jvm)
+                                        :core-paths (:core-paths jvm)
                                         :lock-ms (:lock-ms jvm)
+                                        :resource-locks (:resource-locks jvm)
                                         :defs (:def options)
                                         :defs-by-target defs-by-target
                                         :since (:since options)
@@ -1311,14 +1396,20 @@
        (println (if (::error/setup (ex-data e)) (ex-message e) (str "The run failed: " e)))
        2))))
 
+(defn- command-jvm
+  "Read the private child handoff and command settings from JVM properties."
+  []
+  {:until-exit? true
+   :folder-lock (some-> (System/getProperty "mutacio.folder-lock") edn/read-string)
+   :core-paths (some-> (System/getProperty "mutacio.core-paths") edn/read-string)
+   :in-child? (Boolean/getBoolean "mutacio.child")
+   :tests-selected? (Boolean/getBoolean "mutacio.tests-selected")
+   :baseline-command (System/getProperty "mutacio.baseline-command")
+   :baseline-targets (some-> (System/getProperty "mutacio.baseline-targets") edn/read-string)})
+
 (defn -main
   "Run the command line `args` as [[run-cli]] does, and exit with its code."
   {:mutate/skip "it exits the JVM, so no test calls it, and run-cli holds what it does"}
   [& args]
   (System/exit (run-cli args apply/applied-file (System/getProperty "mutacio.cache-dir" cache/default-dir)
-                        {:until-exit? true
-                         :folder-lock (some-> (System/getProperty "mutacio.folder-lock") edn/read-string)
-                         :in-child? (Boolean/getBoolean "mutacio.child")
-                         :tests-selected? (Boolean/getBoolean "mutacio.tests-selected")
-                         :baseline-command (System/getProperty "mutacio.baseline-command")
-                         :baseline-targets (some-> (System/getProperty "mutacio.baseline-targets") edn/read-string)})))
+                        (command-jvm))))

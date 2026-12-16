@@ -6,7 +6,7 @@ labels: ["run"]
 milestone: m-0
 dependencies: []
 created_date: "2026-12-03"
-updated_date: "2026-12-11"
+updated_date: "2026-12-16"
 references: []
 ---
 
@@ -55,22 +55,22 @@ JVMs remain private to a run.
 
 - [x] A second run, `--apply` and `--restore` fail before project or cache work in the same canonical folder. Separate
       worktrees can run together. A read-only project works with locks outside it.
-- [ ] Suspend a child, kill its parent, start a second command, then resume the child. The folder remains unavailable
+- [x] Suspend a child, kill its parent, start a second command, then resume the child. The folder remains unavailable
       until all original processes end, for baseline workers and `--jvm-per-target` children.
-- [ ] Same-JVM and cross-process contention see held locks as taken. Never open a second channel that can release a held
+- [x] Same-JVM and cross-process contention see held locks as taken. Never open a second channel that can release a held
       lock. Two runs in different folders in one JVM can share a counted machine lock.
-- [ ] One-core worker startup has no deadlock. Two runs on two cores do not each retain partial allocations while
+- [x] One-core worker startup has no deadlock. Two runs on two cores do not each retain partial allocations while
       waiting.
-- [ ] Bounded waits keep lock time outside start, load and test deadlines. Baseline workers count toward the shared
+- [x] Bounded waits keep lock time outside start, load and test deadlines. Baseline workers count toward the shared
       budget.
-- [ ] A no-core-lock main or baseline worker still blocks an exclusive retry. A process starting during that retry
+- [x] A no-core-lock main or baseline worker still blocks an exclusive retry. A process starting during that retry
       waits. If shared access remains unavailable at its deadline, setup stops with exit 2.
-- [ ] Another run requests exclusive access during baseline-worker shutdown and during exact reuse. Main retains its
+- [x] Another run requests exclusive access during baseline-worker shutdown and during exact reuse. Main retains its
       serial share and shared access until its plan checks and mutants end. Exact reuse starts no worker.
 - [ ] Later exclusive retry releases shared access first. Failure to obtain exclusive access leaves an uncached timeout
       and exit 2.
-- [ ] Two runs accept only their own authenticated identities and end only their own processes.
-- [ ] Record folder/core/machine wait and acquisition times in whole milliseconds in reports. Test supported local file
+- [x] Two runs accept only their own authenticated identities and end only their own processes.
+- [x] Record folder/core/machine wait and acquisition times in whole milliseconds in reports. Test supported local file
       locks, per-host separation and configured lock folders.
 
 ### Changes 2026-12-11
@@ -83,6 +83,63 @@ parallel mutants. MC-0105 needs the first two parts. It does not wait for MC-007
 in the core budget and parent-death liveness tests. The original review cases remain below.
 
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation notes, 2026-12-16
+
+Implemented part 2 and baseline-child liveness. Main keeps its own core share and shared machine access through the
+whole command, including exact reuse, worker shutdown, serial plan checks and mutants. Each worker reserves additional
+cores in one probe. No partial allocation is kept while waiting. After a bounded core wait, work may proceed without a
+core lock and reports that fallback. Shared machine access remains required and its failed wait stops setup with exit 2.
+Core and machine waits default to 10000 ms and have separate report fields. Programmatic limits make tests short.
+
+Core reservations use a shared lease after an exclusive probe. Only the owning child joins that lease. It survives
+parent death, as folder liveness already does. All files use the existing per-JVM channel registry and the configured
+per-host lock directory. Per-target and replacement children now receive that resolved directory too; inheriting only
+the folder identity was insufficient for shared machine locks. Main and worker reservations are held independently.
+Exact reuse starts no worker. No `--jobs auto`, worker sharing or exclusive retry was added. Part 3 stays open.
+
+Verification: isolated in-JVM tests cover counted holders, exclusive probes, one-core fallback, two-core requests,
+allocation errors, deadline boundaries, required machine access and retained main ownership through worker shutdown and
+exact reuse. A real file-lock child tests cross-process core contention and shared machine access. A suspended baseline
+child test uses STOP, parent death and CONT; this socket test must run outside the sandbox. Thirty-five hand-selected
+faults each failed their named fast test and were undone, with source restoration checked. Final checks:
+`clojure -M:test` ran 935 tests and 4,125 assertions. Its 10 failures and 16 errors are confined to socket-dependent
+tests blocked by the sandbox's loopback bind denial (`Operation not permitted`); those cases need an outside-sandbox
+run. The in-JVM, file-lock and other tests passed. `clojure -M:cljfmt check src test test-projects` passed.
+`clojure -M:clj-kondo --lint src test test-projects` reported zero errors and warnings.
+`npm exec --yes prettier@3.9.9 -- --check "**/*.md"` passed. No local mutation check was run; CI runs it.
+
+### Review fixes, 2026-12-16
+
+Verified all three review findings. Added an exclusive `cores.lock` gate around each allocation probe and its switch to
+shared leases. A busy gate uses the bounded core wait; a lost switch releases that core and continues. No gate stays
+held while waiting or running. The per-JVM registry still opens each held file once.
+
+Per-target and stuck-mutant replacement children now receive and join the parent's serial core paths beside its folder
+identity. They keep their own shared machine access and retain the core until process exit, including after parent
+death. An empty inherited list neither allocates nor waits for a core and emits no second fallback message. Baseline
+workers retain their extra reservation acquired by main.
+
+Queue-driver reply waits start after synchronous sends and drain before the next synchronous command. Real workers keep
+deadlines from dispatch and the shared load deadline. Updated the reply-wait docstring and the reference.
+
+Tests force another probe into the lock-switch gap in this JVM and across processes, cover busy-gate fallback and
+lost-switch cleanup, and check inherited and empty reservations. The existing parent-death process test now checks core
+retention too. Fake-clock queue tests make loads, jobs and stops exceed their reply allowance. Main tests already use
+private lock folders; socket-worker project tests use private folders and short waits. The file-lock child helper now
+passes the configured lock directory. No new skip marker was added.
+
+Verification: the changed namespaces passed 352 tests and 1,745 assertions with four cores and one runner reservation.
+The full suite used the same setup and ran 947 tests and 4,193 assertions. Its 10 failures and 16 errors are confined to
+23 socket-dependent tests blocked by the sandbox's loopback denial (`Operation not permitted`). File-lock process tests
+passed, including the forced switch gap and child core retention after parent death. The full-suite output had no
+unexpected core fallback message. Each of 29 hand-selected faults failed its named fast test; source bytes stayed
+unchanged. No new skip marker was added. No local mutation check was run. Cljfmt and clj-kondo passed with no lint
+warnings. Checks ran sequentially through `nice`; the sandbox denied its priority change but allowed the commands to
+run.
+
+Outside the sandbox, with real sockets and worker JVMs, the full suite passed: 947 tests, 4,272 assertions, no failures
+or errors. Formatting, lint and the Markdown check passed too.
 
 ## History before 2026-12-11
 
@@ -158,7 +215,7 @@ permitted simulation instead of SIGSTOP: a real child JVM holds shared liveness 
 killing its parent, a second command fails; after the child ends, a command succeeds. This exercises the rule future
 baseline workers must also use. Existing per-target and stuck-mutant child tests check the current child paths.
 
-Parts 2 and 3 remain open: core and shared machine locks, then exclusive retry. No `--jobs` option is added here.
+Part 1 shipped here. The 2026-12-16 notes above cover part 2; part 3 remains open. No `--jobs` option is added here.
 
 Verification: `clojure -M:test` passed with 715 tests and 2,927 assertions.
 `clojure -M:cljfmt check src test test-projects` passed.

@@ -2557,3 +2557,77 @@
   (is (= 1400 (:ms (run/merge-baselines merge-inventory merge-jobs (accepted-jobs)
                                         {:baseline-timeout 1401
                                          :timeout-ms 1000})))))
+
+(deftest baseline-failed-work-is-separate-from-the-accepted-attempt
+  (let [attempts (atom []) replies (atom [{:outcome :failed
+                                           :ms 900
+                                           :output "first failed"}
+                                          {:outcome :passed
+                                           :ms 900
+                                           :tests {}
+                                           :recorded #{}
+                                           :reached-outside #{}
+                                           :hooked? false
+                                           :test-count 0
+                                           :test-ms {}}])]
+    (with-redefs-fn {#'run/timed (fn [f] (f))
+                     #'run/coverage (fn [_ _ limit] (swap! attempts conj limit)
+                                      (let [reply (first @replies)] (swap! replies next) reply))}
+      #(let [result (run/baseline {} [] {:timeout 1000})]
+         (is (= [1000 1000] @attempts))
+         (is (= 900 (:ms result)))
+         (is (= 900 (:baseline-failed-work-ms result)))
+         (is (string? (:retry-note result)))))))
+
+(deftest baseline-plain-fallback-keeps-both-failed-attempt-times
+  (with-redefs-fn {#'run/timed (fn [f] (f))
+                   #'run/coverage (fn [& _] {:outcome :failed
+                                             :ms 7
+                                             :output "recording failed"
+                                             :test-count 0})
+                   #'run/run-job (fn [_ limit _] (is (= 13 limit)) {:outcome :passed
+                                                                    :ms 3
+                                                                    :test-ms {}})}
+    #(let [result (run/baseline {} [] {:baseline-timeout 13})]
+       (is (= 3 (:ms result))) (is (= 14 (:baseline-failed-work-ms result)))
+       (is (= #{} (get-in result [:covered :recorded]))) (is (string? (:note result))))))
+
+(deftest failed-plain-work-has-timings-but-no-accepted-record
+  (doseq [outcome [:failed :timeout]]
+    (with-redefs-fn {#'run/timed (fn [f] (f))
+                     #'run/coverage (fn [& _] {:outcome :failed
+                                               :ms 7
+                                               :output "recording failed"
+                                               :test-count 0})
+                     #'run/run-job (fn [& _] {:outcome outcome
+                                              :ms 3
+                                              :output "plain failed"})}
+      #(let [error (try (run/baseline {} [] {:baseline-timeout 13}) nil (catch clojure.lang.ExceptionInfo e e))]
+         (is (some? error)) (is (= 17 (:baseline-failed-work-ms (ex-data error))))
+         (is (not (contains? (ex-data error) :ms)))))))
+
+(deftest stuck-attempt-and-default-timeout-stop-without-another-attempt
+  (doseq [[outcome stuck? options] [[:timeout false {}] [:failed true {:timeout 13}] [:timeout true {:baseline-timeout 13}]]]
+    (let [calls (atom 0)]
+      (with-redefs-fn {#'run/timed (fn [f] (f))
+                       #'run/coverage (fn [& _] (swap! calls inc) {:outcome outcome
+                                                                   :ms 7
+                                                                   :output "failed"})
+                       #'run/stuck? (constantly stuck?)}
+        #(let [error (try (run/baseline {} [] options) nil (catch clojure.lang.ExceptionInfo e e))]
+           (is (some? error)) (is (= 1 @calls))
+           (is (= 7 (:baseline-failed-work-ms (ex-data error)))))))))
+
+(deftest failure-times-add-nested-phases-and-keep-the-cause
+  (let [cause (ex-info "setup failed" {:baseline-stages {:load-ms 2
+                                                         :jobs-ms 3}
+                                       :kept true})
+        error (try (run/with-failure-times (atom {:load-ms 4.9
+                                                  :stop-ms 1.9}) #(throw cause)) nil
+                   (catch clojure.lang.ExceptionInfo e e))]
+    (is (= {:load-ms 6
+            :jobs-ms 3
+            :stop-ms 1} (:baseline-stages (ex-data error))))
+    (is (true? (:kept (ex-data error))))
+    (is (identical? cause (ex-cause error)))
+    (is (= :passed (run/with-failure-times (atom {}) (constantly :passed))))))

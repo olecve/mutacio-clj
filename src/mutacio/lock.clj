@@ -1,5 +1,5 @@
 (ns mutacio.lock
-  "Keep commands in one canonical project folder apart, including children after their parent ends."
+  "Hold folder, core and machine locks across commands and their children."
   (:require
    [clojure.java.io :as io]
    [mutacio.error :as error])
@@ -72,7 +72,7 @@
       (if (> holders 1)
         (swap! registry update-in [path :holders] dec)
         (try
-          (.release ^FileLock (:lock entry))
+          (when-let [held (:lock entry)] (.release ^FileLock held))
           (finally
             (.close ^FileChannel (:channel entry))
             (swap! registry dissoc path)))))))
@@ -81,9 +81,10 @@
   (locking registry
     (let [{:keys [channel lock]} (get @registry path)]
       (.release ^FileLock lock)
-      (if-let [held (.tryLock ^FileChannel channel 0 Long/MAX_VALUE true)]
+      (swap! registry assoc-in [path :lock] nil)
+      (when-let [held (.tryLock ^FileChannel channel 0 Long/MAX_VALUE true)]
         (swap! registry update path assoc :lock held :shared? true)
-        (throw (error/setup-error "Could not take shared folder liveness."))))))
+        path))))
 
 (defn- write-token! [path token]
   (locking registry
@@ -124,7 +125,8 @@
       (let [identity (assoc identity :token (str (UUID/randomUUID)))]
         (write-token! owner (:token identity))
         ;; The owner lock excludes a new command while the liveness lock changes to shared.
-        (share-liveness! liveness)
+        (when-not (share-liveness! liveness)
+          (throw (error/setup-error "Could not take shared folder liveness.")))
         identity)
       (catch Throwable e
         (release-file! liveness)
@@ -185,3 +187,83 @@
   ([folder identity f] (with-folder folder identity false f))
   ([folder identity until-exit? f]
    (with-folder* folder identity until-exit? f)))
+
+(def ^:dynamic *wait-ms* 10000)
+(def ^:dynamic *poll-ms* 20)
+
+(defn- nano-time [] (System/nanoTime))
+(defn- pause! [ms] (Thread/sleep (long ms)))
+
+(defn- wait-for!
+  [acquire! wait-ms]
+  (let [started (nano-time)
+        until (+ started (* 1000000 wait-ms))]
+    (loop []
+      (if-let [held (acquire!)]
+        {:held held
+         :ms (long (/ (- (nano-time) started) 1e6))}
+        (let [left (long (/ (- until (nano-time)) 1e6))]
+          (if (pos? left)
+            (do (pause! (min *poll-ms* left)) (recur))
+            {:ms (long (/ (- (nano-time) started) 1e6))}))))))
+
+(defn- core-files [cores]
+  (mapv #(.getCanonicalPath (io/file (lock-dir) (str "core-" % ".lock"))) (range cores)))
+
+(defn- take-cores! [paths n]
+  (locking registry
+    (let [gate (.getCanonicalPath (io/file (lock-dir) "cores.lock"))]
+      (when (take-file! gate false)
+        (let [held (atom [])]
+          (try
+            (doseq [path paths :while (< (count @held) n)]
+              (when (take-file! path false)
+                (swap! held conj path)
+                ;; The gate excludes other allocators while a child-safe lease changes to shared.
+                (when-not (share-liveness! path)
+                  (release-file! path)
+                  (swap! held pop))))
+            (not-empty @held)
+            (catch Throwable e
+              (run! release-file! @held)
+              (throw e))
+            (finally (release-file! gate))))))))
+
+(defn with-resources
+  "Hold shared machine access and up to `shares` core reservations while calling `f`.
+
+  Take all available cores in one probe. Wait only when none are free, without holding a partial
+  allocation. A child joins its parent's reservations through `:inherited` before it loads code."
+  [{:keys [shares cores core-wait-ms machine-wait-ms inherited until-exit?]
+    :or {shares 1
+         cores (.availableProcessors (Runtime/getRuntime))}} f]
+  (let [times (atom {})
+        machine (.getCanonicalPath (io/file (lock-dir) "machine.lock"))
+        machine-result (wait-for! #(take-file! machine true) (or machine-wait-ms *wait-ms*))]
+    (swap! times assoc :machine-wait-ms (:ms machine-result))
+    (when-not (:held machine-result)
+      (throw (ex-info "Shared machine access timed out before setup. Wait for the other run."
+                      {::error/setup true
+                       :resource-locks @times})))
+    (try
+      (let [result (if inherited
+                     (let [started (nano-time) held (atom [])]
+                       (try
+                         (doseq [path inherited]
+                           (when-not (take-file! path true)
+                             (throw (error/setup-error "The worker core reservation is unavailable.")))
+                           (swap! held conj path))
+                         {:held @held
+                          :ms (long (/ (- (nano-time) started) 1e6))}
+                         (catch Throwable e (run! release-file! @held) (throw e))))
+                     (wait-for! #(take-cores! (core-files cores) shares) (or core-wait-ms *wait-ms*)))
+            paths (:held result [])]
+        (swap! times assoc :core-wait-ms (:ms result) :core-count (count paths) :core-fallback? (empty? paths))
+        (try
+          (when (and (empty? paths) (nil? inherited)) (println "No core lock became available; continuing without a core lock."))
+          (f {:core-paths paths
+              :resource-locks @times})
+          (finally (when-not until-exit? (run! release-file! paths)))))
+      (catch Exception e
+        (throw (ex-info (ex-message e) (assoc (ex-data e) :resource-locks @times) e)))
+      (finally (when-not until-exit? (release-file! machine))))))

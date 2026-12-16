@@ -49,6 +49,24 @@ clojure -M:test:mutate
 Only one mutacio command can use a project folder at a time, including `--apply` and `--restore`. A second command stops
 with exit code 2. Wait for the run and its children to end, or use another worktree to run in parallel.
 
+Runs in different folders share core reservations and a shared machine lock. Main keeps one share through setup, exact
+baseline reuse, worker shutdown and all later tests. Each baseline worker takes an extra share. Core acquisition takes
+available shares together and keeps no partial allocation while waiting. A short exclusive gate keeps simultaneous
+allocators apart during the probe and the switch to shared leases. The gate is released before a wait or any work. After
+a bounded core wait, the command can print `No core lock became available; continuing without a core lock.` It still
+needs shared machine access. If that wait expires, it stops with exit 2 and
+`Shared machine access timed out before setup. Wait for the other run.` The reference lists the
+[resource reports and library limits](reference.md#reports). The EDN `:resource-locks` and `:baseline-resource-locks`
+maps keep core and machine wait times apart from test work. Worker acquisition times appear as `:resource-waits` in
+`:baseline-worker-times`. All times are whole milliseconds. No new command line option is added.
+
+A suspended baseline child keeps the folder unavailable after its parent dies, until that child ends. Workers also keep
+shared machine access without a core reservation. Per-target children and stuck-mutant replacements join their parent's
+serial core reservation and take shared machine access themselves. They keep the reservation until they end, also after
+parent death. A parent with no core passes an empty list, so these children do not wait for or allocate a core and do
+not repeat its fallback message. A baseline worker still takes an extra share. Children use their parent's configured
+lock directory. Exclusive machine access for mutant timeout retries remains deferred.
+
 To name one definition directly, use a qualified name:
 
 ```bash
@@ -95,6 +113,15 @@ mutate-source  .................................  33/33 killed  [33/33]
 
 . killed  S survived  N no coverage  T timed out  U did not compile
 ```
+
+A failed, missing, stuck or timed-out baseline job stops setup with exit 2, stops every baseline worker, writes no
+reusable baseline and runs no mutants. It never counts as caught. A requested EDN report records
+`:stop-reason :baseline-failed`, `:baseline-failure`, the failed work and phase times. Each attempt gets the full
+`--baseline-timeout` limit, with the existing `--timeout` fallback and 600000 ms default. An interruptible explicit
+recording timeout can retry; a default-limit timeout or stuck attempt stops setup. Worker supervision adds 10000 ms per
+attempt, apart from bounded lock waits, dump collection and shutdown. Worker logs identify the phase, job, slot,
+generation and exit code when available. The report's `:baseline-failed-work-ms` and each job's `:failed-work-ms` stay
+separate from accepted times. They do not change mutant limits or enter the cache.
 
 First the baseline: the tests run once without a planted bug, and the run records which tests call each function. Then
 each function gets a line with a mark for each planted bug as it runs, and its counts when it ends. `[33/33]` is how far

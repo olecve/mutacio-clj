@@ -13,7 +13,9 @@
          :input-fingerprint (worker/input-fingerprint [] [] {:timeout nil
                                                              :all-tests false
                                                              :show-test-output false})}
-        {:cache-dir control
+        {:core-wait-ms 50
+         :machine-wait-ms 100
+         :cache-dir control
          :load-wait-ms 8000
          :stop-wait-ms 1000
          :command-wait-ms 5000
