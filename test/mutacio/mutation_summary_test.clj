@@ -108,3 +108,28 @@
                                                   :worker-stop-ms 15}})]
     (is (str/includes? output "| Worker start | Worker load | Dispatch | State | Worker stop |"))
     (is (str/includes? output "| 11 ms | 12 ms | 13 ms | 14 ms | 15 ms |"))))
+
+(deftest timing-table-keeps-socket-work-apart-from-startup-wall-time
+  (let [output (summary-output {:target 'app.core
+                                :baseline-stages {:worker-connect-ms 21
+                                                  :worker-auth-ms 22
+                                                  :worker-shutdown-ms 23
+                                                  :worker-dump-ms 24}
+                                :baseline-transport-times {:write-ms 31
+                                                           :parse-ms 32
+                                                           :write-bytes 100
+                                                           :read-bytes 200}
+                                :baseline-worker-times [{:worker 1
+                                                         :generation 1
+                                                         :lock-ms 40
+                                                         :load-ms 41
+                                                         :transport-times {:write-ms 42
+                                                                           :parse-ms 43
+                                                                           :write-bytes 200
+                                                                           :read-bytes 100}}]})]
+    (is (str/includes? output "| Worker connect | Worker auth | Worker shutdown | Worker dump |"))
+    (is (str/includes? output "| 21 ms | 22 ms | 23 ms | 24 ms |"))
+    (is (str/includes? output "### Baseline sockets (work)"))
+    (is (str/includes? output "| `app.core` | main |  |  | 31 ms | 32 ms | 100 | 200 |"))
+    (is (str/includes? output "| `app.core` | worker 1/1 | 40 ms | 41 ms | 42 ms | 43 ms | 200 | 100 |"))
+    (is (str/includes? output "Do not add these to baseline wall time"))))

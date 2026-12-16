@@ -14,6 +14,10 @@
 (defn- load! [targets test-nss]
   (run/with-instrument-recording #(do (run! require (map first targets)) (run! require test-nss))))
 
+(defn- record-data [record]
+  (-> (select-keys record [:ms :note :retry-note :captured-functions :baseline-stages :baseline-recording-stages])
+      (assoc :covered (select-keys (:covered record) [:tests :recorded :reached-outside :hooked? :test-count :test-ms]))))
+
 (defn step
   "Handle one command and return the next worker state.
 
@@ -27,9 +31,10 @@
       :init (do
               (when-not (= :new (:phase state)) (throw (error/setup-error "Baseline worker already initialized.")))
               (try
-                (load! targets test-nss)
-                (when-not (= (:input-fingerprint identity) (input-fingerprint targets test-nss options)) (throw (error/setup-error "Baseline worker inputs changed during loading.")))
-                (reply! :loaded {})
+                (let [started (System/nanoTime)]
+                  (load! targets test-nss)
+                  (when-not (= (:input-fingerprint identity) (input-fingerprint targets test-nss options)) (throw (error/setup-error "Baseline worker inputs changed during loading.")))
+                  (reply! :loaded {:load-ms (long (/ (- (System/nanoTime) started) 1e6))}))
                 (assoc state :phase :loaded :targets targets :test-nss test-nss :options options)
                 (catch Exception e (reply! :loaded {:failure (ex-message e)}) (assoc state :phase :failed))))
       :snapshot (do (when-not (= :loaded (:phase state)) (throw (error/setup-error "Baseline snapshot arrived before loading."))) (assoc state :phase :ready-for-baseline-job))
@@ -42,7 +47,7 @@
                                                                                                                                      :attempt %})
                                                                                        run/*show-test-output* (boolean (get-in state [:options :show-test-output]))] (run/baseline (into {} (:targets state)) job (:options state)))))]
                             (reply! :job-completed {:job-id job-id
-                                                    :record record
+                                                    :record (record-data record)
                                                     :work-ms (long (/ (- (System/nanoTime) started) 1e6))})
                             (update state :completed (fnil conj #{}) job-id))
                           (catch Exception e (reply! :job-completed {:job-id job-id
