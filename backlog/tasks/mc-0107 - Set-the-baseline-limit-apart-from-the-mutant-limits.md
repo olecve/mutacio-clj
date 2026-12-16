@@ -1,11 +1,11 @@
 ---
 id: MC-0107
 title: "Set the baseline limit apart from the mutant limits"
-status: Review
+status: Done
 labels: ["run", "cli"]
 created_date: "2026-12-15"
 updated_date: "2026-12-15"
-references: []
+references: ["https://github.com/olecve/mutacio-clj/pull/59"]
 ---
 
 ## Description
