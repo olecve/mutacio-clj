@@ -15,7 +15,7 @@
   (run/with-instrument-recording #(do (run! require (map first targets)) (run! require test-nss))))
 
 (defn- record-data [record]
-  (-> (select-keys record [:ms :note :retry-note :captured-functions :baseline-stages :baseline-recording-stages])
+  (-> (select-keys record [:ms :note :retry-note :captured-functions :baseline-stages :baseline-recording-stages :baseline-failed-work-ms])
       (assoc :covered (select-keys (:covered record) [:tests :recorded :reached-outside :hooked? :test-count :test-ms]))))
 
 (defn step
@@ -51,7 +51,9 @@
                                                     :work-ms (long (/ (- (System/nanoTime) started) 1e6))})
                             (update state :completed (fnil conj #{}) job-id))
                           (catch Exception e (reply! :job-completed {:job-id job-id
-                                                                     :failure (ex-message e)}) (assoc state :phase :failed)))))
+                                                                     :failure (ex-message e)
+                                                                     :work-ms (long (/ (- (System/nanoTime) started) 1e6))
+                                                                     :baseline-stages (:baseline-stages (ex-data e) {})}) (assoc state :phase :failed)))))
       :stop (do (reply! :stopped {}) (assoc state :phase :stopped))
       (throw (error/setup-error "Unexpected command in baseline worker.")))))
 

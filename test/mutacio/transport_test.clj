@@ -321,3 +321,64 @@
     (doseq [settings [{#'*print-length* 1} {#'*print-level* 1} {#'*print-meta* true}
                       {#'*print-dup* true} {#'*print-readably* false} {#'*print-namespace-maps* true}]]
       (with-bindings settings (is (= expected (transport/encode message)))))))
+
+(deftest phase-write-allowance-is-limited-and-clamps-to-zero
+  (is (= 7 (transport/send-wait-ms 7 nil 0)))
+  (is (= 2 (transport/send-wait-ms 7 3999999 1000000)))
+  (is (= 3 (transport/send-wait-ms 7 4000000 1000000)))
+  (is (= 7 (transport/send-wait-ms 7 9000000 1000000)))
+  (is (= 0 (transport/send-wait-ms 7 1000000 1000000)))
+  (is (= 0 (transport/send-wait-ms 7 0 1000000))))
+
+(deftest failed-work-and-resource-times-validate-every-optional-field
+  (doseq [work [nil 0 7] stages [nil {} {:recording-ms 0
+                                         :plain-ms 7}]]
+    (let [message (transport/message identity-fields :job-completed
+                                     {:job-id 0
+                                      :failure "failed"
+                                      :work-ms work
+                                      :baseline-stages stages})]
+      (is (= message (transport/validate! message)))))
+  (doseq [fields [{:work-ms -1} {:work-ms "7"}
+                  {:baseline-stages []} {:baseline-stages "slow"}
+                  {:baseline-stages {:recording-ms 0
+                                     :plain-ms -1}}]]
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (transport/validate! (transport/message identity-fields :job-completed
+                                                         (merge {:job-id 0
+                                                                 :failure "failed"} fields))))))
+  (doseq [waits [nil {} {:core-wait-ms 0
+                         :machine-wait-ms 7}]]
+    (let [message (transport/message identity-fields :stopped {:resource-waits waits})]
+      (is (= message (transport/validate! message)))))
+  (doseq [waits [[] "slow" {:core-wait-ms 0
+                            :machine-wait-ms -1}]]
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (transport/validate! (transport/message identity-fields :stopped {:resource-waits waits})))))
+  (doseq [work [nil 0 7]]
+    (let [message (assoc-in (completed-message) [:record :baseline-failed-work-ms] work)]
+      (is (= message (transport/validate! message)))))
+  (doseq [work [-1 "7"]]
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (transport/validate! (assoc-in (completed-message) [:record :baseline-failed-work-ms] work))))))
+
+(deftest close-within-marks-intent-and-bounds-the-reader-join
+  (doseq [wait-ms [0 100]]
+    (let [closed? (atom false) observed (atom nil)
+          release (java.util.concurrent.CountDownLatch. 1)
+          thread (transport/daemon "test-close-reader"
+                                   #(try (.await release 500 java.util.concurrent.TimeUnit/MILLISECONDS)
+                                         (catch InterruptedException _ nil)))
+          socket (proxy [java.net.Socket] []
+                   (close [] (reset! observed @closed?) (when (pos? wait-ms) (.countDown release))))
+          connection (transport/->SocketTransport socket nil nil nil closed? (atom thread) nil nil)]
+      (try
+        (transport/close-within! connection wait-ms)
+        (is (true? @observed))
+        (is (= (zero? wait-ms) (.isAlive thread)))
+        (finally
+          (.countDown release) (.interrupt thread) (.join thread 500)
+          (is (not (.isAlive thread))) (.close socket)))))
+  (let [closed? (atom false)]
+    (transport/close-within! (reify java.io.Closeable (close [_] (reset! closed? true))) 0)
+    (is @closed?)))

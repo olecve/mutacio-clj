@@ -1,10 +1,14 @@
 (ns mutacio.socket-worker-test
-  (:require [clojure.java.io :as io] [clojure.string :as str] [clojure.test :refer [deftest is]] [mutacio.fixtures :as fixtures] [mutacio.lock :as lock] [mutacio.main :as main] [mutacio.run :as run] [mutacio.socket-worker :as socket-worker] [mutacio.transport :as transport] [mutacio.worker :as worker])
+  (:require [clojure.java.io :as io] [clojure.string :as str] [clojure.test :refer [deftest is use-fixtures]] [mutacio.fixtures :as fixtures] [mutacio.lock :as lock] [mutacio.main :as main] [mutacio.run :as run] [mutacio.socket-worker :as socket-worker] [mutacio.transport :as transport] [mutacio.worker :as worker])
   (:import (java.io Closeable File) (java.util.concurrent TimeUnit)))
+
+(use-fixtures :each fixtures/with-short-baseline-waits)
 
 (def ^:private targets {'mutacio.fixtures.target ["label" "fixture" "unused"]})
 (def ^:private test-nss '[mutacio.fixtures.target-test mutacio.fixtures.job-once-test mutacio.fixtures.job-hook-test])
-(def ^:private waits {::main/load-wait-ms 8000
+(def ^:private waits {:core-wait-ms 50
+                      :machine-wait-ms 100
+                      ::main/load-wait-ms 8000
                       ::main/job-wait-ms 3000
                       ::main/stop-wait-ms 1000
                       ::main/command-wait-ms 3000
@@ -278,7 +282,16 @@
             (zero? (socket-worker/remaining-ms until)) false
             :else (do (Thread/sleep 10) (recur))))))
 
-(defn- coordinator-death [force?]
+(defn- signal! [signal child]
+  (let [process (.start (ProcessBuilder. ^java.util.List ["/bin/kill" signal (str (.pid ^java.lang.ProcessHandle child))]))]
+    (try
+      (is (.waitFor process 1000 TimeUnit/MILLISECONDS))
+      (is (zero? (.exitValue process)))
+      (finally
+        (when (.isAlive process) (.destroyForcibly process))
+        (is (.waitFor process 1000 TimeUnit/MILLISECONDS))))))
+
+(defn- coordinator-death [force? & [suspend?]]
   (fixtures/with-temp-dir
     (fn [root]
       (let [{:keys [java classpath]} (@#'main/this-jvm)
@@ -289,16 +302,26 @@
           (when (.isFile (io/file root "worker.pid"))
             (reset! worker (.orElse (java.lang.ProcessHandle/of (parse-long (slurp (io/file root "worker.pid")))) nil))
             (is (some? @worker))
+            (when suspend? (signal! "-STOP" @worker))
             (if force? (.destroyForcibly parent) (.destroy parent))
             (is (.waitFor parent 2000 TimeUnit/MILLISECONDS))
+            (when (and suspend? @worker)
+              (with-redefs [lock/lock-dir (constantly (io/file root "locks"))]
+                (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Another mutacio run uses this folder"
+                                      (lock/with-folder (lock/project-folder) nil identity))))
+              (signal! "-CONT" @worker))
             (when @worker
               (let [until (socket-worker/deadline 2000)]
                 (while (and (.isAlive ^java.lang.ProcessHandle @worker) (pos? (socket-worker/remaining-ms until))) (Thread/sleep 10)))
-              (is (not (.isAlive ^java.lang.ProcessHandle @worker)))))
+              (is (not (.isAlive ^java.lang.ProcessHandle @worker)))
+              (when suspend?
+                (with-redefs [lock/lock-dir (constantly (io/file root "locks"))]
+                  (is (= :available (lock/with-folder (lock/project-folder) nil (constantly :available))))))))
           (finally
             (when (.isAlive parent) (.destroyForcibly parent))
             (is (.waitFor parent 1000 TimeUnit/MILLISECONDS))
             (when (and @worker (.isAlive ^java.lang.ProcessHandle @worker))
+              (when suspend? (signal! "-CONT" @worker))
               (.destroyForcibly ^java.lang.ProcessHandle @worker)
               (.get (.onExit ^java.lang.ProcessHandle @worker) 1000 TimeUnit/MILLISECONDS))))))))
 
@@ -360,3 +383,6 @@
           (is (not (.exists attach)))
           (finally (.destroyForcibly ^Process process)
                    (.waitFor ^Process process 1000 TimeUnit/MILLISECONDS)))))))
+
+(deftest suspended-baseline-child-keeps-the-folder-after-its-parent-is-killed
+  (coordinator-death true true))

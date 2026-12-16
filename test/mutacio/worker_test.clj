@@ -191,3 +191,36 @@
           (is (= portable (:record completed)))
           (is (nat-int? (:work-ms completed)))
           (is (= completed (transport/validate! completed))))))))
+
+(deftest failed-jobs-send-work-and-phase-times-without-a-record
+  (let [[main connection] (transport/queue-pair) identity (identity-fields) job (assoc (run/namespace-job []) :id 0)]
+    (with-redefs [run/with-instrument-recording (fn [f] (f))
+                  run/baseline (fn [& _] (throw (ex-info "failed" {:baseline-stages {:failed-work-ms 9}})))]
+      (worker/step {:phase :ready-for-baseline-job
+                    :identity identity
+                    :targets []
+                    :test-nss []
+                    :options options}
+                   connection (command identity :baseline-job {:job-id 0
+                                                               :job job})))
+    (is (= :job-started (:type (transport/receive! main 10))))
+    (let [reply (transport/validate! (transport/receive! main 10))]
+      (is (= {:failed-work-ms 9} (:baseline-stages reply)))
+      (is (nat-int? (:work-ms reply)))
+      (is (not (contains? reply :record)))
+      (doseq [fields [{:work-ms -1} {:work-ms "9"} {:baseline-stages []} {:baseline-stages {:failed-work-ms -1}} {:baseline-stages {:failed-work-ms 1.5}}]]
+        (is (thrown? clojure.lang.ExceptionInfo (transport/validate! (merge reply fields))))))))
+
+(deftest accepted-records-and-stop-replies-validate-separate-work-times
+  (let [identity (identity-fields)
+        completed (command identity :job-completed {:job-id 0
+                                                    :work-ms 9
+                                                    :record (assoc (record) :baseline-failed-work-ms 7)})
+        stopped (command identity :stopped {:resource-waits {:core-wait-ms 1
+                                                             :machine-wait-ms 2}})]
+    (is (= completed (transport/validate! completed)))
+    (is (= stopped (transport/validate! stopped)))
+    (doseq [bad [-1 "7"]]
+      (is (thrown? clojure.lang.ExceptionInfo (transport/validate! (assoc-in completed [:record :baseline-failed-work-ms] bad)))))
+    (doseq [bad [[] {:core-wait-ms -1} {:machine-wait-ms 0.5}]]
+      (is (thrown? clojure.lang.ExceptionInfo (transport/validate! (assoc stopped :resource-waits bad)))))))

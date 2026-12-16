@@ -6,7 +6,7 @@ labels: ["run"]
 milestone: m-0
 dependencies: ["MC-0062"]
 created_date: "2026-12-03"
-updated_date: "2026-12-11"
+updated_date: "2026-12-16"
 references: []
 ---
 
@@ -70,17 +70,17 @@ For mutant workers later:
 
 ### Acceptance checks
 
-- [ ] Death or loss during bootstrap, load or recording produces no baseline, no mutants and exit 2 within bounded time.
-- [ ] A successful mixed plain fallback disables selection globally. A failed plain job stops setup.
-- [ ] Each try gets a new full limit. With `--timeout 1000`, a recording that fails after 900 ms can retry and pass
+- [x] Death or loss during bootstrap, load or recording produces no baseline, no mutants and exit 2 within bounded time.
+- [x] A successful mixed plain fallback disables selection globally. A failed plain job stops setup.
+- [x] Each try gets a new full limit. With `--timeout 1000`, a recording that fails after 900 ms can retry and pass
       after another 900 ms. The supervisor does not impose a 1000 ms limit on that complete lifecycle.
-- [ ] An interruptible explicit timeout retains retries. A default-limit recording timeout and any stuck try stop
+- [x] An interruptible explicit timeout retains retries. A default-limit recording timeout and any stuck try stop
       without retry, with exit 2. Test the 500 ms grace and the separate 10 s supervisor margin.
-- [ ] Test the slowest-worker setup bound across several jobs and three tries. Messages cannot extend a deadline. Dump
+- [x] Test the slowest-worker setup bound across several jobs and three tries. Messages cannot extend a deadline. Dump
       and shutdown finish within their separate limits. Failed work never enters accepted-work times.
-- [ ] Late/duplicate records cannot replace missing work. Thread dumps finish or expire within 10 s without blocking
+- [x] Late/duplicate records cannot replace missing work. Thread dumps finish or expire within 10 s without blocking
       other events.
-- [ ] A suspended baseline child keeps its folder unavailable after parent death until it ends.
+- [x] A suspended baseline child keeps its folder unavailable after parent death until it ends.
 - [ ] Later mutant tests cover death mid-batch, two crashes on one id, restart limits, no progress, stuck plans and
       failed restores.
 - [ ] Recovered stuck mutants keep ADR 0016 outcomes and `:restarts`. Replacement uses merged coverage without a full
@@ -99,6 +99,96 @@ supervisor. Moved MC-0010's remaining clean-main and escaped-thread cases here b
 0016 as the reference for a recovered stuck mutant. The original task is retained below.
 
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation notes, 2026-12-16
+
+Implemented the baseline part. Startup and load share a deadline from launch after resource reservation. Job deadlines
+start before dispatch, only permitted retries renew them, and expired replies cannot revive work. The coordinator polls
+active jobs. Failed setup stops all workers and publishes no baseline or mutant outcome. Process exit and connection
+loss are both observed. Dumps run on a bounded diagnostic thread. Graceful exit, forced termination and I/O cleanup
+share one shutdown allowance. Failed socket workers use process cleanup without another stop-write wait. Stop errors
+after successful work are retained after every stop is attempted. Socket writes and rejected-connection close waits use
+their remaining phase allowance. The child entry delegates its exits to code that in-JVM tests call with an injected
+exit.
+
+Reports retain failed work, locks, dumps and shutdown in whole milliseconds apart from accepted work. A requested
+failure EDN report is permitted; it is not a reusable baseline. The baseline child keeps shared folder liveness and its
+core reservation until process exit, including after parent death while suspended.
+
+Choices: keep the current `--baseline-timeout`, its `--timeout` fallback and 600000 ms default. The message names the
+option that set the limit. Keep explicit `--timeout` and `-a` serial. A successful retry accepts only that try's work;
+failed attempts have separate times. No failed job retries in a fresh JVM. The socket entry still starts one worker; the
+multi-worker coordinator is checked with fakes. Keep the existing best-effort jcmd diagnostic when it is available. Give
+normal shutdown at most half of its remaining allowance so force and I/O cleanup retain time. Mutant replacement, memory
+supervision and escaped threads remain open.
+
+Verification: 35 hand-selected small faults each failed a named fast test and were individually undone. The script
+verified restored source bytes. New tests cover phase and retry boundaries, three attempts across several jobs,
+publication failure, failed work, bounded diagnostics and shutdown, injectable child exits, resource retention through
+shutdown and exact reuse, and suspended-child liveness. The suspended-child case needs a loopback socket and real JVMs;
+it is written for execution outside the sandbox. Final checks: `clojure -M:test` ran 935 tests and 4,125 assertions. Its
+10 failures and 16 errors are confined to socket-dependent tests blocked by the sandbox's loopback bind denial
+(`Operation not permitted`); those cases need an outside-sandbox run. The in-JVM, file-lock and other tests passed.
+`clojure -M:cljfmt check src test test-projects` passed. `clojure -M:clj-kondo --lint src test test-projects` reported
+zero errors and warnings. `npm exec --yes prettier@3.9.9 -- --check "**/*.md"` passed. No local mutation check was run;
+CI runs it.
+
+### Review fixes, 2026-12-16
+
+Verified all three review findings. Added an exclusive `cores.lock` gate around each allocation probe and its switch to
+shared leases. A busy gate uses the bounded core wait; a lost switch releases that core and continues. No gate stays
+held while waiting or running. The per-JVM registry still opens each held file once.
+
+Per-target and stuck-mutant replacement children now receive and join the parent's serial core paths beside its folder
+identity. They keep their own shared machine access and retain the core until process exit, including after parent
+death. An empty inherited list neither allocates nor waits for a core and emits no second fallback message. Baseline
+workers retain their extra reservation acquired by main.
+
+Queue-driver reply waits start after synchronous sends and drain before the next synchronous command. Real workers keep
+deadlines from dispatch and the shared load deadline. Updated the reply-wait docstring and the reference.
+
+Tests force another probe into the lock-switch gap in this JVM and across processes, cover busy-gate fallback and
+lost-switch cleanup, and check inherited and empty reservations. The existing parent-death process test now checks core
+retention too. Fake-clock queue tests make loads, jobs and stops exceed their reply allowance. Main tests already use
+private lock folders; socket-worker project tests use private folders and short waits. The file-lock child helper now
+passes the configured lock directory. No new skip marker was added.
+
+Verification: the changed namespaces passed 352 tests and 1,745 assertions with four cores and one runner reservation.
+The full suite used the same setup and ran 947 tests and 4,193 assertions. Its 10 failures and 16 errors are confined to
+23 socket-dependent tests blocked by the sandbox's loopback denial (`Operation not permitted`). File-lock process tests
+passed, including the forced switch gap and child core retention after parent death. The full-suite output had no
+unexpected core fallback message. Each of 29 hand-selected faults failed its named fast test; source bytes stayed
+unchanged. No new skip marker was added. No local mutation check was run. Cljfmt and clj-kondo passed with no lint
+warnings. Checks ran sequentially through `nice`; the sandbox denied its priority change but allowed the commands to
+run.
+
+Outside the sandbox, with real sockets and worker JVMs, the full suite passed: 947 tests, 4,272 assertions, no failures
+or errors. Formatting, lint and the Markdown check passed too.
+
+### Canceled CI follow-up, 2026-12-16
+
+Extracted the baseline, shared-baseline and socket-worker bodies behind small timing wrappers. Their old indentation
+stays intact, so unchanged logic no longer enters the changed-line check. Added direct tests for failed-job setup data,
+deadline equality, pending job diagnostics, failed-work defaults, report propagation and interrupted copier cleanup.
+Worker entry and bootstrap paths remain covered by in-JVM fakes.
+
+Main tests pass short real waits, advance fake time on an empty receive and bound receive, clock and job lookups. The
+job lookup bound catches loops that call neither receive nor the clock. Socket integration tests use the same guard
+fixture. Checked all 18 swaps after the logged timeout in order, plus the socket baseline. The three single-worker
+polling swaps at the former line 242 exhaust a stationary fake clock. The log cannot identify which consumed the
+complete silent interval. Each hand probe has a 30-second outer limit and verifies the restored source hash. Of 159
+distinct probes, 157 fail tests; the other two are the same equivalent poll-interval literal before and after
+extraction. That literal alone now has a skip reason. Removed the unused reader-cleanup skip marker.
+
+The changed namespaces ran 666 tests and 3,414 assertions. Their 10 failures and 16 errors belong to 23 tests that
+require loopback sockets, which the sandbox denies. The shared guard fixture passed 83 fast tests and 723 assertions;
+the tight coordinator loop still fails in seconds. The interrupted copier test also passes and rejects the missing-join
+swap. The full suite ran once: 963 tests and 4,282 assertions, with the same 10 failures and 16 errors in those 23
+socket tests. Cljfmt passed; clj-kondo reported zero errors and warnings. The six source hashes still match after all
+tests.
+
+Outside the sandbox the full suite passed: 963 tests, 4,361 assertions, no failures. Local mutation checks of the
+changed lines, each against the file's own tests, killed every mutant: lock 36, main 65, transport 33, socket worker 33.
 
 ## History before 2026-12-11
 

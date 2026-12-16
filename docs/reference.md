@@ -28,9 +28,10 @@ one host. Use a file system that supports shared and exclusive `FileChannel` loc
 Each canonical project path is hashed with SHA-256 to name `<hash>.lock` and `<hash>.live`. The command holds the first
 file exclusively. Every process in its run holds the second file shared. A new command must take both files exclusively,
 so children keep the folder taken after a parent is killed, until the last child ends. Children get the file paths and a
-run token through `mutacio.folder-lock`, read only by the command entry point. They take no second exclusive owner lock.
-A command releases its locks when it ends or throws; shutdown and the operating system also release them. The files stay
-on disk and must not be deleted while a run is active. Their presence alone does not mean a run is active.
+run token through `mutacio.folder-lock`, read only by the command entry point. Per-target and replacement children also
+receive the parent's core paths through `mutacio.core-paths`. They take no second exclusive owner lock. A command
+releases its locks when it ends or throws; shutdown and the operating system also release them. The files stay on disk
+and must not be deleted while a run is active. Their presence alone does not mean a run is active.
 
 A target is a namespace or a qualified name, such as `my.app.core/parse-line`. The qualified name selects only that
 definition, as `my.app.core -d parse-line` does. Names of one namespace make one target. Each namespace runs in the
@@ -393,6 +394,34 @@ The run report also records `:lock-ms`, the folder lock check and acquisition ti
 from loading and test deadlines. A single-target report keeps it at the top level. With a combined report it is at the
 run level; separate target files repeat the command's value. Lock times stay out of the console and cache.
 
+Main holds shared machine access and one core reservation through the complete command, including exact baseline reuse,
+worker shutdown, serial plan checks and mutants. Each baseline worker reserves an additional core. Core files use shared
+leases for the owning parent and child; other runs probe them exclusively. A child keeps its folder liveness and core
+lease until its JVM ends, including while suspended after parent death. There is still one channel per lock file per
+JVM. Children receive the resolved lock directory, including per-target and replacement JVMs. Per-target children and
+stuck-mutant replacements join their parent's serial reservation, since the parent waits for them. They take shared
+machine access themselves. If the parent has no core, it passes an empty list: the child neither allocates nor waits for
+a core, and does not repeat the fallback message. A baseline worker still uses an extra reservation acquired by main
+before launch.
+
+Core requests take the available shares in one probe and wait only when none are free. They keep no partial allocation
+while waiting. An exclusive `cores.lock` gate covers each probe and the switch to shared leases. It is released before
+waiting or running code. A busy gate counts as no free core for that probe. If a core cannot become shared, its file is
+released and the probe continues. The core and shared machine waits each default to 10000 ms. A core wait that expires
+prints `No core lock became available; continuing without a core lock.` Shared machine access stays required, including
+for a process with no core lock. Its expired wait stops setup with exit 2 and
+`Shared machine access timed out before setup. Wait for the other run.` This permits worker startup on one core while
+main keeps its share. Exclusive timeout retries remain deferred.
+
+Programmatic `:cores`, `:core-wait-ms` and `:machine-wait-ms` override the resource bounds for tests.
+`mutacio.lock/with-resources` also accepts `:shares` to reserve several worker cores together. These are library
+options, not command line flags. `:resource-locks` reports main's `:core-wait-ms`, `:machine-wait-ms`, `:core-count` and
+`:core-fallback?`. `:baseline-resource-locks` reports the worker reservation with the same fields. Waits use whole
+milliseconds and stay separate from startup, load and accepted test times. The child reports its own acquisition times
+under `:resource-waits` in `:baseline-worker-times`. These fields stay out of the cache. Folder and main resource
+acquisition precede argument parsing. A failure there stops before a report destination is known; programmatic callers
+can inspect its resource times in the setup exception.
+
 Each target report has `:prepare-ms` for reading its source and building its scope and cache data, and `:load-ms` for
 loading its namespace when the runner loads it, both in whole milliseconds. Its `:plan-ms` map gives each definition's
 name and the total whole milliseconds of its stage checks without a mutation. Its `:plan-stages` map gives each
@@ -465,32 +494,51 @@ authentication, each line is limited to 64 MiB before its newline. A longer line
 error. Limits count UTF-8 bytes, not characters, and also apply when no newline arrives.
 
 Output logs preserve raw bytes. The diagnostic tail is decoded separately, so an incomplete UTF-8 character cannot block
-cleanup. Output cleanup gives the copier the configured stop wait to finish draining, then stops it with a final wait of
-at most 1000 ms. A stop wait of zero skips the drain wait; it never means an unlimited join. The log closes even if a
-test subprocess keeps the output pipe open.
+cleanup. Process exit, forced termination, connection close and output cleanup share one shutdown deadline. Normal exit
+gets at most half of the remaining allowance, keeping time for forced termination. Output drains within what remains,
+then the copier is interrupted. A zero wait never means an unlimited join. The log closes even if a test subprocess
+keeps the output pipe open.
 
-`:jobs-ms` times dispatch wait and sequential job execution; sending and state handling have their own phases.
-`:merge-ms` times completeness checks, the accepted-work limit and merge. The first snapshot follows every loaded reply.
-The final guard check follows confirmed worker shutdown. A missing confirmation stops setup with exit 2, before
-publication. A file change stops setup before any record or mutant.
+`:jobs-ms` times job waits and in-JVM execution; sending and state handling have their own phases. `:merge-ms` times
+completeness checks, the accepted-work limit and merge. The first snapshot follows every loaded reply. The final guard
+check follows confirmed worker shutdown. A missing confirmation stops setup with exit 2, before publication. A file
+change stops setup before any record or mutant.
 
 The transport loop gives loading 300000 ms, each baseline attempt its test limit (600000 ms by default) plus 10000 ms,
 and shutdown 10000 ms. Only the next permitted retry restarts the attempt deadline. Ordinary, duplicate and stale
 messages do not extend it. Programmatic `:mutacio.main/load-wait-ms`, `:mutacio.main/job-wait-ms` and
 `:mutacio.main/stop-wait-ms` options override these bounds for transport tests. The socket entry also accepts
 `:mutacio.main/command-wait-ms` for worker idle waits and `:mutacio.main/dump-wait-ms` for failure diagnostics. Socket
-writes have a bounded wait too; the coordinator uses `:mutacio.main/stop-wait-ms`, and workers use 10000 ms. The input
-fingerprint normalizes targets, definition lists and test namespaces to ordered vectors and ignores ambient printing
-settings.
+writes have a bounded wait too; the coordinator clamps each write to the remaining phase allowance and uses
+`:mutacio.main/stop-wait-ms`, and workers use 10000 ms. The input fingerprint normalizes targets, definition lists and
+test namespaces to ordered vectors and ignores ambient printing settings.
 
-`:baseline-job-times` lists each job's `:id`, `:work-ms`, `:accepted-ms`, `:stages` and `:recording-stages` in manifest
-order. Transport-loop jobs also carry `:run-id`, `:worker`, `:generation`, `:job-id` and `:input-fingerprint`. Their
-`:capture-provenance` entries carry the same identities. Times are whole milliseconds. Work includes scans, wrapping,
-failed attempts, retry restoration and a plain fallback. Accepted time covers only the successful attempt, including
-fixtures, and contributes to the baseline's `:ms` for the default mutant timeout. Keep these work times apart from wall
-phases; future workers can overlap them. `:capture-provenance` keeps captured-function pairs by job ID when records are
-merged. Current phase times, job work, hint availability and captures stay out of the stored scheduling record. The
-record keeps accepted test times.
+For real workers, arm a job's supervisor deadline before dispatch. Each permitted retry gets a full new allowance;
+replies at or after the current deadline cannot renew it. All real worker loads share the load deadline. A queue worker
+with `:advance!` does its work synchronously during send. Its reply wait starts after that send and drains before the
+next synchronous command, so load, job and stop work do not use up the reply wait. The coordinator polls active jobs so
+a slow worker cannot hide another worker's reply. For J jobs on the slowest worker and baseline limit L, setup is
+bounded by `300000 + J * 3 * (L + 10000)` ms, apart from locks, merge, guard, publication and cleanup. Dump collection
+runs on a daemon with its own bounded wait; failure cleanup adds at most 10000 ms for a dump and 10000 ms for shutdown.
+Diagnostics name the phase, pending jobs, worker slot, generation and available exit code. Connection loss and process
+exit both wake supervision. Failed socket workers are dumped and forced down through their owned process scope, without
+an extra protocol stop-write wait. A stop-write error after successful work is reported after every stop was attempted.
+A child entry point delegates serving and exits to functions that tests can call in the same JVM.
+
+A failed, missing, stuck or timed-out job stops setup with exit 2. Every worker is stopped, no reusable baseline is
+written, and no mutant runs. When an EDN report was requested, it records `:stop-reason :baseline-failed`,
+`:baseline-failure`, empty mutant outcomes and the measured `:baseline-stages`, including dump and shutdown. Failed
+setup job wall time is `:baseline-failed-work-ms`; it includes completed jobs discarded with that setup. On a successful
+baseline, that key sums failed attempts' work only. It is separate from accepted work and from the wall-phase sum.
+
+`:baseline-job-times` lists each job's `:id`, `:work-ms`, `:accepted-ms`, `:failed-work-ms`, `:stages` and
+`:recording-stages` in manifest order. Transport-loop jobs also carry `:run-id`, `:worker`, `:generation`, `:job-id` and
+`:input-fingerprint`. Their `:capture-provenance` entries carry the same identities. Times are whole milliseconds. Work
+includes scans, wrapping, failed attempts, retry restoration and a plain fallback. Accepted time covers only the
+successful attempt, including fixtures, and contributes to the baseline's `:ms` for the default mutant timeout. Keep
+these work times apart from wall phases; future workers can overlap them. `:capture-provenance` keeps captured-function
+pairs by job ID when records are merged. Current phase times, job work, hint availability and captures stay out of the
+stored scheduling record. The record keeps accepted test times.
 
 `:baseline-recording-stages` breaks down `:recording-ms`. Keep it separate from `:baseline-stages` when adding times:
 these are parts of recording, not extra work. Each value is in whole milliseconds. Retries sum each stage across both

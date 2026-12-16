@@ -162,7 +162,7 @@
         (is (= (if (zero? remaining) [] [[:accept remaining] [:auth (min 1000 remaining)]]) @waits))
         (finally (.close socket) (.close server))))))
 
-(defn- fake-process [{:keys [output alive code timed-exit?]
+(defn- fake-process [{:keys [output alive code timed-exit? clock]
                       :or {output ""
                            alive true
                            code 0}}]
@@ -178,7 +178,7 @@
                   (destroyForcibly [] (swap! destroyed inc) (finish!) this)
                   (waitFor
                     ([] (try (.await ended 2 TimeUnit/SECONDS) (catch InterruptedException _ nil)) code)
-                    ([ms unit] (swap! waits conj [ms unit]) (when timed-exit? (finish!)) (not @alive?))))]
+                    ([ms unit] (swap! waits conj [ms unit]) (when clock (swap! clock + (.toNanos ^TimeUnit unit ms))) (when timed-exit? (finish!)) (not @alive?))))]
     {:process process
      :alive? alive?
      :finish! finish!
@@ -211,7 +211,9 @@
                          :jvm-options ["-Xmx64m"]
                          :classpath "test-cp"
                          :dir (str root)
-                         :folder-lock {:owner "mine"}}
+                         :folder-lock {:owner "mine"}
+                         :resource-locks {}
+                         :core-paths []}
             limits {:cache-dir (str root)
                     :load-wait-ms 2000
                     :stop-wait-ms 20
@@ -277,7 +279,7 @@
         (doseq [stage [:worker-connect-ms :worker-auth-ms :worker-shutdown-ms]] (is (nat-int? (get-in result [:baseline-stages stage]))))
         (is (= {:write-ms 4
                 :read-bytes 8} (:baseline-transport-times result)))
-        (is (= ["/jdk/bin/java" "-Xmx64m" "-Dstdout.encoding=UTF-8" "-Dstderr.encoding=UTF-8" "-XX:+ExitOnOutOfMemoryError" "-Dmutacio.worker=2"
+        (is (= ["/jdk/bin/java" "-Xmx64m" "-Dstdout.encoding=UTF-8" "-Dstderr.encoding=UTF-8" "-XX:+ExitOnOutOfMemoryError" (str "-Dmutacio.lock-dir=" (.getCanonicalPath (lock/lock-dir))) "-Dmutacio.worker=2"
                 (str "-Dmutacio.folder-lock=" (transport/encode (:folder-lock description))) "-Dmutacio.worker-wait-ms=2000"
                 "-cp" "test-cp" "clojure.main" "-m" "mutacio.socket-worker"] command))
         (is (= (io/file (:dir description)) (.directory builder)))
@@ -304,7 +306,7 @@
                                    (throw (ex-info "bad reply" {::transport/line "{broken"}))))
                         nil (catch clojure.lang.ExceptionInfo e (ex-message e)))]
           (is (str/includes? message "bad reply")) (is (str/includes? message "(exit 9)"))
-          (is (str/includes? message (str "Worker 2 log: " (io/file root "workers/2.log"))))
+          (is (str/includes? message (str "Worker 2, generation 3 log: " (io/file root "workers/2.log"))))
           (is (= (str output "\nMalformed worker protocol: {broken\n") (slurp (io/file root "workers/2.log"))))
           (is (= (not (empty? output)) (str/ends-with? message (str "\n" output))))
           (is (= [["/jdk/bin/java" process (str root) (io/file root "workers/2.log") 10]] @dump-calls))
@@ -323,9 +325,9 @@
                      :alive false
                      :code 7}
     (fn [{:keys [invoke! hooks dump-calls server-closed? socket-closed? connection-closed? waits]}]
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"worker exited.*\nWorker 2 log:.*exit 7" (invoke! (fn [& _] (throw (AssertionError. "dead worker accepted"))))))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"worker exited.*\nWorker 2, generation 3 log:.*exit 7" (invoke! (fn [& _] (throw (AssertionError. "dead worker accepted"))))))
       (is @server-closed?) (is (false? @socket-closed?)) (is (false? @connection-closed?))
-      (is (= [[20 TimeUnit/MILLISECONDS]] @waits))
+      (is (= 1 (count @waits))) (is (<= 0 (ffirst @waits) 20))
       (is (= 1 (count @dump-calls))) (is (= [:add :remove] (mapv first @hooks)))))
   (with-fake-worker {}
     (fn [{:keys [invoke! hooks dump-calls server-closed?]}]
@@ -461,6 +463,12 @@
       {#'socket-worker/nano-time (constantly 2000000)
        #'transport/daemon (fn [name f] (is (= "mutacio-worker-bootstrap" name)) (f))
        #'socket-worker/worker-socket (constantly socket)
+       #'lock/with-resources (fn [options callback]
+                               (is (= {:inherited []
+                                       :machine-wait-ms (Long/parseLong (get properties :wait-ms "300000"))
+                                       :until-exit? true} options))
+                               (callback {:resource-locks {:core-wait-ms 5
+                                                           :machine-wait-ms 4}}))
        #'lock/with-folder (fn [folder inherited shared? callback]
                             (swap! lock-calls conj [folder inherited shared?]) (callback {:ms 7}))
        #'transport/socket-transport (fn [s lost!]
@@ -484,7 +492,9 @@
                           (run!)
                           (is (= [(assoc credentials :type :hello)
                                   (merge credentials (transport/message identity :stopped {:transport-times {:write-ms 4}
-                                                                                           :lock-ms 7}))] @sent))
+                                                                                           :lock-ms 7
+                                                                                           :resource-waits {:core-wait-ms 5
+                                                                                                            :machine-wait-ms 4}}))] @sent))
                           (is (= [:connection :socket] @closed))
                           (is (= [["127.0.0.1" 4321 (if (empty? properties) 300000 17)]] @connects))
                           (is (= [[(lock/project-folder) (when (:folder-lock properties) {:owner "inherited"}) true]] @lock-calls))
@@ -508,7 +518,8 @@
     (try
       (with-redefs [transport/daemon (fn [name f] (let [thread (daemon name f)] (swap! threads conj thread) thread))]
         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Missing worker bootstrap"
-                              (socket-worker/worker-main #(.await release 500 TimeUnit/MILLISECONDS) {:wait-ms "10"} (fn [])))))
+                              (socket-worker/worker-main #(.await release 500 TimeUnit/MILLISECONDS) {:wait-ms "10"} (fn []))))
+        (doseq [^Thread t @threads] (.join t 100) (is (not (.isAlive t)))))
       (finally
         (.countDown release)
         (doseq [^Thread thread @threads] (.interrupt thread) (.join thread 500) (is (not (.isAlive thread))))))))
@@ -554,7 +565,7 @@
 (deftest cleanup-continues-after-a-connection-close-error-or-jvm-shutdown
   (with-fake-worker {:close-error? true}
     (fn [{:keys [invoke! alive? socket-closed? hooks threads]}]
-      (is (thrown-with-msg? IOException #"close failed" (invoke! (fn [& _] {:baseline-stages {}}))))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"close failed" (invoke! (fn [& _] {:baseline-stages {}}))))
       (is (false? @alive?)) (is @socket-closed?) (is (not (.isAlive ^Thread (second @threads))))
       (is (= [:add :remove] (mapv first @hooks)))))
   (with-fake-worker {:timed-exit? true}
@@ -614,5 +625,159 @@
     (fn [{:keys [invoke! root waits destroyed dump-calls]}]
       (let [message (try (invoke! (fn [& _] (throw (ex-info "job failed" {}))))
                          nil (catch clojure.lang.ExceptionInfo e (ex-message e)))]
-        (is (= (str "job failed\nWorker 2 log: " (io/file root "workers/2.log")) message))
-        (is (= [[20 TimeUnit/MILLISECONDS]] @waits)) (is (= 1 @destroyed)) (is (= 1 (count @dump-calls)))))))
+        (is (= (str "job failed\nWorker 2, generation 3 log: " (io/file root "workers/2.log")) message))
+        (is (= 1 (count @waits))) (is (<= 0 (ffirst @waits) 20)) (is (= 1 @destroyed)) (is (= 1 (count @dump-calls)))))))
+
+(deftest diagnostic-work-finishes-expires-or-fails-without-changing-the-worker-failure
+  (let [release (CountDownLatch. 1) started (promise) threads (atom []) daemon transport/daemon]
+    (try
+      (with-redefs [transport/daemon (fn [name f] (let [t (daemon name f)] (swap! threads conj t) t))]
+        (is (= :dump (socket-worker/bounded-task! 500 (constantly :dump))))
+        (is (nil? (socket-worker/bounded-task! 500 #(throw (IOException. "attach failed")))))
+        (is (nil? (socket-worker/bounded-task! 20 #(do (deliver started true) (.await release 1000 TimeUnit/MILLISECONDS)))))
+        (is (true? (deref started 500 false)))
+        (doseq [^Thread t @threads] (.join t 200) (is (not (.isAlive t)))))
+      (finally
+        (.countDown release)
+        (doseq [^Thread t @threads] (.interrupt t) (.join t 500) (is (not (.isAlive t))))))))
+
+(deftest bootstrap-writes-use-the-startup-bound-and-propagate-io-failures
+  (let [release (CountDownLatch. 1) threads (atom []) daemon transport/daemon
+        process (proxy [Process] []
+                  (getOutputStream [] (proxy [ByteArrayOutputStream] []
+                                        (write [_ _ _] (.await release 1000 TimeUnit/MILLISECONDS)))))]
+    (try
+      (with-redefs [transport/daemon (fn [name f] (let [t (daemon name f)] (swap! threads conj t) t))]
+        (is (thrown-with-msg? clojure.lang.ExceptionInfo #"bootstrap write timed out"
+                              (socket-worker/send-bootstrap! process {} 20)))
+        (doseq [^Thread t @threads] (.join t 200) (is (not (.isAlive t))))
+        (with-redefs [io/writer (fn [& _] (throw (IOException. "closed stdin")))]
+          (is (thrown-with-msg? IOException #"closed stdin" (socket-worker/send-bootstrap! process {} 500)))))
+      (finally
+        (.countDown release)
+        (doseq [^Thread t @threads] (.interrupt t) (.join t 500) (is (not (.isAlive t))))))))
+
+(deftest worker-entry-has-testable-success-and-failure-exits
+  (let [events (atom [])]
+    (socket-worker/worker-entry! #(swap! events conj :served) #(swap! events conj %))
+    (is (= [:served 0] @events)))
+  (let [exits (atom []) output (java.io.StringWriter.)]
+    (binding [*err* output]
+      (socket-worker/worker-entry! #(throw (AssertionError. "worker failed")) #(swap! exits conj %)))
+    (is (= [2] @exits)) (is (= "worker failed\n" (str output)))))
+
+(deftest setup-failure-keeps-dump-shutdown-and-earlier-phase-times
+  (with-fake-worker {}
+    (fn [{:keys [invoke!]}]
+      (let [error (try (invoke! (fn [& _] (throw (ex-info "job missing" {:baseline-stages {:jobs-ms 23}
+                                                                         :baseline-failed-work-ms 23}))))
+                       nil (catch clojure.lang.ExceptionInfo e e))]
+        (is (true? (:mutacio.error/setup (ex-data error))))
+        (is (= 23 (:baseline-failed-work-ms (ex-data error))))
+        (is (= 23 (get-in (ex-data error) [:baseline-stages :jobs-ms])))
+        (doseq [k [:worker-start-ms :worker-connect-ms :worker-auth-ms :worker-dump-ms :worker-shutdown-ms]]
+          (is (nat-int? (get-in (ex-data error) [:baseline-stages k]))))))))
+
+(deftest interrupted-output-stop-still-joins-with-its-remaining-budget
+  (let [started (CountDownLatch. 1) release (CountDownLatch. 1) open? (atom true)
+        caller (Thread/currentThread)
+        copying (transport/daemon "test-interrupted-output"
+                                  #(try
+                                     (.countDown started)
+                                     (.await release 5000 TimeUnit/MILLISECONDS)
+                                     (catch InterruptedException _
+                                       ;; A scheduler delay must not make a missing join pass.
+                                       (let [until (+ (System/nanoTime) 1000000000)]
+                                         (try
+                                           (while (and (< (System/nanoTime) until)
+                                                       (not-any? (fn [^StackTraceElement frame] (= "join" (.getMethodName frame)))
+                                                                 (.getStackTrace caller))
+                                                       (not (.await release 1 TimeUnit/MILLISECONDS))))
+                                           (catch InterruptedException _ nil))))))]
+    (try
+      (is (.await started 500 TimeUnit/MILLISECONDS))
+      (with-redefs-fn {#'socket-worker/nano-time (constantly 0)}
+        #(do (.interrupt (Thread/currentThread))
+             (is (thrown? InterruptedException (@#'socket-worker/stop-output! copying open? 1000)))
+             (is (false? @open?))
+             (is (not (.isAlive copying)))))
+      (finally
+        (Thread/interrupted)
+        (.countDown release) (.interrupt copying) (.join copying 500)
+        (is (not (.isAlive copying)))))))
+
+(deftest worker-resources-are-acquired-before-launch-or-use-an-existing-reservation
+  (let [events (atom []) description {:folder-lock :folder}
+        limits {:core-wait-ms 7
+                :machine-wait-ms 8
+                :load-wait-ms 9}]
+    (with-redefs-fn {#'lock/with-resources (fn [options f] (swap! events conj [:locks options]) (f {:core-paths ["core"]
+                                                                                                    :resource-locks {:core-count 1}}))
+                     #'socket-worker/with-worker* (fn [jvm identity received f]
+                                                    (swap! events conj [:launch jvm identity received]) (f))}
+      #(do
+         (is (= :done (socket-worker/with-worker description :identity limits (constantly :done))))
+         (is (= [[:locks {:core-wait-ms 7
+                          :machine-wait-ms 8}]
+                 [:launch (assoc description :core-paths ["core"] :resource-locks {:core-count 1}) :identity limits]] @events))
+         (reset! events [])
+         (is (= :reuse (socket-worker/with-worker (assoc description :resource-locks {}) :identity limits (constantly :reuse))))
+         (is (= [[:launch (assoc description :resource-locks {}) :identity limits]] @events))))))
+
+(deftest shutdown-uses-one-budget-for-graceful-and-forced-exit
+  (let [clock (atom 0)]
+    (with-fake-worker {:clock clock}
+      (fn [{:keys [invoke! waits]}]
+        (with-redefs-fn {#'socket-worker/nano-time #(deref clock)}
+          #(is (thrown-with-msg? clojure.lang.ExceptionInfo #"during shutdown" (invoke! (fn [& _] {:baseline-stages {}})))))
+        (is (= [[10 TimeUnit/MILLISECONDS] [10 TimeUnit/MILLISECONDS]] @waits))
+        (is (= 20000000 @clock))))))
+
+(deftest socket-close-marks-intent-before-closing-and-never-joins-with-zero
+  (doseq [wait-ms [0 100]]
+    (let [closed? (atom false) observed (atom nil) release (CountDownLatch. 1)
+          thread (transport/daemon "test-close-reader" #(try (.await release 500 TimeUnit/MILLISECONDS) (catch InterruptedException _ nil)))
+          socket (proxy [Socket] [] (close [] (reset! observed @closed?) (when (pos? wait-ms) (.countDown release))))
+          connection (transport/->SocketTransport socket nil nil nil closed? (atom thread) nil nil)]
+      (try
+        (transport/close-within! connection wait-ms)
+        (is (true? @observed))
+        (is (= (zero? wait-ms) (.isAlive thread)))
+        (finally
+          (.countDown release) (.interrupt thread) (.join thread 500)
+          (is (not (.isAlive thread))) (.close socket))))))
+
+(deftest cleanup-errors-preserve-the-primary-worker-failure-and-its-phase-data
+  (with-fake-worker {}
+    (fn [{:keys [invoke!]}]
+      (with-redefs [socket-worker/end-process! (fn [& _] (throw (ex-info "shutdown failed" {})))]
+        (let [error (try (invoke! (fn [& _] (throw (ex-info "job lost" {:baseline-failed-work-ms 7})))) nil
+                         (catch clojure.lang.ExceptionInfo e e))]
+          (is (str/includes? (ex-message error) "job lost"))
+          (is (= 7 (:baseline-failed-work-ms (ex-data error))))
+          (is (= ["shutdown failed"] (mapv ex-message (.getSuppressed ^Throwable (ex-cause error))))))))))
+
+(deftest process-exit-closes-the-listener-and-connected-socket-before-scope-cleanup
+  (with-fake-worker {}
+    (fn [{:keys [invoke! finish! threads socket-closed? server-closed? connection-closed?]}]
+      (invoke! (fn [& _]
+                 (is (false? @socket-closed?)) (is (false? @server-closed?))
+                 (finish!)
+                 (.join ^Thread (first @threads) 500)
+                 (is (not (.isAlive ^Thread (first @threads))))
+                 (is @socket-closed?) (is @server-closed?)
+                 (is (false? @connection-closed?))
+                 {:baseline-stages {}})))))
+
+(deftest rejected-authentication-closes-within-both-remaining-load-and-stop-bounds
+  (doseq [[remaining stop-wait expected] [[30 20 20] [10 20 10]]]
+    (let [calls (atom 0) waits (atom []) socket (Socket.) raw (reify Closeable (close [_]))
+          server (proxy [ServerSocket] [] (setSoTimeout [_]) (accept [] socket))]
+      (try
+        (with-redefs [socket-worker/remaining-ms (constantly remaining)
+                      transport/socket-transport (fn [& _] raw)
+                      transport/close-within! (fn [connection ms] (is (identical? raw connection)) (swap! waits conj ms))
+                      socket-worker/authenticate! (fn [& _] (if (= 1 (swap! calls inc)) (throw (ex-info "wrong hello" {})) :accepted))]
+          (is (= :accepted (@#'socket-worker/accept-worker! server {} 123 stop-wait (atom {}) (atom nil) (atom nil))))
+          (is (= [expected] @waits)))
+        (finally (.close socket) (.close server))))))

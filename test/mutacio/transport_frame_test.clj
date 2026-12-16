@@ -105,3 +105,36 @@
     (with-open [connection (transport/socket-transport socket (fn []) 100)]
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Could not write" (transport/send! connection {:message true})))
       (is (zero? (:write-bytes (transport/socket-times connection)))))))
+
+(deftest socket-writes-use-the-shorter-phase-or-connection-allowance
+  (doseq [[phase-ms connection-ms] [[20 5000] [5000 20] [0 5000]]]
+    (let [release (java.util.concurrent.CountDownLatch. 1) threads (atom []) daemon transport/daemon
+          closed? (atom false) outcome (promise)
+          writer (proxy [java.io.Writer] []
+                   (write ([_] (.await release 2000 java.util.concurrent.TimeUnit/MILLISECONDS))
+                     ([_ _ _] (.await release 2000 java.util.concurrent.TimeUnit/MILLISECONDS)))
+                   (flush []) (close []))
+          socket (proxy [Socket] [] (close [] (reset! closed? true) (.countDown release)))
+          connection (transport/->SocketTransport socket writer nil nil nil nil (atom {:write-ns 0
+                                                                                       :write-bytes 0}) connection-ms)]
+      (try
+        (with-redefs [transport/daemon (fn [name f] (let [t (daemon name f)] (swap! threads conj t) t))]
+          (transport/daemon "test-phase-write"
+                            #(deliver outcome (try
+                                                (binding [transport/*send-deadline-ns* (+ (System/nanoTime) (* phase-ms 1000000))]
+                                                  (transport/send! connection {:message true}))
+                                                :sent (catch clojure.lang.ExceptionInfo e (ex-message e)))))
+          (is (= "The baseline worker message write timed out." (deref outcome 1000 :still-waiting)))
+          (is @closed?))
+        (finally
+          (.countDown release)
+          (doseq [^Thread t @threads] (.interrupt t) (.join t 500) (is (not (.isAlive t))))
+          (.close socket))))))
+
+(deftest write-waits-clamp-expiry-truncate-milliseconds-and-keep-the-connection-bound
+  (is (= 7 (transport/send-wait-ms 7 nil 0)))
+  (is (= 2 (transport/send-wait-ms 7 3999999 1000000)))
+  (is (= 3 (transport/send-wait-ms 7 4000000 1000000)))
+  (is (= 7 (transport/send-wait-ms 7 9000000 1000000)))
+  (is (= 0 (transport/send-wait-ms 7 1000000 1000000)))
+  (is (= 0 (transport/send-wait-ms 7 0 1000000))))
