@@ -280,3 +280,44 @@
         (.write ^java.io.Writer (:writer worker) "{broken\n") (.flush ^java.io.Writer (:writer worker))
         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Malformed" (transport/receive! main 1000)))
         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Malformed" (transport/receive! main 0)))))))
+
+(deftest worker-stage-work-accepts-zero-and-checks-every-field
+  (doseq [[type payload] [[:loaded {:load-ms 0}] [:loaded {:load-ms 7
+                                                           :failure "failed"}]
+                          [:stopped {:lock-ms 0
+                                     :transport-times {}}]
+                          [:stopped {:lock-ms 7
+                                     :transport-times {:write-ms 0
+                                                       :read-bytes 2}}]]]
+    (let [message (transport/message identity-fields type payload)]
+      (is (= message (transport/validate! message)))))
+  (doseq [[type payload] [[:loaded {:load-ms false}] [:stopped {:lock-ms "slow"}]
+                          [:stopped {:transport-times {:write-ms 0
+                                                       :read-bytes -1}}]
+                          [:stopped {:transport-times {:write-ms 0
+                                                       :read-bytes 1.5}}]]]
+    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid" (transport/validate! (transport/message identity-fields type payload))))))
+
+(deftest socket-times-converts-nanoseconds-and-keeps-byte-counts
+  (is (= {:write-ms 1
+          :parse-ms 2
+          :write-bytes 7
+          :read-bytes 9}
+         (transport/socket-times {:times (atom {:write-ns 1999999
+                                                :parse-ns 2000000
+                                                :write-bytes 7
+                                                :read-bytes 9})}))))
+
+(deftest daemon-starts-with-the-requested-name
+  (let [seen (promise) thread (transport/daemon "test-daemon" #(deliver seen [(.getName (Thread/currentThread)) (.isDaemon (Thread/currentThread))]))]
+    (try
+      (is (= ["test-daemon" true] (deref seen 500 nil)))
+      (finally (.interrupt thread) (.join thread 500) (is (not (.isAlive thread)))))))
+
+(deftest encoding-fixes-each-print-setting-before-writing
+  (let [message (with-meta {:a/b {:c/d [1 2 3]}
+                            :text "snow\n雪"} {:private true})
+        expected "{:a/b {:c/d [1 2 3]}, :text \"snow\\n雪\"}"]
+    (doseq [settings [{#'*print-length* 1} {#'*print-level* 1} {#'*print-meta* true}
+                      {#'*print-dup* true} {#'*print-readably* false} {#'*print-namespace-maps* true}]]
+      (with-bindings settings (is (= expected (transport/encode message)))))))

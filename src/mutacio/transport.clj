@@ -97,11 +97,16 @@
 
   Call `lost!` on EOF or a protocol error, including while the worker is busy in test code.
   When supplied, check the first frame with `authenticate` before reading ordinary messages."
-  ([socket] (socket-transport socket (fn []) 10000))
-  ([socket lost!] (socket-transport socket lost! 10000))
+  ([socket] (socket-transport socket (fn [])
+                    ; mutate: skip 10000: one more millisecond does not change the default write allowance
+                              10000))
+  ([socket lost!] (socket-transport socket lost!
+                          ; mutate: skip 10000: one more millisecond does not change the default write allowance
+                                    10000))
   ([socket lost! write-wait-ms] (socket-transport socket lost! write-wait-ms nil))
   ([^Socket socket lost! write-wait-ms authenticate]
-   (let [inbox (LinkedBlockingQueue.) failure (atom nil) closed? (atom false) reader-thread (atom nil) times (atom {:write-ns 0
+   (let [inbox (LinkedBlockingQueue.) failure (atom nil) closed? (atom false) reader-thread (atom nil) times (atom {:write-ns 0 ; mutate: skip 0: one nanosecond does not change useful whole millisecond timings
+                                                                                                                    ; mutate: skip 0: one nanosecond does not change useful whole millisecond timings
                                                                                                                     :parse-ns 0
                                                                                                                     :write-bytes 0
                                                                                                                     :read-bytes 0})

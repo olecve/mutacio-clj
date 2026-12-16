@@ -19,14 +19,19 @@
        (doseq [file (file-seq (io/file "test-projects" project)) :when (.isFile ^File file)]
          (let [relative (str (.relativize (.toPath (io/file "test-projects" project)) (.toPath ^File file)))]
            (fixtures/write! root relative (change (slurp file)))))
-       (let [jvm (@#'main/this-jvm) resource io/resource registry @(ns-resolve 'clojure.spec.alpha 'registry-ref) specs @registry instrumented @(ns-resolve 'clojure.spec.test.alpha 'instrumented-vars) wrappers @instrumented instrument-options @@#'run/instrument-options]
+       (let [jvm (@#'main/this-jvm) resource io/resource registry @(ns-resolve 'clojure.spec.alpha 'registry-ref) specs @registry instrumented @(ns-resolve 'clojure.spec.test.alpha 'instrumented-vars) wrappers @instrumented instrument-options @@#'run/instrument-options
+             processes (atom []) start-process! socket-worker/start-process!]
          (try
            (doseq [n nss] (fixtures/sample-ns n) (run/load-text n (slurp (io/file root (fixtures/project-path n)))))
-           (with-redefs-fn {#'main/this-jvm #(update jvm :classpath (fn [cp] (str (io/file root "src") File/pathSeparator (io/file root "test") File/pathSeparator cp)))
+           (with-redefs-fn {#'socket-worker/start-process! (fn [builder] (let [process (start-process! builder)] (swap! processes conj process) process))
+                            #'main/this-jvm #(update jvm :classpath (fn [cp] (str (io/file root "src") File/pathSeparator (io/file root "test") File/pathSeparator cp)))
                             #'lock/lock-dir (constantly (io/file root "locks"))
                             #'io/resource (fn [path] (or (some #(let [file (io/file root % path)] (when (.isFile file) (.toURL (.toURI file)))) ["src" "test"]) (resource path)))}
              #(f root (assoc waits :cache-dir (str (io/file root "cache")))))
            (finally
+             (doseq [^Process process @processes]
+               (when (.isAlive process) (.destroyForcibly process))
+               (is (.waitFor process 1000 TimeUnit/MILLISECONDS)))
              (doseq [n (reverse nss)] (remove-ns n))
              (reset! registry specs)
              (reset! instrumented wrappers)
@@ -187,7 +192,10 @@
           (is (not (.isAlive ^Process owned)))
           (is (.isAlive ^Process other))
           (is (< (/ (- (System/nanoTime) started) 1e6) 2000))
-          (finally (socket-worker/end-process! owned 1000) (socket-worker/end-process! other 1000)))))))
+          (finally
+            (doseq [^Process process [owned other]]
+              (when (.isAlive process) (.destroyForcibly process))
+              (is (.waitFor process 1000 TimeUnit/MILLISECONDS)))))))))
 
 (deftest a-hung-worker-is-bounded-and-leaves-other-processes-and-the-cache-alone
   (with-project "baseline-jobs" (cons 'mutacio.fixtures.target test-nss)
@@ -195,14 +203,16 @@
     (fn [root options]
       (let [start socket-worker/start-process! owned (atom nil) other (sleeper root) started (System/nanoTime)]
         (try
-          (with-redefs [socket-worker/start-process! (fn [builder] (reset! owned (start builder)))]
+          (with-redefs [socket-worker/start-process! (fn [builder] (let [process (start builder)] (compare-and-set! owned nil process) process))]
             (is (thrown-with-msg? clojure.lang.ExceptionInfo #"missing.*worker-load-ms" (with-out-str (@#'main/shared-baseline targets test-nss (assoc options ::main/socket-baseline true ::main/load-wait-ms 6000))))))
           (is (some? @owned))
           (is (not (.isAlive ^Process @owned)))
           (is (.isAlive ^Process other))
           (is (< (/ (- (System/nanoTime) started) 1e6) 10000))
           (is (empty? (filter #(str/starts-with? (.getName ^File %) ".baseline-") (file-seq (io/file root "cache")))))
-          (finally (socket-worker/end-process! other 1000)))))))
+          (finally
+            (when (.isAlive ^Process other) (.destroyForcibly ^Process other))
+            (is (.waitFor ^Process other 1000 TimeUnit/MILLISECONDS))))))))
 
 (deftest child-exit-before-connect-stops-setup-and-reports-the-exit
   (with-project "baseline-jobs" []
@@ -286,8 +296,11 @@
                 (while (and (.isAlive ^java.lang.ProcessHandle @worker) (pos? (socket-worker/remaining-ms until))) (Thread/sleep 10)))
               (is (not (.isAlive ^java.lang.ProcessHandle @worker)))))
           (finally
-            (socket-worker/end-process! parent 1000)
-            (when (and @worker (.isAlive ^java.lang.ProcessHandle @worker)) (.destroyForcibly ^java.lang.ProcessHandle @worker))))))))
+            (when (.isAlive parent) (.destroyForcibly parent))
+            (is (.waitFor parent 1000 TimeUnit/MILLISECONDS))
+            (when (and @worker (.isAlive ^java.lang.ProcessHandle @worker))
+              (.destroyForcibly ^java.lang.ProcessHandle @worker)
+              (.get (.onExit ^java.lang.ProcessHandle @worker) 1000 TimeUnit/MILLISECONDS))))))))
 
 (deftest coordinator-shutdown-hook-ends-its-worker
   (coordinator-death false))
@@ -346,4 +359,4 @@
           (@#'socket-worker/dump-threads! (str (io/file root "no-jdk" "bin" "java")) process (str root) log 2000)
           (is (not (.exists attach)))
           (finally (.destroyForcibly ^Process process)
-                   (.waitFor ^Process process 5 java.util.concurrent.TimeUnit/SECONDS)))))))
+                   (.waitFor ^Process process 1000 TimeUnit/MILLISECONDS)))))))

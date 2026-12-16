@@ -291,9 +291,13 @@
           setup-ms (long (/ (- (System/nanoTime) started) 1e6))
           result (socket-worker/with-worker (assoc (this-jvm) :folder-lock (:folder-lock options)) identity
                    {:cache-dir (:cache-dir options)
+                    ; mutate: skip 300000: one more millisecond does not change the default startup allowance
                     :load-wait-ms (get options ::load-wait-ms 300000)
+                    ; mutate: skip 10000: one more millisecond does not change the default shutdown allowance
                     :stop-wait-ms (get options ::stop-wait-ms 10000)
+                    ; mutate: skip 700000: one more millisecond does not change the default command allowance
                     :command-wait-ms (get options ::command-wait-ms 700000)
+                    ; mutate: skip 10000: one more millisecond does not change the default dump allowance
                     :dump-wait-ms (get options ::dump-wait-ms 10000)}
                    (fn [connection remaining-ms] (baseline-loop targets test-nss (-> options (assoc ::load-wait-ms remaining-ms ::load-deadline-ns (:load-deadline-ns connection)) (dissoc ::baseline-guard-check!)) [connection] snapshot! hints)))]
       (when-let [check! (::baseline-guard-check! options)] (check!))

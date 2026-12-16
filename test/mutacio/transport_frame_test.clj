@@ -1,5 +1,5 @@
 (ns mutacio.transport-frame-test
-  (:require [clojure.test :refer [deftest is]] [mutacio.transport :as transport])
+  (:require [clojure.java.io :as io] [clojure.test :refer [deftest is]] [mutacio.transport :as transport])
   (:import (java.io ByteArrayInputStream ByteArrayOutputStream) (java.net Socket)))
 
 (deftest oversized-bootstrap-without-a-newline-stops-after-one-excess-byte
@@ -56,3 +56,52 @@
       (is (= {:token "right"} (transport/receive! connection 1000)))
       (is (= message (transport/receive! connection 1000)))
       (is (= [{:token "right"}] @checked)))))
+
+(deftest socket-send-writes-one-flushed-line-and-counts-utf8-bytes
+  (let [input (java.io.PipedInputStream.) peer (java.io.PipedOutputStream. input)
+        output (ByteArrayOutputStream.) flushes (atom 0)
+        writer (proxy [java.io.OutputStreamWriter] [output "UTF-8"]
+                 (flush [] (swap! flushes inc) (proxy-super flush)))
+        socket (proxy [Socket] [] (getInputStream [] input) (getOutputStream [] output)
+                      (close [] (.close peer) (.close input)))
+        lost (atom 0)]
+    (with-redefs [io/writer (fn [& _] writer)]
+      (let [connection (transport/socket-transport socket #(swap! lost inc) 100)]
+        (try
+          (transport/send! connection {:snow "雪"})
+          (is (= "{:snow \"雪\"}\n" (.toString output "UTF-8")))
+          (is (= 1 @flushes))
+          (is (= (alength (.getBytes "{:snow \"雪\"}\n" "UTF-8")) (:write-bytes (transport/socket-times connection))))
+          (finally (.close connection)))
+        (is (true? @(:closed? connection)))
+        (is (not (.isAlive ^Thread @(:reader-thread connection))))
+        (is (zero? @lost))))))
+
+(deftest eof-wakes-the-inbox-after-delivering-queued-messages
+  (let [lost (promise) closed (promise) socket (stream-socket "{:first true}\n{:second true}\n" closed)]
+    (with-open [connection (transport/socket-transport socket #(deliver lost true) 100)]
+      (is (true? (deref lost 500 false)))
+      (is (= {:first true} (transport/receive! connection 0)))
+      (is (= {:second true} (transport/receive! connection 0)))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"connection closed" (transport/receive! connection 500)))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"connection closed" (transport/receive! connection 0)))
+      (is (= (alength (.getBytes "{:first true}\n{:second true}\n" "UTF-8")) (:read-bytes (transport/socket-times connection)))))))
+
+(deftest empty-open-inbox-bounds-zero-and-negative-receive-waits
+  (let [input (java.io.PipedInputStream.) peer (java.io.PipedOutputStream. input)
+        socket (proxy [Socket] [] (getInputStream [] input) (getOutputStream [] (ByteArrayOutputStream.))
+                      (close [] (.close peer) (.close input)))]
+    (with-open [connection (transport/socket-transport socket (fn []) 100)]
+      (doseq [wait-ms [-1 0 10]]
+        (let [started (System/nanoTime)]
+          (is (nil? (transport/receive! connection wait-ms)))
+          (is (< (/ (- (System/nanoTime) started) 1e6) 500)))))))
+
+(deftest failed-writes-become-setup-errors
+  (let [input (java.io.PipedInputStream.) peer (java.io.PipedOutputStream. input)
+        output (proxy [java.io.OutputStream] [] (write ([_] (throw (java.io.IOException. "broken"))) ([_ _ _] (throw (java.io.IOException. "broken")))))
+        socket (proxy [Socket] [] (getInputStream [] input) (getOutputStream [] output)
+                      (close [] (.close peer) (.close input)))]
+    (with-open [connection (transport/socket-transport socket (fn []) 100)]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Could not write" (transport/send! connection {:message true})))
+      (is (zero? (:write-bytes (transport/socket-times connection)))))))

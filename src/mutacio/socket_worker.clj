@@ -7,12 +7,14 @@
            (java.util.concurrent FutureTask TimeUnit TimeoutException))
   (:gen-class))
 
+(defn- nano-time [] (System/nanoTime))
+
 (defn remaining-ms
   "Return the whole milliseconds remaining on a monotonic deadline."
   [until]
-  (max 0 (long (/ (- until (System/nanoTime)) 1e6))))
+  (max 0 (long (/ (- until (nano-time)) 1e6))))
 
-(defn deadline [wait-ms] (+ (System/nanoTime) (* 1000000 (long wait-ms))))
+(defn deadline [wait-ms] (+ (nano-time) (* 1000000 (long wait-ms))))
 
 (defn- credentials! [expected message]
   (when-not (and message (= expected (select-keys message (keys expected)))) (throw (error/setup-error "Invalid baseline worker authentication.")))
@@ -47,7 +49,9 @@
     (reset! connection (transport/socket-transport @socket (fn []) stop-wait-ms #(hello! credentials %)))
     (if-let [authenticated
              (try
-               (run/time-stage! stages :worker-auth-ms #(authenticate! @connection credentials (min 1000 (remaining-ms until))))
+               (run/time-stage! stages :worker-auth-ms #(authenticate! @connection credentials (min
+                                                                                              ; mutate: skip 1000: one more millisecond does not change the per connection authentication allowance
+                                                                                                1000 (remaining-ms until))))
                (catch Exception _ (.close ^Closeable @connection) nil))]
       authenticated
       (recur))))
@@ -55,7 +59,9 @@
 (defn- drain-output! [^Process process file tail open?]
   (try
     (with-open [input (.getInputStream process) output (io/output-stream file :append true)]
-      (let [buffer (byte-array 2048) recent (ByteArrayOutputStream.)]
+      (let [buffer (byte-array
+                    ; mutate: skip 2048: the copy buffer size does not change the output
+                    2048) recent (ByteArrayOutputStream.)]
         (loop []
           (when @open?
             (let [available (.available input)]
@@ -64,13 +70,17 @@
                   (when (pos? n)
                     (.write output buffer 0 n) (.flush output)
                     (.write recent buffer 0 n)
-                    (let [bytes (.toByteArray recent) start (max 0 (- (alength bytes) 32768))
+                    (let [bytes (.toByteArray recent) start (max 0 (- (alength bytes)
+                                                   ; mutate: skip 32768: the byte window only bounds memory before trimming the text tail
+                                                                      32768))
                           text (String. bytes start (- (alength bytes) start) "UTF-8")]
                       (.reset recent)
                       (.write recent bytes start (- (alength bytes) start))
                       (reset! tail (subs text (max 0 (- (count text) 8192)))))
                     (recur)))
-                (when (.isAlive process) (Thread/sleep 10) (recur))))))))
+                (when (.isAlive process) (Thread/sleep
+                                             ; mutate: skip 10: one more millisecond between output polls does not change the copied bytes
+                                          10) (recur))))))))
     (catch IOException _ nil)
     (catch InterruptedException _ nil)))
 
@@ -81,7 +91,9 @@
     (finally
       (reset! open? false)
       (.interrupt copying)
-      (.join copying 1000))))
+      (.join copying
+             ; mutate: skip 1000: one more millisecond does not change the final copier cleanup allowance
+             1000))))
 
 (defn end-process!
   "End only the owned process, with one bounded wait after forced termination."
@@ -104,7 +116,7 @@
     (try
       (let [command [(str (io/file (.getParentFile (io/file java)) "jcmd")) (str (.pid worker)) "Thread.print"]
             until (deadline wait-ms)
-            process (-> (ProcessBuilder. ^java.util.List command) (.redirectErrorStream true) (.redirectOutput (java.lang.ProcessBuilder$Redirect/appendTo log)) .start)]
+            process (-> (ProcessBuilder. ^java.util.List command) (.redirectErrorStream true) (.redirectOutput (java.lang.ProcessBuilder$Redirect/appendTo log)) start-process!)]
         (try (.waitFor process (remaining-ms until) TimeUnit/MILLISECONDS)
              (finally
                (when (.isAlive process) (.destroyForcibly process))
@@ -112,15 +124,23 @@
       (catch IOException _ (spit log "\nCould not collect the worker thread dump.\n" :append true))
       (finally (io/delete-file (io/file dir (str ".attach_pid" (.pid worker))) true)))))
 
+(defn- server-socket [] (ServerSocket.))
+(defn- worker-socket [] (Socket.))
+(defn- add-shutdown-hook! [hook] (.addShutdownHook (Runtime/getRuntime) hook))
+(defn- remove-shutdown-hook! [hook] (.removeShutdownHook (Runtime/getRuntime) hook))
+
 (defn with-worker
   "Start one worker from the parent's JVM description and call `f` with its transport.
 
   Keep startup and loading within `load-wait-ms` from launch. Always clean up this Process,
   including when authentication, loading, a job or shutdown fails."
   [{:keys [java jvm-options classpath dir folder-lock]} identity {:keys [cache-dir load-wait-ms stop-wait-ms command-wait-ms dump-wait-ms]
-                                                                  :or {load-wait-ms 300000
+                                                                  :or {load-wait-ms 300000 ; mutate: skip 300000: one more millisecond does not change the default startup allowance
+                                                                       ; mutate: skip 10000: one more millisecond does not change the default shutdown allowance
                                                                        stop-wait-ms 10000
+                                                                       ; mutate: skip 700000: one more millisecond does not change the default command allowance
                                                                        command-wait-ms 700000
+                                                                       ; mutate: skip 10000: one more millisecond does not change the default dump allowance
                                                                        dump-wait-ms 10000}} f]
   (when-not folder-lock (throw (error/setup-error "A socket worker requires the run's folder lock identity.")))
   (let [stages (atom {}) socket (atom nil) process (atom nil) connection (atom nil) tail (atom "") output-open? (atom true) copying (atom nil)
@@ -130,9 +150,10 @@
         result (atom nil) exit-failure (atom nil) until (deadline load-wait-ms)]
     (io/make-parents log)
     (spit log "")
-    (.addShutdownHook (Runtime/getRuntime) hook)
+    (add-shutdown-hook! hook)
     (try
-      (with-open [server (ServerSocket. 0 1 (InetAddress/getByName "127.0.0.1"))]
+      (with-open [server (server-socket)]
+        (.bind server (InetSocketAddress. (InetAddress/getByName "127.0.0.1") 0) 1)
         (let [command (vec (concat [java] jvm-options ["-Dstdout.encoding=UTF-8" "-Dstderr.encoding=UTF-8" "-XX:+ExitOnOutOfMemoryError" (str "-Dmutacio.worker=" (:worker identity)) (str "-Dmutacio.folder-lock=" (transport/encode folder-lock)) (str "-Dmutacio.worker-wait-ms=" load-wait-ms)] ["-cp" classpath "clojure.main" "-m" "mutacio.socket-worker"]))
               builder (doto (ProcessBuilder. ^java.util.List command) (.directory (io/file dir)) (.redirectErrorStream true))]
           (run! #(.remove (.environment builder) %) ["JAVA_TOOL_OPTIONS" "JDK_JAVA_OPTIONS" "_JAVA_OPTIONS"])
@@ -175,7 +196,7 @@
                                       (when-let [t @copying] (stop-output! t output-open? stop-wait-ms))))))))
           (finally
             (when-let [s @socket] (.close ^Socket s))
-            (try (.removeShutdownHook (Runtime/getRuntime) hook) (catch IllegalStateException _ nil))))))
+            (try (remove-shutdown-hook! hook) (catch IllegalStateException _ nil))))))
     (when-let [failure @exit-failure] (throw (error/setup-error (str failure "\nWorker log: " log (when-not (str/blank? @tail) (str "\n" @tail))))))
     (-> @result
         (update :baseline-stages #(into {} (map (fn [[k v]] [k (long v)])) (merge-with + % @stages)))
@@ -183,17 +204,17 @@
 
 (defn worker-main
   "Read the private bootstrap, join folder liveness and serve until stop or parent loss."
-  []
-  (let [wait-ms (Long/parseLong (System/getProperty "mutacio.worker-wait-ms" "300000"))
-        input (FutureTask. ^java.util.concurrent.Callable #(transport/decode (or (read-line) "")))
+  [read-input! properties parent-lost!]
+  (let [wait-ms (Long/parseLong (get properties :wait-ms "300000"))
+        input (FutureTask. ^java.util.concurrent.Callable #(transport/decode (or (read-input!) "")))
         _ (transport/daemon "mutacio-worker-bootstrap" #(.run input))
         {:keys [port identity credentials command-wait-ms]} (try (.get input wait-ms TimeUnit/MILLISECONDS) (catch TimeoutException _ (throw (error/setup-error "Missing worker bootstrap."))))
         until (deadline wait-ms)]
-    (lock/with-folder (lock/project-folder) (some-> (System/getProperty "mutacio.folder-lock") edn/read-string) true
+    (lock/with-folder (lock/project-folder) (some-> (:folder-lock properties) edn/read-string) true
       (fn [{:keys [ms]}]
-        (with-open [socket (Socket.)]
+        (with-open [socket (worker-socket)]
           (.connect socket (InetSocketAddress. "127.0.0.1" (int port)) (int (max 1 (remaining-ms until))))
-          (with-open [connection (transport/socket-transport socket #(.halt (Runtime/getRuntime) 2))]
+          (with-open [connection (transport/socket-transport socket parent-lost!)]
             (transport/send! connection (assoc credentials :type :hello))
             (let [reply (credentials! credentials (transport/receive! connection (remaining-ms until)))]
               (when-not (= :authenticated (:type reply)) (throw (error/setup-error "Missing authentication acknowledgment."))))
@@ -203,5 +224,8 @@
   "Run the hidden worker entry and exit even if test code leaves threads behind."
   {:mutate/skip "it halts the worker JVM; worker-main and real-process tests cover the lifecycle"}
   [& _]
-  (try (worker-main) (System/exit 0)
+  (try (worker-main read-line
+                    {:wait-ms (System/getProperty "mutacio.worker-wait-ms" "300000")
+                     :folder-lock (System/getProperty "mutacio.folder-lock")}
+                    #(.halt (Runtime/getRuntime) 2)) (System/exit 0)
        (catch Throwable e (binding [*out* *err*] (println (ex-message e))) (System/exit 2))))

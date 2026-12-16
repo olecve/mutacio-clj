@@ -167,3 +167,27 @@
       (is (= (record) (:record reply)))
       (is (transport/plain? reply))
       (is (= reply (transport/validate! reply))))))
+
+(deftest worker-reports-load-time-and-keeps-all-portable-record-fields
+  (let [[main connection] (transport/queue-pair) identity (identity-fields)
+        job (assoc (run/namespace-job []) :id 0)
+        portable (assoc (record) :note "plain" :retry-note "retry" :captured-functions [['app/f 'other/g]]
+                        :baseline-stages {:tests-ms 2} :baseline-recording-stages {:wrap-ms 1})]
+    (with-redefs [run/with-instrument-recording (fn [f] (f))
+                  run/baseline (fn [& _] (assoc portable :thread (Thread.)))]
+      (let [loaded (worker/step {:phase :new
+                                 :identity identity} connection
+                                (command identity :init {:targets []
+                                                         :test-nss []
+                                                         :options options}))
+            reply (transport/receive! main 20)]
+        (is (= :loaded (:phase loaded)))
+        (is (= :loaded (:type reply)))
+        (is (nat-int? (:load-ms reply)))
+        (worker/step (assoc loaded :phase :ready-for-baseline-job) connection (command identity :baseline-job {:job-id 0
+                                                                                                               :job job}))
+        (is (= :job-started (:type (transport/receive! main 20))))
+        (let [completed (transport/receive! main 20)]
+          (is (= portable (:record completed)))
+          (is (nat-int? (:work-ms completed)))
+          (is (= completed (transport/validate! completed))))))))
