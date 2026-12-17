@@ -1,5 +1,5 @@
 (ns mutacio.worker-test
-  (:require [clojure.java.io :as io] [clojure.test :refer [deftest is]] [mutacio.fixtures :as fixtures] [mutacio.run :as run] [mutacio.transport :as transport] [mutacio.worker :as worker]))
+  (:require [clojure.java.io :as io] [clojure.string :as str] [clojure.test :refer [deftest is]] [mutacio.fixtures :as fixtures] [mutacio.run :as run] [mutacio.transport :as transport] [mutacio.worker :as worker]))
 
 (def ^:private options {:timeout nil
                         :all-tests false
@@ -224,3 +224,161 @@
       (is (thrown? clojure.lang.ExceptionInfo (transport/validate! (assoc-in completed [:record :baseline-failed-work-ms] bad)))))
     (doseq [bad [[] {:core-wait-ms -1} {:machine-wait-ms 0.5}]]
       (is (thrown? clojure.lang.ExceptionInfo (transport/validate! (assoc stopped :resource-waits bad)))))))
+
+(deftest lifecycle-log-records-job-size-tests-retries-and-completion-without-protocol-noise
+  (let [lines (atom []) [main connection] (transport/queue-pair) identity (identity-fields)
+        job {:id 0
+             :type :batch
+             :test-nss '[app-test]
+             :jobs [(run/test-job '[app-test] '[app-test/first app-test/second])
+                    (run/namespace-job '[app-test] [])]}]
+    (binding [worker/*log-line!* #(swap! lines conj %)]
+      (doseq [[type payload] [[:init {:targets []
+                                      :test-nss '[app-test]
+                                      :options options}] [:snapshot {}]
+                              [:baseline-job {:job-id 0
+                                              :job job}] [:stop {}]]]
+        (transport/send! main (command identity type payload)))
+      (with-redefs [run/with-instrument-recording (fn [f] (f))
+                    worker/load! (fn [& _])
+                    worker/input-fingerprint (constantly (:input-fingerprint identity))
+                    run/baseline (fn [& _]
+                                   (run/*test-start!* 'app-test/first)
+                                   (binding [run/*baseline-retry-reason* "an assertion failed"] (run/*baseline-retry!* 2))
+                                   (run/*test-start!* 'app-test/second)
+                                   (binding [run/*baseline-retry-reason* "recording still failed"] (run/*baseline-retry!* 3))
+                                   (record))]
+        (worker/loop! identity connection 20)))
+    (let [events (mapv #(last (str/split % #"Z " 2)) @lines)]
+      (is (re-find #"loaded \d+ ms" (first events)))
+      (is (= ["job started 0 tests 2" "test started app-test/first"
+              "retry for job 0: an assertion failed; attempt 2" "test started app-test/second"
+              "plain fallback for job 0: recording still failed; attempt 3"] (subvec events 1 6)))
+      (is (re-find #"job completed 0 \d+ ms" (nth events 6)))
+      (is (= "stop received" (last events))))
+    (is (= [:loaded :job-started :job-retrying :job-retrying :job-completed :stopped]
+           (mapv :type (repeatedly 6 #(transport/receive! main 20)))))))
+
+(deftest lifecycle-log-observes-tests-on-the-test-thread-through-output-capture
+  (fixtures/with-project "labels"
+    (fn []
+      (let [lines (atom []) [_ connection] (transport/queue-pair) identity (identity-fields)
+            job (assoc (run/namespace-job '[mutacio.fixtures.target-test]) :id 0)]
+        (binding [worker/*log-line!* #(swap! lines conj %)]
+          (with-redefs [run/with-instrument-recording (fn [f] (f))
+                        run/baseline (fn [& _]
+                                       (let [result (run/run-tests '[mutacio.fixtures.target-test] 1000)]
+                                         (try (is (= :passed (:outcome result)))
+                                              (finally (when-let [^Thread thread (:thread result)]
+                                                         (.interrupt thread) (.join thread 1000) (is (not (.isAlive thread)))))))
+                                       (record))]
+            (worker/step {:phase :ready-for-baseline-job
+                          :identity identity
+                          :targets []
+                          :test-nss '[mutacio.fixtures.target-test]
+                          :options options}
+                         connection (command identity :baseline-job {:job-id 0
+                                                                     :job job}))))
+        (is (some #(str/includes? % "test started mutacio.fixtures.target-test/") @lines))
+        (is (some #(str/includes? % "test started mutacio.fixtures.target-test") @lines))))))
+
+(deftest lifecycle-lines-escape-newlines-and-name-load-and-job-failures
+  (let [lines (atom []) [_ connection] (transport/queue-pair) identity (identity-fields)]
+    (binding [worker/*log-line!* #(swap! lines conj %)]
+      (worker/log! 1 "first\nsecond\r\nthird")
+      (with-redefs [worker/load! (fn [& _] (throw (ex-info "load reason" {})))]
+        (worker/step {:phase :new
+                      :identity identity} connection
+                     (command identity :init {:targets []
+                                              :test-nss []
+                                              :options options})))
+      (with-redefs [run/with-instrument-recording (fn [f] (f))
+                    run/baseline (fn [& _] (throw (ex-info "job reason" {})))]
+        (worker/step {:phase :ready-for-baseline-job
+                      :identity identity
+                      :test-nss []
+                      :targets []
+                      :options options}
+                     connection (command identity :baseline-job {:job-id 0
+                                                                 :job (assoc (run/namespace-job []) :id 0)}))))
+    (is (str/ends-with? (first @lines) "first | second | third"))
+    (is (some #(str/ends-with? % "load failed: load reason") @lines))
+    (is (some #(str/ends-with? % "job failed 0: job reason") @lines))))
+
+(deftest lifecycle-prefix-includes-the-slot-and-a-parseable-time
+  (let [lines (atom [])]
+    (binding [worker/*log-line!* #(swap! lines conj %)] (worker/log! 7 "hello"))
+    (let [[_ timestamp] (re-find #"^\[mutacio worker 7\] (\S+) hello$" (first @lines))]
+      (is (string? timestamp))
+      (is (instance? java.time.Instant (java.time.Instant/parse timestamp))))))
+
+(deftest job-log-counts-tests-through-batches-and-whole-namespaces
+  (with-redefs [run/test-vars-of (fn [nss] (is (= '[app-test] nss)) ['a 'b 'c])]
+    (is (= 5 (@#'worker/job-test-count {:type :batch
+                                        :jobs [(run/test-job '[app-test] '[app-test/one app-test/two])
+                                               (run/namespace-job '[app-test])]})))))
+
+(defn- fake-job-failure [baseline]
+  (let [[parent connection] (transport/queue-pair) identity (identity-fields) lines (atom [])]
+    (binding [worker/*log-line!* #(swap! lines conj %)]
+      (with-redefs [run/with-instrument-recording (fn [f] (f)) run/baseline baseline]
+        (worker/step {:phase :ready-for-baseline-job
+                      :identity identity
+                      :targets []
+                      :test-nss []
+                      :options options}
+                     connection (command identity :baseline-job {:job-id 0
+                                                                 :job (assoc (run/namespace-job []) :id 0)}))))
+    {:lines @lines
+     :replies (loop [replies []]
+                (if-let [reply (transport/receive! parent 0)] (recur (conj replies reply)) replies))}))
+
+(deftest failure-and-retry-logs-put-output-below-a-single-lifecycle-line
+  (let [{:keys [lines replies]}
+        (fake-job-failure (fn [& _]
+                            (doseq [attempt [2 3]]
+                              (binding [run/*baseline-retry-reason* (str "retry summary " attempt "\nretry output " attempt "\nat retry.frame")]
+                                (run/*baseline-retry!* attempt)))
+                            (throw (ex-info "failure summary\nfailure output\nat failure.frame"
+                                            {:baseline-failure-kind :test
+                                             :baseline-failed-test 'app-test/fails}))))]
+    (doseq [text ["retry output 2" "retry output 3" "failure output" "at failure.frame"]]
+      (is (= 1 (count (filter #{text} lines)))))
+    (doseq [line (filter #(str/starts-with? % "[mutacio worker ") lines)]
+      (is (not (str/includes? line " | ")))
+      (is (not (str/includes? line "output"))))
+    (is (some #(str/ends-with? % "retry for job 0: retry summary 2; attempt 2") lines))
+    (is (some #(str/ends-with? % "plain fallback for job 0: retry summary 3; attempt 3") lines))
+    (is (some #(str/ends-with? % "job failed 0: failure summary") lines))
+    (is (= :job-started (:type (first replies))))
+    (is (= :test (:baseline-failure-kind (last replies))))
+    (is (= 'app-test/fails (:baseline-failed-test (last replies))))))
+
+(deftest timeout-logs-keep-forty-frames-per-attempt-and-send-the-first-project-frame
+  (let [frame (fn [class method line] (StackTraceElement. class method "core.clj" line))
+        frames (vec (concat [(frame "java.util.concurrent.LinkedBlockingQueue" "take" 1)
+                             (frame "jdk.internal.misc.Unsafe" "park" 2)
+                             (frame "clojure.lang.AFn" "invoke" 3)
+                             (frame "my.app_test$hangs" "invokeStatic" 4)]
+                            (repeat 50 (frame "my.app_test$caller" "invoke" 5))))
+        {:keys [lines replies]}
+        (fake-job-failure (fn [& _]
+                            (run/*test-timeout!* frames)
+                            (binding [run/*baseline-retry-reason* "first timeout"] (run/*baseline-retry!* 2))
+                            (run/*test-timeout!* frames)
+                            (throw (ex-info "test deadline" {:baseline-failure-kind :timeout}))))
+        failure (last replies)]
+    (is (= 2 (count (filter #(str/includes? % "test timed out at my.app_test$hangs.invokeStatic(core.clj:4)") lines))))
+    (is (= 80 (count (filter #(str/starts-with? % "\tat ") lines))))
+    (is (= :job-completed (:type failure)))
+    (is (= :timeout (:baseline-failure-kind failure)))
+    (is (= "my.app_test$hangs.invokeStatic(core.clj:4)" (:baseline-timeout-frame failure)))))
+
+(deftest timeout-with-only-runtime-frames-does-not-invent-a-project-location
+  (let [{:keys [lines replies]}
+        (fake-job-failure (fn [& _]
+                            (run/*test-timeout!* [(StackTraceElement. "java.lang.Thread" "sleep" "Thread.java" 1)])
+                            (throw (ex-info "timeout" {:baseline-failure-kind :timeout}))))]
+    (is (some #(str/ends-with? % "test timed out") lines))
+    (is (not (contains? (last replies) :baseline-timeout-frame)))
+    (is (= :timeout (:baseline-failure-kind (last replies))))))

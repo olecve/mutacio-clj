@@ -58,7 +58,25 @@ needs shared machine access. If that wait expires, it stops with exit 2 and
 `Shared machine access timed out before setup. Wait for the other run.` The reference lists the
 [resource reports and library limits](reference.md#reports). The EDN `:resource-locks` and `:baseline-resource-locks`
 maps keep core and machine wait times apart from test work. Worker acquisition times appear as `:resource-waits` in
-`:baseline-worker-times`. All times are whole milliseconds. No new command line option is added.
+`:baseline-worker-times`. All times are whole milliseconds.
+
+Use `--jobs N` (a whole number of at least 1) to record the baseline in up to N worker JVMs. Workers start and load
+together; once fixtures and hooks keep their namespace together. Mutants stay serial. Without `--jobs`, with `-a`, or
+with an explicit `--timeout`, the baseline stays serial. Exact reuse starts no workers. Tests must prepare their own
+state, use private temporary folders and ports, finish background work, and avoid writes in the project folder. The EDN
+report shows baseline wall time in `:baseline-ms`, its phases in `:baseline-stages`, and each worker's start, load,
+work, idle, stop and total times in `:baseline-worker-times`.
+
+### When a worker fails
+
+Read `.mutate-cache/workers/N.log` for the slot named in the error. Timestamped `[mutacio worker N]` lines show startup,
+loading, jobs and tests; other lines are test output. Assertion failures name the failed test and show its output once,
+without a dump. A timeout logs up to 40 test-thread frames before interruption and names the first project frame. Other
+live worker failures leave a bounded JVM dump before termination. For an exit hang, look for a shutdown hook or work
+left in the background. Other usual causes are shared state, fixed ports or paths, and tests that depend on order. Run
+the same command with `--jobs 1` to run those tests in one worker. Omit `--jobs` to use the serial baseline. Logs of a
+failed run remain until the next run starts workers; a custom cache directory also moves the logs. The failed EDN report
+includes `:baseline-worker-failure`, which the job summary prints.
 
 A suspended baseline child keeps the folder unavailable after its parent dies, until that child ends. Workers also keep
 shared machine access without a core reservation. Per-target children and stuck-mutant replacements join their parent's

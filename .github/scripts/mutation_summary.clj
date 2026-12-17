@@ -34,6 +34,8 @@
            t :totals} targets]
     (println (row [(str "`" target "`") (:mutants t 0) (:killed t 0) (:survived t 0) (:no-coverage t 0)
                    (:timeout t 0) (percent score) (seconds duration-ms) (or stopped "")])))
+  (doseq [{:keys [target baseline-worker-failure]} targets :when baseline-worker-failure]
+    (println (str "\nBaseline worker failure for `" target "`:\n\n```edn\n" (pr-str baseline-worker-failure) "\n```")))
   (let [survivors (for [{:keys [target mutants]} targets
                         m mutants
                         :when (gaps (:outcome m))]
@@ -58,8 +60,8 @@
     (println (row ["---" "---"]))
     (println (row [(baseline-time (:report-prepare-ms report)) (baseline-time ms)]))
     (println (str "\nReport writes completed before this report: " ms " ms. This excludes its own write.\n")))
-  (println (row ["Target" "Total" "JVMs" "All baselines" "Plan checks" "Mutants" "Other" "Prepare" "Load" "Baseline" "Write check" "Reused" "Test load" "Baseline key" "Snapshot" "Git ignored" "Capture scan" "Recording" "Wrap" "Tests" "Fixtures/overhead" "Unwrap" "Guard start" "Cache write" "Plain" "Baseline other" "Hint lookup" "Hints" "Inventory" "Grouping" "Manifest" "Jobs wall" "Merge" "Worker start" "Worker load" "Dispatch" "State" "Worker stop" "Worker connect" "Worker auth" "Worker shutdown" "Worker dump" "Folder lock" "Core wait" "Machine wait" "Worker core wait" "Worker machine wait" "Failed baseline work"]))
-  (println (row (repeat 48 "---")))
+  (println (row ["Target" "Total" "JVMs" "All baselines" "Plan checks" "Mutants" "Other" "Prepare" "Load" "Baseline" "Write check" "Reused" "Test load" "Baseline key" "Snapshot" "Git ignored" "Capture scan" "Recording" "Wrap" "Tests" "Fixtures/overhead" "Unwrap" "Guard start" "Cache write" "Plain" "Baseline other" "Hint lookup" "Hints" "Inventory" "Grouping" "Manifest" "Jobs wall" "Merge" "Worker start" "Worker load" "Dispatch" "State" "Worker stop" "Worker connect" "Worker auth" "Worker shutdown" "Worker dump" "Folder lock" "Core wait" "Machine wait" "Worker core wait" "Worker machine wait" "Failed baseline work" "Worker locks wall"]))
+  (println (row (repeat 49 "---")))
   (doseq [{:keys [target duration-ms jvms plan-ms mutants prepare-ms load-ms baseline-ms baseline-write-check-ms baseline-reused? test-load-ms baseline-stages baseline-recording-stages baseline-timing-hints? lock-ms resource-locks baseline-resource-locks baseline-failed-work-ms]} targets]
     (let [plans (reduce + 0 (vals plan-ms))
           mutant-ms (reduce + 0 (keep :ms mutants))
@@ -105,7 +107,8 @@
                      (baseline-time (:machine-wait-ms resource-locks))
                      (baseline-time (:core-wait-ms baseline-resource-locks))
                      (baseline-time (:machine-wait-ms baseline-resource-locks))
-                     (baseline-time baseline-failed-work-ms)]))))
+                     (baseline-time baseline-failed-work-ms)
+                     (baseline-time (:worker-lock-ms baseline-stages))]))))
   (println (str "\nTotal includes every JVM, including child startup and shutdown. All baselines sums their baseline and reuse steps."
                 " Shared setup and a shared baseline count for each target that used them."
                 " Prepare, Load, Baseline, Write check, Reused and baseline stages describe the last JVM."
@@ -122,6 +125,17 @@
         (println (row [(str "`" target "`") (pr-str id) (baseline-time work-ms) (baseline-time accepted-ms) (baseline-time failed-work-ms)
                        (baseline-time (:recording-ms stages)) (baseline-time (:plain-ms stages))])))
       (println "\nWork includes failed attempts. Accepted work sets the serial timeout estimate. Job work can overlap in workers; do not subtract it from wall time.")))
+  (let [workers (for [{:keys [target baseline-worker-times]} targets
+                      worker baseline-worker-times] [target worker])]
+    (when (seq workers)
+      (println "\n### Baseline workers (work)\n")
+      (println (row ["Target" "Slot" "Total" "Start" "Load" "Work" "Idle" "Stop" "Connect" "Auth" "Dump"]))
+      (println (row (repeat 11 "---")))
+      (doseq [[target {:keys [worker duration-ms start-ms load-ms work-ms idle-ms stop-ms worker-connect-ms worker-auth-ms worker-dump-ms]}] workers]
+        (println (row [(str "`" target "`") worker (baseline-time duration-ms) (baseline-time start-ms)
+                       (baseline-time load-ms) (baseline-time work-ms) (baseline-time idle-ms) (baseline-time stop-ms)
+                       (baseline-time worker-connect-ms) (baseline-time worker-auth-ms) (baseline-time worker-dump-ms)])))
+      (println "\nWorker intervals overlap. Their sum is work, not baseline wall time.")))
   (let [connections (for [{:keys [target baseline-transport-times baseline-worker-times]} targets
                           connection (concat (when baseline-transport-times [(assoc baseline-transport-times :owner "main")]) (map #(merge (:transport-times %) {:owner (str "worker " (:worker %) "/" (:generation %))
                                                                                                                                                                  :load-ms (:load-ms %)

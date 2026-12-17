@@ -93,9 +93,9 @@ MC-0016, a daemon or cross-run worker sharing.
 - [ ] Jobs 1 and 2 give serial test membership and calls on isolated fixtures, with conservative flags and global
       fallback. Tests cover hooks, once and each fixtures, nested calls, full load order, registrations and spec
       instrumentation.
-- [ ] No `--jobs`, `-a` and explicit `--timeout` preserve serial baseline behavior. An order-dependent fixture with `-a`
+- [x] No `--jobs`, `-a` and explicit `--timeout` preserve serial baseline behavior. An order-dependent fixture with `-a`
       starts no baseline workers.
-- [ ] Regression: two isolated tests each take 700 ms. With `--jobs 2 --timeout 1000`, the serial baseline rejects their
+- [x] Regression: two isolated tests each take 700 ms. With `--jobs 2 --timeout 1000`, the serial baseline rejects their
       combined run before any mutant, with exit 2 and no record. Separate jobs would pass. Cover a definition that uses
       `:every`, since its plan has no separate full-suite check.
 - [ ] Each try gets its full limit. With `--timeout 1000`, a recording that fails after 900 ms can retry and pass after
@@ -126,7 +126,7 @@ MC-0016, a daemon or cross-run worker sharing.
       mutants.
 - [ ] Main wall stages reconcile with `:baseline-ms`. Overlapping worker work never creates negative `:other-ms` or
       elapsed shares above 100%.
-- [ ] Keep the feature opt-in. MC-0064 compares 1/2/4 workers, hybrid versus namespace units and hints versus counts
+- [x] Keep the feature opt-in. MC-0064 compares 1/2/4 workers, hybrid versus namespace units and hints versus counts
       before a default change.
 
 ### Changes 2026-12-11
@@ -135,3 +135,23 @@ Created for the gap report's first measurable release, step 4. Baseline recordin
 first release stops its workers after merge. MC-0016 later retains them for mutants under the same `--jobs` option.
 
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation notes
+
+- Jobs stay opt-in and fixture-aware. Explicit timeouts and all-tests mode stay serial to preserve their semantics.
+- Workers reserve private core shares together and start concurrently; main retains its share for serial mutants.
+- Exact reuse starts no worker. Modes stay separate, N stays out of the key, and child JVMs receive the jobs option.
+- Accepted work sets limits; current baseline-timeout behavior follows the newer code rather than the proposal.
+- Connected scopes share one dump-plus-stop allowance; incomplete startup cancels immediately to bound cleanup.
+- Times are whole milliseconds at their sources. Overlapping connect/auth times stay per slot, including on failure.
+- Each failed scope attaches only its own times, so forwarding a startup error cannot duplicate another slot.
+- Failed tests show their output once, without dumps or hang hints; jobs 1 then serial checks isolation.
+- Worker baselines save up to 40 frames before interrupting a timed-out test, so its project frame remains available.
+- Lifecycle reasons use one line; full output follows. Tails have ten lines of at most 200 characters to stay readable.
+- Diagnostics wrap the old I/O bodies to keep indentation-only lines out of the mutation check.
+- Private cache, lock and temporary folders and child-specific fixture conditions keep worker-hosted tests isolated.
+- Both review rounds caught hand-planted faults: 41 then 42. Every restored source matched its original hash.
+- Checks: changed namespaces ran; the corrected run namespace passed 179 tests and final fast regressions passed 22.
+- With real sockets, the full suite passed: 1071 tests. A `--jobs 2` run of this repository passed with the same
+  outcomes as a serial run. Its baseline took 285 s, and the serial one 421 s, one run each and not a measurement.
+- Open: five runs of each mode at a quiet time; ADR 0019 stays Proposed until then.
