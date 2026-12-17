@@ -1185,6 +1185,7 @@
             (is (str/starts-with? stopped (str "the tests of the mutant step/3:66/inc->dec changed files in "
                                                (guard/folder-name root)
                                                ", and the runner did not undo them:\n  added note.txt\n")))
+            (is (str/includes? stopped "\nIf an editor or another program changed them during the run, keep the changes and run again."))
             (is (str/includes? stopped "\nAlso, restoring step failed, so the namespace stays mutated: "))
             (is (= ["step/3:16/when->when-not"] @recorded (map :id results))
                 "mutant that changed file gets no outcome")
@@ -1205,6 +1206,7 @@
                 "form of mutant runs while it loads, and may write")
             (is (str/includes? stopped (str "\nLoading the mutated definition step, or putting the original back, changed"
                                             " them. Delete or restore them, and look at the top-level code of step.")))
+            (is (str/includes? stopped "\nIf an editor or another program changed them during the run, keep the changes and run again."))
             (is (not (str/includes? stopped "Files/createTempDirectory"))
                 "no test ran, so no test folder to fix")))))))
 

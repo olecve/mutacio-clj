@@ -67,6 +67,10 @@ state, use private temporary folders and ports, finish background work, and avoi
 report shows baseline wall time in `:baseline-ms`, its phases in `:baseline-stages`, and each worker's start, load,
 work, idle, stop and total times in `:baseline-worker-times`.
 
+Starting the workers takes time, so `--jobs` helps when the baseline takes minutes and can slow down a short one. To
+compare the times with and without it, give `--fresh` to both runs. Otherwise the second run can reuse the results of
+the first, skip the baseline, and look faster than it is.
+
 ### When a worker fails
 
 Read `.mutate-cache/workers/N.log` for the slot named in the error. Timestamped `[mutacio worker N]` lines show startup,

@@ -4393,9 +4393,9 @@
        (fn [root]
          (let [loop-baseline run/baseline writes (atom [])]
            (with-redefs [run/baseline (fn [& args] (let [result (apply loop-baseline args)] (spit (io/file root "test-write.txt") "changed") result)) cache/write-baseline! (fn [& args] (swap! writes conj args))]
-             (is (thrown-with-msg? clojure.lang.ExceptionInfo #"baseline changed files" (with-out-str (@#'mutate/shared-baseline loop-targets loop-test-nss {::mutate/baseline-workers 3
-                                                                                                                                                             :guard-root (str root)
-                                                                                                                                                             :cache-dir (str (io/file root "cache"))})))))
+             (is (thrown-with-msg? clojure.lang.ExceptionInfo #"(?s)baseline changed files.*If an editor or another program did, keep the changes and run again" (with-out-str (@#'mutate/shared-baseline loop-targets loop-test-nss {::mutate/baseline-workers 3
+                                                                                                                                                                                                                                      :guard-root (str root)
+                                                                                                                                                                                                                                      :cache-dir (str (io/file root "cache"))})))))
            (is (empty? @writes)))))))
 
 (deftest exact-reuse-starts-no-worker-and-is-independent-of-worker-count
