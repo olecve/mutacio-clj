@@ -426,3 +426,46 @@
             (fixtures/write! dir "log.txt" "false")
             (is (= [["log.txt" :changed]] (guard/look third-target))
                 "later targets still check the baseline bytes")))))))
+
+(deftest run-outputs-exclude-exact-files-and-new-folders-but-keep-their-neighbors
+  (fixtures/with-temp-dir
+    (fn [root]
+      (fixtures/write! root "baseline.txt" "baseline")
+      (.mkdir (io/file root "existing"))
+      (let [before (guard/snapshot root #{})
+            outputs [(str (io/file root "new/report.edn"))
+                     (str (io/file root "new/report.edn.mutacio.tmp"))
+                     (str (io/file root "new"))
+                     (str (io/file root "existing/page.html"))]
+            outputs (assoc outputs 2 (str (nth outputs 2) "/"))
+            original (guard/start root #{} {} before false)
+            guarded (guard/with-outputs original outputs)]
+        (is (= (:hashes original) (:hashes guarded)))
+        (is (= (:created-folders original) (:created-folders guarded)))
+        (fixtures/write! root "new/report.edn" "report")
+        (fixtures/write! root "new/report.edn.mutacio.tmp" "temporary")
+        (fixtures/write! root "existing/page.html" "page")
+        (is (nil? (guard/look guarded)))
+        (is (nil? (guard/look (guard/reference guarded))))
+        (fixtures/write! root "new/unrelated.txt" "test write")
+        (is (= [["new/unrelated.txt" :added]] (guard/look guarded)))
+        (.delete (io/file root "new/unrelated.txt"))
+        (.delete (io/file root "existing/page.html"))
+        (.delete (io/file root "existing"))
+        (is (= [["existing/" :deleted]] (guard/look guarded)))))))
+
+(deftest output-paths-match-through-symlinks-and-relative-parts
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [real (doto (io/file root "real") .mkdir)
+            link (io/file root "link")]
+        (java.nio.file.Files/createSymbolicLink (.toPath link) (.toPath real) (make-array java.nio.file.attribute.FileAttribute 0))
+        (let [before (guard/snapshot root #{})
+              guarded (guard/with-outputs (guard/start root #{} before before false)
+                        [(str (io/file link "../link/run.edn")) "/outside/not-a-report"])]
+          (fixtures/write! root "real/run.edn" "report")
+          (is (nil? (guard/look guarded)))
+          (fixtures/write! root "real/neighbor.edn" "test write")
+          (is (= [["real/neighbor.edn" :added]] (guard/look guarded)))
+          (.delete link)
+          (is (some #{["link" :deleted]} (guard/look guarded))))))))

@@ -225,6 +225,20 @@
     :as file-guard}]
   (assoc file-guard :files (atom (snapshot-with root @rules))))
 
+(defn with-outputs
+  "Exclude the run's exact output paths without changing the baseline's write hashes."
+  [file-guard outputs]
+  (let [root (.toPath (.getCanonicalFile (io/file (:root file-guard))))]
+    (assoc file-guard :outputs
+           (into #{} (keep (fn [output]
+                             (let [path (.toPath (.getCanonicalFile (io/file output)))]
+                               (when (.startsWith path root)
+                                 (str (.relativize root path)
+                                      (when (str/ends-with? output "/") "/")))))) outputs))))
+
+(defn- without-outputs [files outputs]
+  (apply dissoc files outputs))
+
 (defn- newly-ignored
   "Return the added paths of `changed` that git ignores, without the paths in a folder among them."
   [root changed]
@@ -242,9 +256,9 @@
   baseline wrote and a test wrote again with the same bytes is not hashed again. When git can
   tell, a new path that git ignores is no change, and neither is a new folder that holds one:
   the guard skips them from then on."
-  [{:keys [root rules git? files hashes]}]
-  (let [now (snapshot-with root @rules)
-        changed (changes root @files now hashes)
+  [{:keys [root rules git? files hashes outputs]}]
+  (let [now (without-outputs (snapshot-with root @rules) outputs)
+        changed (changes root (without-outputs @files outputs) now hashes)
         ignored (when (and git? (some #(= :added (second %)) changed))
                   (newly-ignored root changed))
         rules-now (if (seq ignored)

@@ -580,6 +580,41 @@ A path that does not end in `.edn` names a folder with one `<target>.edn` per ta
 with `:exit` and `:duration-ms`, at the top level. A folder from an earlier version at a path that ends in `.edn` stops
 the run before it starts, with a message.
 
+After each finished target, both run modes replace the combined file with the targets finished so far. Until all
+requested targets finish, this report has `:partial? true`, `:targets-pending` with the remaining names in command
+order, and `:exit 2`. Repeated target names stay repeated. The final write removes the partial markers. An ordinary
+early stop still writes its final report as described below. Partial writes print no extra console lines. Per-target EDN
+files and HTML pages are written after their own target and cover that whole target, so they have no partial markers. A
+single target writes its reports once, as before. There are no writes after each definition.
+
+Each report is rendered into a reserved sibling named `<report-path>.mutacio.tmp`, then moved over its destination with
+an atomic replacement. If the file system does not support an atomic move, the runner replaces the file with a plain
+move. A failed write removes the sibling. The project folder lock keeps runs from sharing it. A target with no source on
+the classpath stops the run and keeps the earlier report; with one JVM per target, only the child finds that, after the
+removal. Once the sources are found, the runner removes old files at the requested report and page destinations and
+their reserved siblings, before loading namespaces or making cache keys. A destination that cannot be removed stops
+setup. Symlink destinations are resolved before removal and stay fixed for the run.
+
+The file guard excludes only the run's exact output destinations, reserved siblings, and missing parent folders that
+those writes need. It still checks other files in those folders and existing parent folders. Child and handoff JVMs get
+the same exclusions. These exclusions are applied after the baseline record is stored, so the baseline's write hashes
+and stored record keep their existing meaning.
+
+A report or page under a cache input tree waits until the end of the run. These trees are `cache/source-roots` and
+classpath directories under the working directory. This keeps intermediate writes from changing a later target's cache
+key, including a target in a new JVM. Child runs use their own working folder and classpath for this check. Missing
+classpath folders count too, since an output write could make them new cache inputs. Choose outputs outside these trees;
+`mutation/` works with the usual `src` and `test` classpath. The check resolves relative path parts and checks both the
+given path and its symlink destination. A link in a source tree can supply bytes to the key even when its destination is
+outside that tree.
+
+`:report-prepare-ms` records planning output paths and removing old reports. `:report-write-ms` records completed report
+work before the current write starts: rendering EDN or HTML, creating parent folders, writing, moving and cleaning up.
+Both are whole milliseconds, separate from baseline, plan and mutant times. The write time is cumulative within the
+report writer's JVM and excludes the report's own write and any later writes, such as a page written after its EDN
+report. Target files share their parent's counter; private child reports have their child's counter. The combined report
+records the parent's work. The job summary shows the completed write time separately.
+
 A run that stops early still writes the combined file. It holds the targets that finished and the one that stopped. A
 child JVM that writes no report has zero counts and `:stopped` in the combined file. A stopped target has `:stopped`,
 the reason in words. A target that stopped during mutation also has `:stop-reason`: `:stuck`, `:plan-stuck`,

@@ -1,11 +1,11 @@
 ---
 id: MC-0108
 title: "Write the report after each target"
-status: Next
+status: Review
 labels: ["report", "run"]
 dependencies: []
 created_date: "2026-12-16"
-updated_date: "2026-12-16"
+updated_date: "2026-12-17"
 references: []
 ---
 
@@ -31,9 +31,41 @@ only in the log, and those of `mutacio.socket-worker` were only counts.
 
 ### Acceptance checks
 
-- [ ] A run ended after its first target leaves a readable report with that target, marked as partial.
-- [ ] A full run's report is the same as today.
-- [ ] The job summary of a cancelled run shows the finished targets and says that the run is partial.
-- [ ] A report path inside the project stops no run.
+- [x] A run ended after its first target leaves a readable report with that target, marked as partial.
+- [x] A full run's report is the same as today.
+- [x] The job summary of a cancelled run shows the finished targets and says that the run is partial.
+- [x] A report path inside the project stops no run.
 
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation notes
+
+- Write at each target boundary in both run modes. Do not write after each definition: a definition does not complete a
+  target, and saving on every definition would add repeated report work. A single target keeps one final write.
+- Find the sources first, so a mistyped target keeps the earlier report. With one JVM per target, only the child finds
+  that, after the removal. Then remove old requested EDN reports, HTML pages and reserved temporary siblings before
+  namespace loading and cache key construction. Fail setup if a destination cannot be cleared. Resolve destinations
+  before removal to preserve file symlinks.
+- Reserve the exact sibling `<report-path>.mutacio.tmp`. Render and write there, then replace atomically. Fall back only
+  for `AtomicMoveNotSupportedException`; clean up after a write or move fails.
+- Pass exact guard exclusions to children and handoff JVMs. Exclude new parent folder entries without excluding their
+  other contents. Add exclusions only to the live guard after saving the baseline, keeping its record and write hashes.
+- Defer outputs inside cache source trees and classpath directories until the end, even if git ignores them. This
+  conservative choice keeps later JVMs' keys stable. Check both given and resolved paths: a link inside a source tree
+  can supply bytes to the key from outside that tree. Paths outside those trees keep finished targets after
+  cancellation.
+- Record output setup in `:report-prepare-ms` and completed report writes in `:report-write-ms`, in whole milliseconds.
+  Rendering and file work count. A report cannot include its own write or later writes. The combined report counts the
+  parent's work; private child reports count the child's work.
+- Keep the final report's existing meaning for ordinary early stops. Only intermediate combined reports have partial
+  markers. Per-target reports and pages cover whole targets.
+- Both workflows already use `always()` for job summaries and uploads, including cancellation, so neither needs a
+  change. Fast tests check those conditions and the partial summary's wording.
+- Add no mutation skip markers or literal skips. Keep the guard namespace's existing skip unchanged: the runner uses it
+  to check mutants, so mutating it can break the run. Its own fast tests and hand-planted bugs check the new logic.
+
+## Verification
+
+The full suite passes outside the sandbox, with real sockets and worker JVMs. Formatting, lint and the Markdown check
+pass. Codex planted 36 bugs by hand, one at a time, and each failed a named fast test. One test kills a real JVM after
+its first target and reads the partial report.

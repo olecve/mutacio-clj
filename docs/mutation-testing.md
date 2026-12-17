@@ -355,6 +355,30 @@ exit 2. The cache keeps what finished. With more than one target, `-r run.edn` w
 paths and `--html` name a folder with a file for each target, such as `pages/my.app.core.html`. `--apply` takes one
 namespace.
 
+After each target finishes, the run saves its EDN file and page and replaces the combined report with the results so
+far. If the command is cancelled or killed during a later target, the combined file keeps the finished targets. It has
+`:partial? true`, `:targets-pending` with the missing names in command order, and `:exit 2`. The job summary names the
+missing targets at the top and lists the finished ones. Both CI workflows write the summary and upload reports even when
+the mutation step is cancelled. An ordinary early stop still writes its usual final report. A complete report has no
+partial markers.
+
+Each replacement uses a temporary file beside the report and an atomic move, with a plain replacement when the file
+system cannot move atomically. The run removes old requested reports and their temporary files before it starts, so an
+old result cannot stand in for this run. It writes once per target, with no writes after each definition and no extra
+console lines for partial reports. A single target still writes once.
+
+Keep reports in a separate folder such as `mutation/`. A report or page under `src/`, `test/`, `docs/`, another cache
+input tree, or a classpath directory waits until the whole run ends, so it cannot change a later target's cache key.
+This also applies to paths through symlinks and classpath folders that do not exist yet. Each child uses its own working
+folder and classpath for this check. The file guard leaves out only the requested files, their temporary files, and new
+parent folders they need. A test that changes another file in a report folder still stops the run. Child JVMs use the
+same exclusions, without changing stored baseline write allowances.
+
+The EDN report's `:report-prepare-ms` times output planning and old report removal. Its `:report-write-ms` is the
+cumulative time of completed report writes in that writer's JVM, including rendering and replacing files, in whole
+milliseconds. It excludes its own write and any writes that come later. The combined report shows the parent's work;
+private child reports count their own work. Test and mutant times keep their own fields.
+
 The targets share one baseline. It records which tests call each function of every target and how long each test takes.
 The console names the targets it covers. If every target reuses all its outcomes under the same cache key, no baseline
 runs. After a source change, `--iterate` still runs the full baseline, even when it reuses all outcomes. Each target

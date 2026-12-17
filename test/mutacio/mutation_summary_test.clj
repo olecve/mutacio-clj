@@ -145,3 +145,41 @@
                                 :baseline-failed-work-ms 6})]
     (is (str/includes? output "| Folder lock | Core wait | Machine wait | Worker core wait | Worker machine wait | Failed baseline work |"))
     (is (str/includes? output "| 1 ms | 2 ms | 3 ms | 4 ms | 5 ms | 6 ms |"))))
+
+(deftest partial-summary-leads-with-missing-targets-and-shows-finished-ones
+  (let [text (summary-output {:partial? true
+                              :targets-pending '[b c]
+                              :exit 2
+                              :duration-ms 120
+                              :report-write-ms 17
+                              :report-prepare-ms 3
+                              :totals {:mutants 1
+                                       :survived 1}
+                              :targets [{:target 'a
+                                         :mutants [{:id "f"
+                                                    :outcome :survived}]
+                                         :totals {:mutants 1
+                                                  :survived 1}}]})]
+    (is (str/includes? text "This run is partial. Targets still missing: b, c."))
+    (is (< (str/index-of text "This run is partial") (str/index-of text "Exit code")))
+    (is (str/includes? text "| `a` | 1 | 0 | 1 |"))
+    (is (str/includes? text "Report writes completed before this report: 17 ms. This excludes its own write."))
+    (is (str/includes? text "| Report preparation | Completed report writes |\n| --- | --- |\n| 3 ms | 17 ms |"))
+    (is (str/includes? text "- `a` `"))))
+
+(deftest a-final-summary-has-no-partial-notice
+  (let [text (summary-output {:exit 0
+                              :totals {}
+                              :targets [{:target 'a
+                                         :totals {}}]})]
+    (is (not (str/includes? text "This run is partial")))
+    (is (not (str/includes? text "Targets still missing")))
+    (is (not (str/includes? text "Report writes completed")))
+    (is (not (str/includes? text "| Report preparation |")))
+    (is (str/includes? text "| `a` |"))))
+
+(deftest cancellation-keeps-the-summary-and-artifact-steps
+  (doseq [path [".github/workflows/pr-mutation.yml" ".github/workflows/nightly.yml"]]
+    (let [workflow (slurp path)]
+      (is (re-find #"Write the job summary\s+if: always\(\)" workflow))
+      (is (re-find #"uses: actions/upload-artifact@v7\s+if: always\(\)" workflow)))))
