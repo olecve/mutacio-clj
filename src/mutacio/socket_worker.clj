@@ -73,7 +73,7 @@
 (defn- failure-message [details reason tail live?]
   (let [{:keys [phase limit-ms job-id failed-test last-test kind timeout-frame]} details
         ended? (contains? details :exit-code)
-        timeout? (or (= :timeout kind) (and limit-ms (<= limit-ms (:waited-ms details 0))))
+        timeout? (or (= :timeout kind) (and limit-ms (<= limit-ms (:waited-ms details))))
         test-failed? (= :test kind)
         phase-name (get {:start "starting or authenticating"
                          :load "loading namespaces"
@@ -276,7 +276,9 @@
         result (atom nil) exit-failure (atom nil) failure (atom nil) until (atom nil)
         diagnostics (atom {:phase :start
                            :limit-ms load-wait-ms
-                           :since-ns (nano-time)})
+                           :since-ns (nano-time)
+                           ; mutate: skip 0: one nanosecond does not change the whole millisecond cleanup allowance
+                           :dump-elapsed-ns 0})
         context #(hash-map :identity identity :diagnostics diagnostics :process @process :log log :tail tail)
         dump! #(when-let [p (when (some-> ^Process @process .isAlive) @process)]
                  (run/time-stage! stages :worker-dump-ms
@@ -331,12 +333,12 @@
                                     (swap! diagnostics assoc :dump-elapsed-ns (- (nano-time) started))))
                                 (finally
                                   (try
-                                    (when-let [p @process] (end-process! p (remaining-ms (+ until (:dump-elapsed-ns @diagnostics 0)))))
+                                    (when-let [p @process] (end-process! p (remaining-ms (+ until (:dump-elapsed-ns @diagnostics)))))
                                     (finally
                                       (try
-                                        (when-let [c @connection] (transport/close-within! c (remaining-ms (+ until (:dump-elapsed-ns @diagnostics 0)))))
+                                        (when-let [c @connection] (transport/close-within! c (remaining-ms (+ until (:dump-elapsed-ns @diagnostics)))))
                                         (finally
-                                          (when-let [t @copying] (stop-output! t output-open? (remaining-ms (+ until (:dump-elapsed-ns @diagnostics 0)))))))))))))
+                                          (when-let [t @copying] (stop-output! t output-open? (remaining-ms (+ until (:dump-elapsed-ns @diagnostics)))))))))))))
           (catch Exception e
             (if-let [primary @failure]
               (.addSuppressed ^Throwable primary e)
@@ -389,7 +391,7 @@
 
 (defn- worker-times [identity result elapsed start-ms]
   (let [stages (:baseline-stages result)
-        reported (first (filter #(= (:worker identity) (:worker %)) (:baseline-worker-times result)))
+        reported (some #(when (= (:worker identity) (:worker %)) %) (:baseline-worker-times result))
         work-ms (reduce + 0 (map :work-ms (filter #(= (:worker identity) (:worker %)) (:baseline-job-times result))))
         stop-ms (+ (:stop-ms reported 0) (:worker-shutdown-ms stages 0))
         load-ms (:load-ms reported 0)]
@@ -473,20 +475,20 @@
             (swap! control assoc :diagnosing-worker slot)
             (when-let [abort! (:abort-start! context)] (abort!))
             (stop-pool! control))
-          (run/time-stage! stages :worker-shutdown-ms
-                           #(let [until (begin-cleanup!)]
-                              (doseq [^Thread thread @threads]
-                                (let [left (remaining-ms until)] (when (pos? left) (.join thread left))))))
-          (let [failure (if context (refresh-failure context failure) failure)
-                times (vec (sort-by :worker (mapcat #(-> % ex-data :baseline-worker-times) @failures)))]
-            (reset! pool-failure (ex-info (ex-message failure) (cond-> (ex-data failure) (seq times) (assoc :baseline-worker-times times)) failure))
-            (throw @pool-failure))))
+          (reset! pool-failure failure)
+          (throw failure)))
       (finally
         (deliver release {:failure (error/setup-error "Baseline worker pool stopped.")})
         (run/time-stage! stages :worker-shutdown-ms
                          #(let [until (begin-cleanup!)]
                             (doseq [^Thread thread @threads]
                               (let [left (remaining-ms until)] (when (pos? left) (.join thread left))))
+                            (when-let [failure @pool-failure]
+                              (let [slot (get-in (ex-data failure) [:baseline-worker-failure :worker])
+                                    context (when-let [context (get @contexts slot)] (context))
+                                    failure (if context (refresh-failure context failure) failure)
+                                    times (vec (sort-by :worker (mapcat (fn [failure] (:baseline-worker-times (ex-data failure))) @failures)))]
+                                (reset! pool-failure (ex-info (ex-message failure) (cond-> (ex-data failure) (seq times) (assoc :baseline-worker-times times)) failure))))
                             (when (some (fn [thread] (.isAlive ^Thread thread)) @threads)
                               (swap! control dissoc :diagnosing-worker)
                               (stop-pool! control)
@@ -494,7 +496,8 @@
                                 (if-let [primary @pool-failure]
                                   (do (.addSuppressed ^Throwable primary cleanup)
                                       (throw (ex-info (str (ex-message primary) "\n" (ex-message cleanup)) (ex-data primary) primary)))
-                                  (throw cleanup))))))))))
+                                  (throw cleanup))))
+                            (when-let [failure @pool-failure] (throw failure))))))))
 
 (defn with-workers
   "Keep pool wall phases separate from each worker's overlapping work."

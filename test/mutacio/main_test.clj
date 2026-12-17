@@ -38,6 +38,34 @@
 
 (use-fixtures :each with-lock-directory fixtures/with-short-baseline-waits)
 
+(deftest worker-operation-calls-the-body-and-preserves-its-result-or-failure
+  (let [calls (atom 0) failure (ex-info "operation failed" {})]
+    (is (= :answer (@#'mutate/worker-operation {} #(do (swap! calls inc) :answer))))
+    (is (= 1 @calls))
+    (is (identical? failure (try (@#'mutate/worker-operation {} #(throw failure))
+                                 (catch Exception e e))))))
+
+(deftest diagnosed-receiver-restarts-the-phase-only-when-the-deadline-moves
+  (doseq [next-until [100 200]]
+    (let [diagnostics (atom {:phase :load
+                             :since-ns 7
+                             :limit-ms 9
+                             :job-id nil})
+          w {:diagnostics diagnostics} calls (atom [])
+          receive! (@#'mutate/diagnosed-receiver (fn [& args] (swap! calls conj args) next-until))]
+      (with-redefs-fn {#'socket-worker/nano-time (constantly 23)}
+        #(is (= next-until (receive! w :jobs-ms 100 50 3 2))))
+      (is (= [[w :jobs-ms 100 50 3 2]] @calls))
+      (is (= (if (= 100 next-until)
+               {:phase :load
+                :since-ns 7
+                :limit-ms 9
+                :job-id nil}
+               {:phase :job
+                :since-ns 23
+                :limit-ms 50
+                :job-id 3}) @diagnostics)))))
+
 (defn- run-target
   ([options] (run-target fixtures/target-source options))
   ([source options]
@@ -4780,7 +4808,7 @@
     (fn []
       (doseq [[extra expected] [[{} :jobs] [{:all-tests true} :serial] [{:timeout 1} :serial]]]
         (let [calls (atom [])
-              out (with-redefs [mutate/socket-baseline (fn [& _] (swap! calls conj :jobs) {:ms 0})
+              out (with-redefs [mutate/socket-baseline (fn [_ _ options & _] (is (= 2 (::mutate/worker-count options))) (swap! calls conj :jobs) {:ms 0})
                                 run/baseline (fn [& _] (swap! calls conj :serial) {:ms 0})]
                     (with-out-str (@#'mutate/shared-baseline loop-targets loop-test-nss (merge {:jobs 2} extra))))]
           (is (= [expected] @calls))
@@ -5198,11 +5226,13 @@
                               [{} :serial]]]
     (let [calls (atom []) result (atom nil)]
       (with-redefs [mutate/socket-baseline (fn [targets tests received snapshot! hints]
+                                             (is (= 0 (::mutate/worker-count received)))
                                              (swap! calls conj [:socket (:baseline-mode received) targets tests])
                                              (snapshot!) ((::mutate/baseline-guard-check! received))
                                              (is (nil? (hints))) (empty-loop-record))
                     mutate/in-jvm-baseline (fn [& _] (throw (AssertionError. "wrong baseline driver")))
                     run/baseline (fn [targets tests received]
+                                   (is (not (contains? received ::mutate/worker-count)))
                                    (swap! calls conj [:serial (:baseline-mode received) targets tests]) (empty-loop-record))]
         (with-out-str (reset! result (@#'mutate/shared-baseline {} [] options))))
       (is (= [[expected (if (= expected :socket) :jobs :serial) (if (= expected :socket) [] {}) []]] @calls))
