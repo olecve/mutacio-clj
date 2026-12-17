@@ -1,10 +1,11 @@
 ---
 id: MC-0056
 title: "Report first to last on a one-item sequence apart"
-status: Idea
+status: Next
 labels: ["report", "operators"]
+priority: medium
 created_date: "2026-12-03"
-updated_date: "2026-12-04"
+updated_date: "2026-12-17"
 references: []
 ---
 
@@ -34,6 +35,14 @@ give the same result:
 (when (apply = ks) (every? pred (keep m ks)))    ; every? -> some survives
 ```
 
+A third shape, from cljs-patrol on v0.1.8 (2026-12-17): the code has just checked that the collection has one item. It
+was the top wish of that feedback, and all 3 harmless survivors of the day were `first -> last` on such a collection. In
+one of them the check is easy to see in the code:
+
+```clojure
+(when (= 1 (count part)) (first part))           ; first -> last survives
+```
+
 ### Fix
 
 Choose after a look at the counts of MC-0004:
@@ -47,6 +56,8 @@ Choose after a look at the counts of MC-0004:
   collection.
 - For the equality guard: leave out `first -> last` and `every? -> some` on a collection that the same form tests with
   `(apply = coll)`, or show them with the hint "likely the same: guarded by `(apply = coll)`".
+- For a count guard: leave out `first -> last` on a collection that the same form tests with `(= 1 (count coll))`. In
+  the other two cases of 2026-12-17 the single item was less clear from the code, so only a hint can help there.
 
 ### Origin
 
