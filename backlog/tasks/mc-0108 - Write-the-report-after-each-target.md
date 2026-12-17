@@ -1,12 +1,12 @@
 ---
 id: MC-0108
 title: "Write the report after each target"
-status: Review
+status: Done
 labels: ["report", "run"]
 dependencies: []
 created_date: "2026-12-16"
 updated_date: "2026-12-17"
-references: []
+references: ["https://github.com/olecve/mutacio-clj/pull/61"]
 ---
 
 ## Description
