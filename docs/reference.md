@@ -509,11 +509,14 @@ exit 2. Worker test output stays in the slot's worker log. `--apply` and `--rest
 
 A failed baseline reports `:baseline-worker-failure`: `:worker`, `:phase`, `:job-id`, `:last-test`, `:waited-ms`,
 `:limit-ms`, `:exit-code` and `:log`, omitting unknown fields. `:kind` distinguishes `:test` failures from `:timeout`;
-`:timeout-frame` names the project frame when available. Phases are `:start`, `:load`, `:job`, `:stop` and `:exit`. The
-job summary prints this map. The error includes a phase-specific hint and the last log lines, without the thread dump.
+`:failed-test` names a test known to have failed, and `:last-test` names the last test that started in the attempt.
+Without a known failed test, a fixture may have failed. `:timeout-frame` names the project frame for a timeout when
+available; the reply takes priority over the log. Phases are `:start`, `:load`, `:job`, `:stop` and `:exit`. The job
+summary prints this map. The error includes a phase-specific hint and the last log lines, without the thread dump.
 Lifecycle lines have a timestamp and `[mutacio worker N]` prefix and are flushed one line at a time. Live failures other
 than failed assertions get a bounded dump before termination, including a JVM hung in shutdown. Connected scopes share
-one dump allowance plus one stop allowance for cleanup; incomplete startup cancels immediately.
+one dump allowance plus one stop allowance for cleanup; incomplete startup cancels immediately. If a scope outlasts
+cleanup after another failure, the error keeps the first failure and adds the cleanup error as a suppressed exception.
 
 A worker writes stdout and stderr to `.mutate-cache/workers/<slot>.log`, or `workers/<slot>.log` under a configured
 cache directory. The coordinator drains both streams together and keeps a bounded output tail for a setup error (at most

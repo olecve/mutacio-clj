@@ -136,10 +136,12 @@
                        (baseline-time load-ms) (baseline-time work-ms) (baseline-time idle-ms) (baseline-time stop-ms)
                        (baseline-time worker-connect-ms) (baseline-time worker-auth-ms) (baseline-time worker-dump-ms)])))
       (println "\nWorker intervals overlap. Their sum is work, not baseline wall time.")))
-  (let [connections (for [{:keys [target baseline-transport-times baseline-worker-times]} targets
-                          connection (concat (when baseline-transport-times [(assoc baseline-transport-times :owner "main")]) (map #(merge (:transport-times %) {:owner (str "worker " (:worker %) "/" (:generation %))
-                                                                                                                                                                 :load-ms (:load-ms %)
-                                                                                                                                                                 :lock-ms (:lock-ms %)}) baseline-worker-times))]
+  (let [connections (for [{:keys [target baseline-worker-times]} targets
+                          worker baseline-worker-times
+                          connection [(assoc (:main-transport-times worker) :owner (str "main/" (:worker worker)))
+                                      (merge (:transport-times worker) {:owner (str "worker " (:worker worker) "/" (:generation worker))
+                                                                        :load-ms (:load-ms worker)
+                                                                        :lock-ms (:lock-ms worker)})]]
                       [target connection])]
     (when (seq connections)
       (println "\n### Baseline sockets (work)\n")

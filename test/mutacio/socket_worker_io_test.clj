@@ -992,7 +992,9 @@
         (doseq [text ["hung" "Waited" "limit" "thread dump"]] (is (not (str/includes? message text))))
         (is (= 1 (count (re-seq #"FAIL in app-test/fails" message))))
         (is (= :test (get-in (ex-data failure) [:baseline-worker-failure :kind])))
-        (is (= 'app-test/fails (get-in (ex-data failure) [:baseline-worker-failure :last-test])))
+        (is (= 'app-test/fails (get-in (ex-data failure) [:baseline-worker-failure :failed-test])))
+        (is (= 'app-test/after (get-in (ex-data failure) [:baseline-worker-failure :last-test])))
+        (is (not (str/includes? message "A fixture may have failed.")))
         (is (empty? @dump-calls))
         (is (= 1 @destroyed)) (is (false? @alive?))
         (is (not-any? #(.isAlive ^Thread %) @threads))))))
@@ -1039,8 +1041,8 @@
                                            "[mutacio worker 1] now test timed out at app_test$hangs.invoke(core.clj:10)\n"))
     (let [updated (@#'socket-worker/refresh-failure w failure)]
       (is (= 'app-test/hangs (get-in (ex-data updated) [:baseline-worker-failure :last-test])))
-      (is (= "app_test$hangs.invoke(core.clj:10)" (get-in (ex-data updated) [:baseline-worker-failure :timeout-frame])))
-      (is (str/includes? (ex-message updated) "core.clj:10")))))
+      (is (= "app_test$hangs.invoke(core.clj:9)" (get-in (ex-data updated) [:baseline-worker-failure :timeout-frame])))
+      (is (str/includes? (ex-message updated) "core.clj:9")))))
 
 (deftest pool-process-failure-keeps-overlapping-times-out-of-wall-stages
   (with-fake-worker {}
@@ -1057,3 +1059,140 @@
         (doseq [key [:worker-start-ms :worker-connect-ms :worker-auth-ms :worker-dump-ms :worker-shutdown-ms]]
           (is (nat-int? (get times key))))
         (is (= 1 (count @dump-calls)))))))
+
+(deftest pool-cleanup-deadline-preserves-the-first-worker-failure
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [release (CountDownLatch. 1) threads (atom []) stops (atom [])
+            process (proxy [Process] [] (isAlive [] false) (exitValue [] 7))
+            w {:identity {:worker 1}
+               :process process
+               :log "1.log"
+               :diagnostics (atom {:phase :job
+                                   :job-id 0})}]
+        (try
+          (with-redefs [socket-worker/with-worker
+                        (fn [description identity _ callback]
+                          (let [slot (:worker identity)]
+                            (swap! threads conj (Thread/currentThread))
+                            ((:register-stop! description) #(swap! stops conj slot))
+                            ((:register-context! description) (constantly w))
+                            (try (callback (assoc w :identity identity) 1)
+                                 (catch Exception e
+                                   (throw (ex-info (ex-message e)
+                                                   (assoc (ex-data e) :baseline-worker-times [{:worker slot
+                                                                                               :worker-dump-ms 9}]) e)))
+                                 (finally (when (= 2 slot) (.await release 2000 TimeUnit/MILLISECONDS))))))]
+            (let [failure (try (socket-worker/with-workers {:core-paths []
+                                                            :resource-locks {}}
+                                 [{:worker 1} {:worker 2}]
+                                 {:cache-dir (str root)
+                                  :load-wait-ms 1000
+                                  :dump-wait-ms 25
+                                  :stop-wait-ms 25}
+                                 (fn [_] (throw (socket-worker/worker-failure w (ex-info "worker vanished" {:original true})))))
+                               nil (catch Exception e e))
+                  causes (take-while some? (iterate ex-cause failure))
+                  suppressed (mapcat #(seq (.getSuppressed ^Throwable %)) causes)]
+              (is (str/includes? (ex-message failure) "worker vanished"))
+              (is (str/includes? (ex-message failure) "A baseline worker scope did not end."))
+              (is (true? (:original (ex-data failure))))
+              (is (= {:worker 1
+                      :phase :job
+                      :job-id 0
+                      :exit-code 7
+                      :log "1.log"}
+                     (:baseline-worker-failure (ex-data failure))))
+              (is (= [{:worker 1
+                       :worker-dump-ms 9}] (:baseline-worker-times (ex-data failure))))
+              (is (= ["A baseline worker scope did not end."] (mapv ex-message suppressed)))
+              (is (= #{1 2} (set @stops)))))
+          (finally
+            (.countDown release)
+            (doseq [^Thread thread @threads] (.join thread 1000) (is (not (.isAlive thread))))))))))
+
+(deftest fixture-failure-does-not-accuse-the-last-passing-test
+  (doseq [last-test [nil 'app-test/passed]]
+    (let [w {:identity {:worker 1}
+             :diagnostics (atom (cond-> {:phase :job} last-test (assoc :last-test last-test)))}
+          failure (socket-worker/worker-failure w (ex-info "once fixture teardown threw" {:baseline-failure-kind :test}))
+          refreshed (@#'socket-worker/refresh-failure w failure)]
+      (doseq [error [failure refreshed]]
+        (is (not (str/includes? (ex-message error) "The failed test was")))
+        (is (str/includes? (ex-message error) "A fixture may have failed."))
+        (is (not (contains? (:baseline-worker-failure (ex-data error)) :failed-test)))
+        (is (= last-test (get-in (ex-data error) [:baseline-worker-failure :last-test])))
+        (is (= (some? last-test) (str/includes? (ex-message error) "The last test it ran was app-test/passed.")))))))
+
+(deftest unfinished-scope-without-an-earlier-failure-still-throws
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [release (CountDownLatch. 1) thread (atom nil) polls (atom 0)
+            poll! @#'socket-worker/pool-event!]
+        (try
+          (with-redefs-fn {#'socket-worker/with-worker
+                           (fn [_ identity _ callback]
+                             (reset! thread (Thread/currentThread))
+                             (try (callback {:identity identity} 1)
+                                  (finally (.await release 1000 TimeUnit/MILLISECONDS))))
+                           #'socket-worker/pool-event!
+                           (fn [events until]
+                             (if (= 1 (swap! polls inc)) (poll! events until) {:times {:worker 1}}))}
+            #(let [failure (try (socket-worker/with-workers {:core-paths []
+                                                             :resource-locks {}} [{:worker 1}]
+                                  {:cache-dir (str root)
+                                   :load-wait-ms 500
+                                   :dump-wait-ms 10
+                                   :stop-wait-ms 10}
+                                  (constantly {}))
+                                nil (catch Exception e e))]
+               (is (= "A baseline worker scope did not end." (ex-message failure)))
+               (is (not (contains? (ex-data failure) :baseline-worker-failure)))))
+          (finally
+            (.countDown release)
+            (when-let [^Thread scope @thread] (.join scope 1000) (is (not (.isAlive scope))))))))))
+
+(deftest lifecycle-boundaries-discard-recovered-timeout-diagnostics
+  (doseq [[event last-test] [["test started app-test/new" 'app-test/new]
+                             ["retry for job 0: timeout; attempt 2" nil]
+                             ["plain fallback for job 0: timeout; attempt 3" nil]
+                             ["job started 1 tests 2" nil]
+                             ["test timed out" 'app-test/old]
+                             ["job completed 0 20 ms" 'app-test/old]
+                             ["job failed 0: fixture threw" 'app-test/old]]]
+    (let [diagnostics (atom {})
+          text (str "[mutacio worker 1] now test started app-test/old\n"
+                    "[mutacio worker 1] now test timed out at old.frame(core.clj:1)\n"
+                    "[mutacio worker 1] now " event "\n")]
+      (@#'socket-worker/observe-output! diagnostics text)
+      (is (not (contains? @diagnostics :timeout-frame)) event)
+      (is (= last-test (:last-test @diagnostics)) event))))
+
+(deftest refreshing-a-failure-removes-a-last-test-from-a-recovered-attempt
+  (let [w {:identity {:worker 1}
+           :diagnostics (atom {:phase :job
+                               :last-test 'app-test/old
+                               :timeout-frame "old.frame"})}
+        failure (@#'socket-worker/refresh-failure w (socket-worker/worker-failure w (ex-info "worker lost" {:baseline-failure-kind :timeout})))]
+    (is (= "old.frame" (get-in (ex-data failure) [:baseline-worker-failure :timeout-frame])))
+    (@#'socket-worker/observe-output! (:diagnostics w)
+                                      "[mutacio worker 1] now retry for job 0: timeout; attempt 2\n")
+    (let [updated (@#'socket-worker/refresh-failure w failure)]
+      (is (not (contains? (:baseline-worker-failure (ex-data updated)) :last-test)))
+      (is (not (contains? (:baseline-worker-failure (ex-data updated)) :timeout-frame)))
+      (is (not (str/includes? (ex-message updated) "app-test/old"))))))
+
+(deftest refreshed-failures-use-timeout-frames-only-for-timeouts
+  (doseq [kind [nil :test :timeout] reply-frame? [false true]]
+    (let [w {:identity {:worker 1}
+             :diagnostics (atom {:phase :job})}
+          failure (socket-worker/worker-failure w (ex-info "later failure" (cond-> {}
+                                                                             kind (assoc :baseline-failure-kind kind)
+                                                                             reply-frame? (assoc :baseline-timeout-frame "reply.frame(core.clj:1)"))))
+          frame (when (= :timeout kind) (if reply-frame? "reply.frame(core.clj:1)" "current.frame(core.clj:2)"))]
+      (@#'socket-worker/observe-output! (:diagnostics w)
+                                        "[mutacio worker 1] now test timed out at current.frame(core.clj:2)\n")
+      (let [refreshed (@#'socket-worker/refresh-failure w failure)]
+        (is (= frame (get-in (ex-data refreshed) [:baseline-worker-failure :timeout-frame])))
+        (is (= (= :timeout kind) (contains? (:baseline-worker-failure (ex-data refreshed)) :timeout-frame)))
+        (is (= (= :timeout kind) (str/includes? (ex-message refreshed) "The test timed out at")))))))

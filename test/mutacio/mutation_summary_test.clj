@@ -116,23 +116,35 @@
                                                   :worker-auth-ms 22
                                                   :worker-shutdown-ms 23
                                                   :worker-dump-ms 24}
-                                :baseline-transport-times {:write-ms 31
-                                                           :parse-ms 32
-                                                           :write-bytes 100
-                                                           :read-bytes 200}
                                 :baseline-worker-times [{:worker 1
                                                          :generation 1
                                                          :lock-ms 40
                                                          :load-ms 41
+                                                         :main-transport-times {:write-ms 31
+                                                                                :parse-ms 32
+                                                                                :write-bytes 100
+                                                                                :read-bytes 200}
                                                          :transport-times {:write-ms 42
                                                                            :parse-ms 43
                                                                            :write-bytes 200
-                                                                           :read-bytes 100}}]})]
+                                                                           :read-bytes 100}}
+                                                        {:worker 2
+                                                         :generation 3
+                                                         :main-transport-times {:write-ms 51
+                                                                                :parse-ms 52
+                                                                                :write-bytes 300
+                                                                                :read-bytes 400}
+                                                         :transport-times {:write-ms 62
+                                                                           :parse-ms 63
+                                                                           :write-bytes 400
+                                                                           :read-bytes 300}}]})]
     (is (str/includes? output "| Worker connect | Worker auth | Worker shutdown | Worker dump |"))
     (is (str/includes? output "| 21 ms | 22 ms | 23 ms | 24 ms |"))
     (is (str/includes? output "### Baseline sockets (work)"))
-    (is (str/includes? output "| `app.core` | main |  |  | 31 ms | 32 ms | 100 | 200 |"))
+    (is (str/includes? output "| `app.core` | main/1 |  |  | 31 ms | 32 ms | 100 | 200 |"))
+    (is (str/includes? output "| `app.core` | main/2 |  |  | 51 ms | 52 ms | 300 | 400 |"))
     (is (str/includes? output "| `app.core` | worker 1/1 | 40 ms | 41 ms | 42 ms | 43 ms | 200 | 100 |"))
+    (is (str/includes? output "| `app.core` | worker 2/3 |  |  | 62 ms | 63 ms | 400 | 300 |"))
     (is (str/includes? output "Do not add these to baseline wall time"))))
 
 (deftest timing-table-lists-each-worker-without-summing-overlapping-intervals

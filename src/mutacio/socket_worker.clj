@@ -71,7 +71,7 @@
   (if (< 200 (count line)) (str (subs line 0 197) "...") line))
 
 (defn- failure-message [details reason tail live?]
-  (let [{:keys [phase limit-ms job-id last-test kind timeout-frame]} details
+  (let [{:keys [phase limit-ms job-id failed-test last-test kind timeout-frame]} details
         ended? (contains? details :exit-code)
         timeout? (or (= :timeout kind) (and limit-ms (<= limit-ms (:waited-ms details 0))))
         test-failed? (= :test kind)
@@ -94,7 +94,9 @@
     (str "Worker " (:worker details) " failed while " phase-name "."
          (when (and limit-ms (not test-failed?)) (str " Waited " (:waited-ms details) " ms; limit " limit-ms " ms."))
          (when job-id (str " Job " (pr-str job-id) "."))
-         (when last-test (str (if test-failed? "\nThe failed test was " "\nThe last test it ran was ") last-test "."))
+         (cond failed-test (str "\nThe failed test was " failed-test ".")
+               last-test (str "\nThe last test it ran was " last-test "."))
+         (when (and test-failed? (not failed-test)) "\nA fixture may have failed.")
          (when ended? (str " Exit code " (:exit-code details) "."))
          (when timeout-frame (str "\nThe test timed out at " timeout-frame "."))
          "\n" hint "\nWorker log: " (:log details)
@@ -117,8 +119,8 @@
                     job-id (assoc :job-id job-id)
                     last-test (assoc :last-test last-test)
                     (:baseline-failure-kind data) (assoc :kind (:baseline-failure-kind data))
-                    (:baseline-failed-test data) (assoc :last-test (:baseline-failed-test data))
-                    (:baseline-timeout-frame data) (assoc :timeout-frame (:baseline-timeout-frame data))
+                    (:baseline-failed-test data) (assoc :failed-test (:baseline-failed-test data))
+                    (and (= :timeout (:baseline-failure-kind data)) (:baseline-timeout-frame data)) (assoc :timeout-frame (:baseline-timeout-frame data))
                     limit-ms (assoc :limit-ms limit-ms)
                     since-ns (assoc :waited-ms (long (/ (- (nano-time) since-ns) 1e6)))
                     (and process (not (.isAlive ^Process process))) (assoc :exit-code (.exitValue ^Process process)))
@@ -130,10 +132,11 @@
 (defn- refresh-failure [{:keys [identity diagnostics tail]} cause]
   (let [data (ex-data cause) details (:baseline-worker-failure data)]
     (if (and details (= (:worker identity) (:worker details)))
-      (let [last-test (:last-test (some-> diagnostics deref))
-            details (cond-> details
-                      (and last-test (not= :test (:kind details))) (assoc :last-test last-test)
-                      (:timeout-frame (some-> diagnostics deref)) (assoc :timeout-frame (:timeout-frame @diagnostics)))
+      (let [{:keys [last-test timeout-frame]} (some-> diagnostics deref)
+            frame (or (:baseline-timeout-frame data) timeout-frame)
+            details (cond-> (dissoc details :last-test :timeout-frame)
+                      last-test (assoc :last-test last-test)
+                      (and (= :timeout (:kind details)) frame) (assoc :timeout-frame frame))
             updated (ex-info (failure-message details (::reason data) (some-> tail deref) (::live? data))
                              (assoc data :baseline-worker-failure details) cause)]
         (doseq [suppressed (.getSuppressed ^Throwable cause)] (.addSuppressed updated suppressed))
@@ -169,10 +172,13 @@
     (catch InterruptedException _ nil)))
 
 (defn- observe-output! [diagnostics text]
-  (when-let [[_ test-name] (last (re-seq #"(?m)\[mutacio worker \d+\] \S+ test started ([^\r\n]+)\r?\n" text))]
-    (swap! diagnostics assoc :last-test (symbol test-name)))
-  (when-let [[_ frame] (last (re-seq #"(?m)\[mutacio worker \d+\] \S+ test timed out at ([^\r\n]+)\r?\n" text))]
-    (swap! diagnostics assoc :timeout-frame frame)))
+  (doseq [[_ event value] (re-seq #"(?m)\[mutacio worker \d+\] \S+ (test started|test timed out at|test timed out|retry for job|plain fallback for job|job started|job completed|job failed)(?: ([^\r\n]+))?\r?\n" text)]
+    (swap! diagnostics
+           #(case event
+              "test started" (assoc (dissoc % :timeout-frame) :last-test (symbol value))
+              "test timed out at" (assoc % :timeout-frame value)
+              ("retry for job" "plain fallback for job" "job started") (dissoc % :last-test :timeout-frame)
+              ("test timed out" "job completed" "job failed") (dissoc % :timeout-frame)))))
 
 (defn- drain-worker-output! [process file tail open? diagnostics]
   (add-watch tail ::progress (fn [_ _ _ text] (observe-output! diagnostics text)))
@@ -409,7 +415,7 @@
   Keep overlapping process times apart from main's elapsed phases."
   [description identities limits f stages]
   (let [events (LinkedBlockingQueue.) release (promise) control (atom {:stops []}) threads (atom [])
-        result (atom nil) connected? (atom false) cleanup-until (atom nil)
+        result (atom nil) connected? (atom false) cleanup-until (atom nil) pool-failure (atom nil)
         contexts (atom {}) ready-slots (atom #{}) failures (atom [])
         begin-cleanup! #(or @cleanup-until (reset! cleanup-until (deadline (+ (:dump-wait-ms limits) (:stop-wait-ms limits)))))
         until (deadline (:load-wait-ms limits))
@@ -473,7 +479,8 @@
                                 (let [left (remaining-ms until)] (when (pos? left) (.join thread left))))))
           (let [failure (if context (refresh-failure context failure) failure)
                 times (vec (sort-by :worker (mapcat #(-> % ex-data :baseline-worker-times) @failures)))]
-            (throw (ex-info (ex-message failure) (cond-> (ex-data failure) (seq times) (assoc :baseline-worker-times times)) failure)))))
+            (reset! pool-failure (ex-info (ex-message failure) (cond-> (ex-data failure) (seq times) (assoc :baseline-worker-times times)) failure))
+            (throw @pool-failure))))
       (finally
         (deliver release {:failure (error/setup-error "Baseline worker pool stopped.")})
         (run/time-stage! stages :worker-shutdown-ms
@@ -483,7 +490,11 @@
                             (when (some (fn [thread] (.isAlive ^Thread thread)) @threads)
                               (swap! control dissoc :diagnosing-worker)
                               (stop-pool! control)
-                              (throw (error/setup-error "A baseline worker scope did not end.")))))))))
+                              (let [cleanup (error/setup-error "A baseline worker scope did not end.")]
+                                (if-let [primary @pool-failure]
+                                  (do (.addSuppressed ^Throwable primary cleanup)
+                                      (throw (ex-info (str (ex-message primary) "\n" (ex-message cleanup)) (ex-data primary) primary)))
+                                  (throw cleanup))))))))))
 
 (defn with-workers
   "Keep pool wall phases separate from each worker's overlapping work."
