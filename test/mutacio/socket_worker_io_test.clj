@@ -1047,6 +1047,14 @@
       (is (= "app_test$hangs.invoke(core.clj:9)" (get-in (ex-data updated) [:baseline-worker-failure :timeout-frame])))
       (is (str/includes? (ex-message updated) "core.clj:9")))))
 
+(deftest a-failed-test-shows-no-timeout-location
+  (let [failure (socket-worker/worker-failure {:identity {:worker 1}
+                                               :diagnostics (atom {:phase :job})}
+                                              (ex-info "failed" {:baseline-failure-kind :test
+                                                                 :baseline-timeout-frame "app_test$old.invoke(core.clj:9)"}))]
+    (is (not (contains? (:baseline-worker-failure (ex-data failure)) :timeout-frame)))
+    (is (not (str/includes? (ex-message failure) "core.clj:9")))))
+
 (deftest pool-process-failure-keeps-overlapping-times-out-of-wall-stages
   (with-fake-worker {}
     (fn [{:keys [invoke! dump-calls]}]

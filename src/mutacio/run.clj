@@ -1284,6 +1284,7 @@
                         " them. Delete or restore them, and look at the top-level code of " (:def result) ".")
                    (str "\nDelete or restore them, and make the test take its folder from the JDK, such as"
                         " Files/createTempDirectory, not from the code under test."))
+                 "\nIf an editor or another program changed them during the run, keep the changes and run again."
                  (when stuck
                    "\nIts tests also still run after the timeout, and would disturb every later run.")
                  (when restore-error

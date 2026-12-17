@@ -432,7 +432,7 @@
   (let [skipped (guard/with-ignored skipped ignored)
         after (guard/snapshot root skipped)
         changed (when (and jobs? (not reused?)) (guard/changes root before after {}))
-        _ (when (seq changed) (throw (error/setup-error (str "The baseline changed files in the project folder. Use private temporary folders or the serial path.\n" (guard/describe changed {})))))
+        _ (when (seq changed) (throw (error/setup-error (str "The baseline changed files in the project folder. If a test changed them, use private temporary folders or omit --jobs. If an editor or another program did, keep the changes and run again.\n" (guard/describe changed {})))))
         current (guard/start root skipped (if jobs? after before) after (some? ignored))]
     (cond-> (update current :created-folders into (filter #(= :folder (get @(:files current) %)) (:created-folders old)))
       reused? (update :hashes merge (:write-hashes old)))))

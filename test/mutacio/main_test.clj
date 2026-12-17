@@ -4393,9 +4393,9 @@
        (fn [root]
          (let [loop-baseline run/baseline writes (atom [])]
            (with-redefs [run/baseline (fn [& args] (let [result (apply loop-baseline args)] (spit (io/file root "test-write.txt") "changed") result)) cache/write-baseline! (fn [& args] (swap! writes conj args))]
-             (is (thrown-with-msg? clojure.lang.ExceptionInfo #"baseline changed files" (with-out-str (@#'mutate/shared-baseline loop-targets loop-test-nss {::mutate/baseline-workers 3
-                                                                                                                                                             :guard-root (str root)
-                                                                                                                                                             :cache-dir (str (io/file root "cache"))})))))
+             (is (thrown-with-msg? clojure.lang.ExceptionInfo #"(?s)baseline changed files.*If an editor or another program did, keep the changes and run again" (with-out-str (@#'mutate/shared-baseline loop-targets loop-test-nss {::mutate/baseline-workers 3
+                                                                                                                                                                                                                                      :guard-root (str root)
+                                                                                                                                                                                                                                      :cache-dir (str (io/file root "cache"))})))))
            (is (empty? @writes)))))))
 
 (deftest exact-reuse-starts-no-worker-and-is-independent-of-worker-count
@@ -5997,7 +5997,7 @@
 (deftest baseline-worker-count-respects-fixture-units-and-empty-inventories
   (with-redefs [run/test-inventory (fn [tests]
                                      (is (= '[a b c d] tests))
-                                     [{:tests '[a/one a/two]
+                                     [{:tests '[a/one a/two a/three]
                                        :whole? false}
                                       {:tests '[b/one b/two]
                                        :whole? true}
@@ -6005,7 +6005,7 @@
                                        :whole? true}
                                       {:tests []
                                        :whole? false}])]
-    (doseq [[requested expected] [[1 1] [2 2] [4 4] [5 4] [Long/MAX_VALUE 4]]]
+    (doseq [[requested expected] [[1 1] [2 2] [5 5] [6 5] [Long/MAX_VALUE 5]]]
       (is (= expected (@#'mutate/baseline-worker-count '[a b c d] requested)))))
   (is (zero? (@#'mutate/baseline-worker-count [] 2))))
 
