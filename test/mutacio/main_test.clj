@@ -5997,7 +5997,7 @@
 (deftest baseline-worker-count-respects-fixture-units-and-empty-inventories
   (with-redefs [run/test-inventory (fn [tests]
                                      (is (= '[a b c d] tests))
-                                     [{:tests '[a/one a/two]
+                                     [{:tests '[a/one a/two a/three]
                                        :whole? false}
                                       {:tests '[b/one b/two]
                                        :whole? true}
@@ -6005,7 +6005,7 @@
                                        :whole? true}
                                       {:tests []
                                        :whole? false}])]
-    (doseq [[requested expected] [[1 1] [2 2] [4 4] [5 4] [Long/MAX_VALUE 4]]]
+    (doseq [[requested expected] [[1 1] [2 2] [5 5] [6 5] [Long/MAX_VALUE 5]]]
       (is (= expected (@#'mutate/baseline-worker-count '[a b c d] requested)))))
   (is (zero? (@#'mutate/baseline-worker-count [] 2))))
 
