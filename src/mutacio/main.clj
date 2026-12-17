@@ -15,6 +15,7 @@
    [mutacio.git :as git]
    [mutacio.guard :as guard]
    [mutacio.lock :as lock]
+   [mutacio.output :as output]
    [mutacio.progress :as progress]
    [mutacio.report :as report]
    [mutacio.run :as run]
@@ -439,7 +440,7 @@
             (when-not (:note baseline)
               (some-> (run/capture-warning (:captured-functions baseline)) println))
             (report/print-test-times (run/test-namespace-ms (get-in baseline [:covered :test-ms])) ms))]
-    (cond-> (assoc baseline :guard file-guard :baseline-ms baseline-ms :baseline-reused? reused?
+    (cond-> (assoc baseline :guard (some-> file-guard (guard/with-outputs (:run-outputs options))) :baseline-ms baseline-ms :baseline-reused? reused?
                    :baseline-stages (run/stage-times (merge-with + @stages (:baseline-stages baseline)) baseline-ms))
       (seq (:baseline-recording-stages baseline)) (assoc :baseline-recording-stages (run/stage-times (:baseline-recording-stages baseline) (long (get-in baseline [:baseline-stages :recording-ms]))))
       write-check (assoc :baseline-write-check-ms (:ms write-check)))))
@@ -452,20 +453,20 @@
 
 (defn- write-target-report
   "Write the final EDN report and page of one target to the requested paths."
-  [summary {:keys [report html in-child? lock-ms resource-locks]}]
+  [summary {:keys [report html in-child? lock-ms resource-locks report-state]}]
   (when report
-    (spit report (with-out-str (pprint/pprint (cond-> summary
-                                                (some? lock-ms) (assoc :lock-ms lock-ms)
-                                                resource-locks (assoc :resource-locks resource-locks)
-                                                in-child? (assoc :page-context (:page-context (meta summary)))))))
+    (output/write! report #(with-out-str (pprint/pprint (cond-> (output/report-data summary report-state)
+                                                          (some? lock-ms) (assoc :lock-ms lock-ms)
+                                                          resource-locks (assoc :resource-locks resource-locks)
+                                                          in-child? (assoc :page-context (:page-context (meta summary)))))) report-state)
     (println (str "Report written to " report)))
   (when html
-    (spit html ((requiring-resolve 'mutacio.html/page) summary
-                                                       (or (:page-context (meta summary))
-                                                           {:target (:target summary)
-                                                            :source ""
-                                                            :test-nss (:tests summary)
-                                                            :since (:since summary)})))
+    (output/write! html #((requiring-resolve 'mutacio.html/page) summary
+                                                                 (or (:page-context (meta summary))
+                                                                     {:target (:target summary)
+                                                                      :source ""
+                                                                      :test-nss (:tests summary)
+                                                                      :since (:since summary)})) report-state)
     (println (str "HTML report written to " html))))
 
 (defn- baseline-failure-report! [e target test-nss options]
@@ -638,7 +639,7 @@
   "Return where the report of `target` goes: `path` itself for a run of one target, or `<target><ext>` in the folder `path`."
   [path target ext one-target?]
   (some-> path
-          (cond-> (not one-target?) (-> (io/file (str target ext)) (doto io/make-parents) str))))
+          (cond-> (not one-target?) (-> (io/file (str target ext)) str))))
 
 (defn- print-totals
   "Print a line for the totals of each target in `summaries`, and the totals of all of them."
@@ -658,7 +659,6 @@
     (when (.isDirectory (io/file path))
       (throw (error/setup-error (str path " is a folder, from a run of an earlier version. With several targets, a path"
                                      " that ends in .edn is one file now. Remove the folder or give another path."))))
-    (io/make-parents path)
     path))
 
 (defn- with-folder-lock [options f]
@@ -671,12 +671,26 @@
           #(f (assoc options ::folder-lock folder :folder-lock (:identity folder) :lock-ms (:ms folder)
                      :core-paths (:core-paths %) :resource-locks (:resource-locks %))))))))
 
+(defn- combined-summary [summaries started lock-ms resource-locks state]
+  (output/report-data (assoc (report/run-summary summaries started)
+                             :lock-ms lock-ms :resource-locks resource-locks) state))
+
+(defn- write-partial! [summaries targets path started options]
+  (when (and path (< (count summaries) (count targets))
+             (not (contains? (get-in options [:report-state :deferred]) (output/resolved path (:report-state options)))))
+    (output/write! path
+                   #(with-out-str (pprint/pprint
+                                   (output/partial-summary
+                                    (combined-summary summaries started (:lock-ms options) (:resource-locks options) (:report-state options))
+                                    targets (count summaries))))
+                   (:report-state options))))
+
 (defn- finish-run
   "Write the combined report when requested, print the totals, and return the run's exit code."
-  [summaries report started one-target? lock-ms resource-locks]
-  (let [summary (assoc (report/run-summary summaries started) :lock-ms lock-ms :resource-locks resource-locks)]
+  [summaries report started one-target? lock-ms resource-locks & [state]]
+  (let [summary (combined-summary summaries started lock-ms resource-locks state)]
     (when report
-      (spit report (with-out-str (pprint/pprint summary)))
+      (output/write! report #(with-out-str (pprint/pprint summary)) state)
       (println (str "Report written to " report)))
     (doseq [[target {:keys [restarts]}] summaries
             :when (seq restarts)]
@@ -722,6 +736,8 @@
             files (mapv source-file targets)
             one-target? (= 1 (count targets))
             combined-report (combined-report-path report one-target?)
+            state (output/prepare! targets options)
+            options (assoc options :report-state state :run-outputs (into (vec (:run-outputs options)) (:ignored state)))
             guard-root (get options :guard-root ".")]
         (run/with-instrument-recording
           (fn []
@@ -755,7 +771,7 @@
                                         (let [summaries (mapv (fn [{:keys [target options]}]
                                                                 [target (baseline-failure-report! e target test-nss options)]) jobs)]
                                           (when combined-report
-                                            (spit combined-report (with-out-str (pprint/pprint (assoc (report/run-summary summaries started) :exit 2 :lock-ms (:lock-ms options) :resource-locks (:resource-locks options)))))))
+                                            (output/write! combined-report #(with-out-str (pprint/pprint (assoc (combined-summary summaries started (:lock-ms options) (:resource-locks options) state) :exit 2))) state)))
                                         (throw e))))
                   setup-ms (:duration-ms (report/with-duration {} started))
                   handoff-guard (atom (:guard baseline-result))
@@ -807,16 +823,18 @@
                                                                           :test-names (map report/test-name
                                                                                            (run/test-vars-of test-nss))
                                                                           :since (:since options)})))
-                                      done (conj done [target summary])]
+                                      done (conj done [target summary])
+                                      _ (when-not one-target?
+                                          (write-target-report summary (output/ready-options job-options false))
+                                          (write-partial! done targets combined-report started options))]
                                   (if (and (= 2 (report/exit-code summary))
                                            (or (not handoff-mutant) (= :files-changed (:stop-reason summary))))
                                     done
                                     (recur later done handoff-mutant handoff-target)))))]
-          ;; Each file is written once the whole run ends, so no file the run writes changes the cache key or
-          ;; the file guard of a later target that goes on in a new JVM.
               (doseq [[_ summary] summaries]
-                (write-target-report summary (:output-options (meta summary))))
-              (finish-run summaries combined-report started one-target? (:lock-ms options) (:resource-locks options)))))))))
+                (write-target-report summary (cond-> (:output-options (meta summary))
+                                               (not one-target?) (output/ready-options true))))
+              (finish-run summaries combined-report started one-target? (:lock-ms options) (:resource-locks options) (:report-state options)))))))))
 
 ;; One JVM for each target
 
@@ -916,11 +934,12 @@
   [[exit-wait-ms]] after the child ended, the run goes on without the rest of it. A JVM that
   cannot start stops the run with a setup error. When this JVM ends first, such as on Ctrl-C, the
   child ends with it."
-  [{:keys [java jvm-options classpath dir cache-dir baseline-targets baseline-command folder-lock core-paths]} args ^File report]
+  [{:keys [java jvm-options classpath dir cache-dir baseline-targets baseline-command folder-lock core-paths run-outputs]} args ^File report]
   (let [command (concat [java] jvm-options encoding-options child-options
                         (when cache-dir [(str "-Dmutacio.cache-dir=" (.getCanonicalPath (io/file cache-dir)))])
                         (when baseline-targets [(str "-Dmutacio.baseline-targets=" (pr-str baseline-targets))])
                         (when baseline-command [(str "-Dmutacio.baseline-command=" baseline-command)])
+                        (when (seq run-outputs) [(str "-Dmutacio.run-outputs=" (pr-str run-outputs))])
                         [(str "-Dmutacio.lock-dir=" (.getCanonicalPath (lock/lock-dir)))]
                         (when folder-lock [(str "-Dmutacio.folder-lock=" (pr-str folder-lock))
                                            (str "-Dmutacio.core-paths=" (pr-str (or core-paths [])))])
@@ -1004,7 +1023,7 @@
     ; a report left from an earlier run would hide a child that wrote none
     (when (and (.exists report-file) (not (.delete report-file)))
       (throw (error/setup-error (str "Could not delete the report of an earlier run, " report-file "."))))
-    (let [{:keys [exit ended?]} (run-child (assoc jvm :cache-dir cache-dir :baseline-targets (:baseline-targets options)
+    (let [{:keys [exit ended?]} (run-child (assoc jvm :run-outputs (:run-outputs options) :cache-dir cache-dir :baseline-targets (:baseline-targets options)
                                                   :baseline-command (:baseline-command options) :folder-lock (:folder-lock options)
                                                   :core-paths (:core-paths options))
                                            (child-args target test-nss options (.getAbsolutePath report-file))
@@ -1107,6 +1126,9 @@
       (let [started (Instant/now)
             one-target? (= 1 (count targets))
             combined-report (combined-report-path (:report options) one-target?)
+            state (output/prepare! targets (assoc options :report-root (or (:dir jvm) ".")
+                                                  :report-classpath (:classpath jvm)))
+            options (assoc options :report-state state :run-outputs (into (vec (:run-outputs options)) (:ignored state)))
             options (cond-> (assoc options :baseline-command (or (:baseline-command options) (when (:fresh options) (str (java.util.UUID/randomUUID)))) :baseline-targets (or (:baseline-targets options) (vec (distinct targets))))
                       combined-report (dissoc :report))
             summaries (reduce (fn [done target]
@@ -1114,18 +1136,24 @@
                                                              (assoc options :defs (concat (:defs options)
                                                                                           (get (:defs-by-target options) target)))
                                                              one-target? nil)
-                                      done (conj done [target summary])]
+                                      done (conj done [target summary])
+                                      target-options (assoc options
+                                                            :report (output-file (:report options) target ".edn" one-target?)
+                                                            :html (output-file (:html options) target ".html" one-target?))
+                                      _ (when-not one-target?
+                                          (write-target-report summary (output/ready-options target-options false))
+                                          (write-partial! done targets combined-report started options))]
                                   (if (= :files-changed (:stop-reason summary))
                                     (reduced done)
                                     done)))
                               []
                               targets)]
-    ; as in [[mutate]], the files wait for the end of the run, so none changes a later child's cache key
         (doseq [[target summary] summaries]
-          (write-target-report summary (assoc options
-                                              :report (output-file (:report options) target ".edn" one-target?)
-                                              :html (output-file (:html options) target ".html" one-target?))))
-        (finish-run summaries combined-report started one-target? (:lock-ms options) (:resource-locks options))))))
+          (write-target-report summary (cond-> (assoc options
+                                                      :report (output-file (:report options) target ".edn" one-target?)
+                                                      :html (output-file (:html options) target ".html" one-target?))
+                                         (not one-target?) (output/ready-options true))))
+        (finish-run summaries combined-report started one-target? (:lock-ms options) (:resource-locks options) (:report-state options))))))
 
 (def ^:private default-test-dirs ["test"])
 
@@ -1401,6 +1429,7 @@
                                         :cache-dir cache-dir
                                         :in-child? (boolean in-child?)
                                         :baseline-command baseline-command
+                                        :run-outputs (:run-outputs jvm)
                                         :baseline-targets baseline-targets}]
                        (if (:jvm-per-target options)
                          (mutate-in-children (this-jvm) targets test-nss run-options)
@@ -1416,6 +1445,7 @@
   {:until-exit? true
    :folder-lock (some-> (System/getProperty "mutacio.folder-lock") edn/read-string)
    :core-paths (some-> (System/getProperty "mutacio.core-paths") edn/read-string)
+   :run-outputs (some-> (System/getProperty "mutacio.run-outputs") edn/read-string)
    :in-child? (Boolean/getBoolean "mutacio.child")
    :tests-selected? (Boolean/getBoolean "mutacio.tests-selected")
    :baseline-command (System/getProperty "mutacio.baseline-command")

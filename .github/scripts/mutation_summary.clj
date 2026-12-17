@@ -21,6 +21,9 @@
       totals (:totals report)
       gaps #{:survived :no-coverage}]
   (println (str "## " (or (second *command-line-args*) "Mutation check") "\n"))
+  (when (:partial? report)
+    (println (str "This run is partial. Targets still missing: "
+                  (str/join ", " (map str (:targets-pending report))) ".\n")))
   (println (str "Exit code " (:exit report) ", in " (seconds (:duration-ms report)) ". "
                 (:mutants totals 0) " mutants: " (:killed totals 0) " killed, " (:survived totals 0) " survived, "
                 (:no-coverage totals 0) " no coverage, " (:timeout totals 0) " timed out, "
@@ -50,6 +53,11 @@
       (doseq [[target {:keys [id]}] far]
         (println (str "- `" target "` `" id "`")))))
   (println "\n### Where the time went\n")
+  (when-let [ms (:report-write-ms report)]
+    (println (row ["Report preparation" "Completed report writes"]))
+    (println (row ["---" "---"]))
+    (println (row [(baseline-time (:report-prepare-ms report)) (baseline-time ms)]))
+    (println (str "\nReport writes completed before this report: " ms " ms. This excludes its own write.\n")))
   (println (row ["Target" "Total" "JVMs" "All baselines" "Plan checks" "Mutants" "Other" "Prepare" "Load" "Baseline" "Write check" "Reused" "Test load" "Baseline key" "Snapshot" "Git ignored" "Capture scan" "Recording" "Wrap" "Tests" "Fixtures/overhead" "Unwrap" "Guard start" "Cache write" "Plain" "Baseline other" "Hint lookup" "Hints" "Inventory" "Grouping" "Manifest" "Jobs wall" "Merge" "Worker start" "Worker load" "Dispatch" "State" "Worker stop" "Worker connect" "Worker auth" "Worker shutdown" "Worker dump" "Folder lock" "Core wait" "Machine wait" "Worker core wait" "Worker machine wait" "Failed baseline work"]))
   (println (row (repeat 48 "---")))
   (doseq [{:keys [target duration-ms jvms plan-ms mutants prepare-ms load-ms baseline-ms baseline-write-check-ms baseline-reused? test-load-ms baseline-stages baseline-recording-stages baseline-timing-hints? lock-ms resource-locks baseline-resource-locks baseline-failed-work-ms]} targets]

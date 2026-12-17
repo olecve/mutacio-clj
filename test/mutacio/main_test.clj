@@ -13,6 +13,7 @@
    [mutacio.guard :as guard]
    [mutacio.lock :as lock]
    [mutacio.main :as mutate]
+   [mutacio.output :as output]
    [mutacio.report :as report]
    [mutacio.run :as run]
    [mutacio.socket-worker :as socket-worker]
@@ -1028,7 +1029,7 @@
                                   (is (nat-int? (get-in summary [:resource-locks :core-wait-ms])))
                                   (is (nat-int? (get-in summary [:resource-locks :machine-wait-ms])))
                                   (is (= 1 (get-in summary [:resource-locks :core-count])))
-                                  (is (= #{:definitions :not-mutated :loaded-once :const-defs :other-forms :unreached
+                                  (is (= #{:report-write-ms :report-prepare-ms :definitions :not-mutated :loaded-once :const-defs :other-forms :unreached
                                            :not-covered :note :tests-run :totals :score :covered-score :mutants :ignored
                                            :stopped :target :tests :since :exit :duration-ms :lock-ms :resource-locks :baseline-ms :test-namespace-ms
                                            :restarts :jvms :prepare-ms :load-ms :test-load-ms :plan-ms :plan-stages :baseline-reused? :baseline-stages :baseline-recording-stages :captured-functions}
@@ -3737,16 +3738,15 @@
                 (when-let [thread @@(ns-resolve 'mutacio.fixtures.target-test 'thread)]
                   (.join ^Thread thread 5000))))))))))
 
-;; A page written when an earlier target ends could change the cache key of a later target before its new JVM.
-(deftest an-earlier-target-writes-no-file-before-a-later-handoff
+(deftest an-earlier-target-keeps-its-reports-during-a-later-handoff
   (with-report-handoff
     (fn [dir]
       {:targets '[mutacio.fixtures.other mutacio.fixtures.target]
        :report (str (io/file dir "reports"))
        :html (str (io/file dir "pages"))})
     (fn [dir _ _]
-      (is (not (.exists (io/file dir "pages" "mutacio.fixtures.other.html"))))
-      (is (not (.exists (io/file dir "reports" "mutacio.fixtures.other.edn")))))
+      (is (.isFile (io/file dir "pages" "mutacio.fixtures.other.html")))
+      (is (.isFile (io/file dir "reports" "mutacio.fixtures.other.edn"))))
     (fn [dir _ _ output]
       (is (.isFile (io/file dir "pages" "mutacio.fixtures.other.html")) output)
       (is (.isFile (io/file dir "reports" "mutacio.fixtures.other.edn")) output))))
@@ -3838,7 +3838,7 @@
             (with-out-str
               (is (= 0 (mutate/mutate-in-children {} '[a] '[a-test] {:cache-dir (str not-a-folder)}))))))))))
 
-(deftest per-target-jvms-write-no-file-before-the-run-ends
+(deftest per-target-jvms-write-pages-after-each-target
   (fixtures/with-temp-dir
     (fn [dir]
       (let [pages (io/file dir "pages")
@@ -3856,7 +3856,7 @@
                 (with-out-str
                   (mutate/mutate-in-children {} '[a b] '[a-test] {:cache-dir (str (io/file dir "cache"))
                                                                   :html (str pages)}))))))
-        (is (false? @seen))
+        (is (true? @seen))
         (is (.isFile (io/file pages "a.html")))))))
 
 (deftest root-report-folders-do-not-stop-a-handoff
@@ -5290,7 +5290,8 @@
                 "mutacio.child" "true"
                 "mutacio.tests-selected" "true"
                 "mutacio.baseline-command" "command"
-                "mutacio.baseline-targets" "[app]"}
+                "mutacio.baseline-targets" "[app]"
+                "mutacio.run-outputs" "[\"/project/report.edn\"]"}
         previous (into {} (map (fn [[k _]] [k (System/getProperty k)])) values)]
     (try
       (doseq [[k v] values] (System/setProperty k v))
@@ -5300,7 +5301,8 @@
               :in-child? true
               :tests-selected? true
               :baseline-command "command"
-              :baseline-targets '[app]}
+              :baseline-targets '[app]
+              :run-outputs ["/project/report.edn"]}
              (@#'mutate/command-jvm)))
       (System/setProperty "mutacio.core-paths" "[]")
       (is (= [] (:core-paths (@#'mutate/command-jvm))))
@@ -5311,7 +5313,8 @@
               :in-child? false
               :tests-selected? false
               :baseline-command nil
-              :baseline-targets nil}
+              :baseline-targets nil
+              :run-outputs nil}
              (@#'mutate/command-jvm)))
       (finally
         (doseq [[k v] previous]
@@ -5327,7 +5330,9 @@
           (is (= 0 (mutate/run-cli (cond-> ["app.core"] children? (conj "--jvm-per-target"))
                                    "unused.edn" nil {::mutate/folder-lock :held
                                                      :folder-lock :folder
-                                                     :core-paths paths})))))
+                                                     :core-paths paths
+                                                     :run-outputs ["/project/report.edn"]})))))
+      (is (= ["/project/report.edn"] (:run-outputs @received)))
       (is (= :folder (:folder-lock @received)))
       (is (= paths (:core-paths @received))))))
 
@@ -5419,3 +5424,304 @@
         (with-out-str (reset! result (run-target {:prepared prepared
                                                   :baseline-result fields})))
         (is (= fields (select-keys @result (keys fields))))))))
+
+(defn- with-fake-target-run [root execute f]
+  (let [file (doto (io/file root "input.clj") (spit "(ns example)"))]
+    (with-redefs [mutate/source-file (constantly file)
+                  mutate/load-namespaces (fn [& _] {})
+                  mutate/prepare-source (fn [& _] {})
+                  mutate/mutate-source (fn [target _ _ _ options] (execute target options))
+                  mutate/resume-target (fn [_ target _ options _ _] (execute target options))]
+      (f))))
+
+(deftest target-boundaries-keep-readable-partial-reports-in-both-modes
+  (doseq [children? [false true]]
+    (fixtures/with-temp-dir
+      (fn [root]
+        (let [path (str (io/file root "new/run.edn"))
+              html (str (io/file root "pages"))
+              seen (atom [])
+              summary (assoc (report/summarize {}) :exit 0)
+              execute (fn [target options]
+                        (swap! seen conj target)
+                        (when (= target 'b)
+                          (let [partial (edn/read-string (slurp path))]
+                            (is (= '[a] (mapv :target (:targets partial))))
+                            (is (= '[b a c] (:targets-pending partial)))
+                            (is (true? (:partial? partial)))
+                            (is (= 2 (:exit partial)))
+                            (is (nat-int? (:report-write-ms partial)))
+                            (is (.isFile (io/file html "a.html")))
+                            (is (seq (:run-outputs options))))
+                          (throw (ex-info "cancelled" {})))
+                        summary)]
+          (io/make-parents path)
+          (spit path "old run")
+          (with-fake-target-run root execute
+            #(binding [*out* (StringWriter.)]
+               (is (thrown-with-msg? clojure.lang.ExceptionInfo #"cancelled"
+                                     (if children?
+                                       (mutate/mutate-in-children {} '[a b a c] [] {:report path
+                                                                                    :html html})
+                                       (mutate/mutate '[a b a c] [] {:report path
+                                                                     :html html}))))))
+          (is (= '[a b] @seen))
+          (is (not (.exists (io/file (output/temporary path)))))
+          (is (= '[a] (mapv :target (:targets (edn/read-string (slurp path)))))))))))
+
+(deftest target-folders-write-whole-targets-before-the-next-target
+  (doseq [children? [false true]]
+    (fixtures/with-temp-dir
+      (fn [root]
+        (let [folder (str (io/file root "reports"))
+              summary (assoc (report/summarize {}) :exit 0)
+              execute (fn [target _]
+                        (when (= target 'b)
+                          (let [written (edn/read-string (slurp (io/file folder "a.edn")))]
+                            (is (= 0 (:exit written)))
+                            (is (not (contains? written :partial?)))
+                            (is (not (contains? written :targets-pending)))))
+                        summary)]
+          (with-fake-target-run root execute
+            #(binding [*out* (StringWriter.)]
+               (is (= 0 (if children?
+                          (mutate/mutate-in-children {} '[a b] [] {:report folder})
+                          (mutate/mutate '[a b] [] {:report folder}))))))
+          (is (.isFile (io/file folder "b.edn"))))))))
+
+(deftest final-reports-clear-partial-markers-and-preserve-early-stops
+  (doseq [children? [false true]
+          stopped? [false true]]
+    (fixtures/with-temp-dir
+      (fn [root]
+        (let [path (str (io/file root "run.edn"))
+              summary (cond-> (assoc (report/summarize {}) :exit 0)
+                        stopped? (assoc :exit 2 :stopped "changed" :stop-reason :files-changed))]
+          (with-fake-target-run root (fn [_ _] summary)
+            #(binding [*out* (StringWriter.)]
+               (is (= (if stopped? 2 0)
+                      (if children?
+                        (mutate/mutate-in-children {} '[a b] [] {:report path})
+                        (mutate/mutate '[a b] [] {:report path}))))))
+          (let [written (edn/read-string (slurp path))]
+            (is (= (if stopped? '[a] '[a b]) (mapv :target (:targets written))))
+            (is (= (if stopped? 2 0) (:exit written)))
+            (is (not (contains? written :partial?)))
+            (is (not (contains? written :targets-pending)))
+            (is (nat-int? (:report-write-ms written)))))))))
+
+(deftest hashed-output-paths-wait-until-all-targets-finish
+  (doseq [children? [false true]]
+    (fixtures/with-temp-dir
+      (fn [root]
+        (let [path (str (io/file root "docs/run.edn"))
+              html (str (io/file root "docs/pages"))
+              summary (assoc (report/summarize {}) :exit 0)]
+          (with-redefs [cache/source-roots [(str (.relativize (.toPath (.getCanonicalFile (io/file ".")))
+                                                              (.toPath (.getCanonicalFile (io/file root "docs")))))]
+                        cache/classpath-roots (fn [_ _] [])]
+            (with-fake-target-run root (fn [_ _]
+                                         (is (not (.exists (io/file root "docs"))))
+                                         summary)
+              #(binding [*out* (StringWriter.)]
+                 (is (= 0 (if children?
+                            (mutate/mutate-in-children {} '[a b] [] {:report path
+                                                                     :html html})
+                            (mutate/mutate '[a b] [] {:report path
+                                                      :html html})))))))
+          (is (.isFile (io/file html "a.html")))
+          (is (.isFile (io/file html "b.html")))
+          (is (= '[a b] (mapv :target (:targets (edn/read-string (slurp path)))))))))))
+
+(deftest a-new-run-removes-old-output-before-it-loads
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [path (str (io/file root "old.edn"))]
+        (spit path "old")
+        (with-fake-target-run root (fn [& _] (throw (ex-info "not reached" {})))
+          #(with-redefs [mutate/load-namespaces (fn [& _]
+                                                  (is (not (.exists (io/file path))))
+                                                  (throw (ex-info "load failed" {})))]
+             (is (thrown-with-msg? clojure.lang.ExceptionInfo #"load failed" (mutate/mutate '[a b] [] {:report path})))))
+        (is (not (.exists (io/file path))))))))
+
+(deftest a-single-target-writes-each-output-only-once
+  (doseq [children? [false true]]
+    (fixtures/with-temp-dir
+      (fn [root]
+        (let [calls (atom [])
+              write output/write!
+              path (str (io/file root "run.edn"))
+              page (str (io/file root "page.html"))]
+          (with-fake-target-run root (fn [_ _] (assoc (report/summarize {}) :exit 0))
+            #(with-redefs [output/write! (fn [file text state]
+                                           (swap! calls conj file)
+                                           (write file text state))]
+               (binding [*out* (StringWriter.)]
+                 (if children?
+                   (mutate/mutate-in-children {} '[a] [] {:report path
+                                                          :html page})
+                   (mutate/mutate '[a] [] {:report path
+                                           :html page})))))
+          (is (= [path page] @calls)))))))
+
+(deftest partial-writes-stay-silent-and-final-write-prints-once
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [path (str (io/file root "run.edn"))
+            summary (assoc (report/summarize {}) :exit 0)
+            summaries [['a summary]]
+            state {:deferred #{}
+                   :write-ms (atom 13)}
+            started (java.time.Instant/now)]
+        (is (= "" (with-out-str (@#'mutate/write-partial! summaries '[a b] path started {:report-state state}))))
+        (is (= 13 (:report-write-ms (edn/read-string (slurp path)))))
+        (let [out (with-out-str (@#'mutate/finish-run summaries path started false 7 {:core-wait-ms 3} state))
+              written (edn/read-string (slurp path))]
+          (is (= 1 (count (re-seq #"Report written to" out))))
+          (is (= 7 (:lock-ms written)))
+          (is (= {:core-wait-ms 3} (:resource-locks written)))
+          (is (<= 13 (:report-write-ms written)))
+          (is (not (contains? written :partial?))))
+        (doseq [[targets path options] [['[a] path {:report-state state}]
+                                        ['[a b] nil {:report-state state}]
+                                        ['[a b] path {:report-state (assoc state :deferred #{(output/canonical path)})}]]]
+          (with-redefs [output/write! (fn [& _] (throw (ex-info "unexpected write" {})))]
+            (@#'mutate/write-partial! summaries targets path started options)))))))
+
+(deftest child-handoff-carries-the-run-output-paths
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [paths [(str (io/file root "reports/a.edn")) (str (io/file root "reports/"))]
+            seen (atom nil)]
+        (with-redefs [mutate/run-child (fn [jvm _ file]
+                                         (reset! seen (:run-outputs jvm))
+                                         (spit file (pr-str (assoc (report/summarize {}) :exit 0)))
+                                         {:exit 0})]
+          (binding [*out* (StringWriter.)]
+            (@#'mutate/mutate-in-child {} 'a [] {:cache-dir (str (io/file root "cache"))
+                                                 :run-outputs paths} true)))
+        (is (= paths @seen))))))
+
+(deftest a-killed-jvm-leaves-the-first-target-report
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [jvm (@#'mutate/this-jvm)
+            report (io/file root "reports/run.edn")
+            ready (io/file root "second-target")
+            log (io/file root "child.log")
+            source (doto (io/file root "input.clj") (spit "(ns example)"))
+            expression (str "(require '[mutacio.main :as main] '[mutacio.report :as report])"
+                            "(with-redefs [main/source-file (constantly (java.io.File. " (pr-str (str source)) "))"
+                            " main/load-namespaces (fn [& _] {}) main/prepare-source (fn [& _] {})"
+                            " main/mutate-source (fn [target & _]"
+                            " (when (= target 'b) (spit " (pr-str (str ready)) " \"ready\") (Thread/sleep 10000))"
+                            " (assoc (report/summarize {}) :exit 0))]"
+                            " (main/mutate '[a b] [] {:report " (pr-str (str report)) "}))")
+            process (-> (ProcessBuilder. ^java.util.List [(:java jvm)
+                                                          (str "-Dmutacio.lock-dir=" (System/getProperty "mutacio.lock-dir"))
+                                                          "-cp" (:classpath jvm) "clojure.main" "-e" expression])
+                        mutate/without-option-variables
+                        (.directory root)
+                        (.redirectErrorStream true)
+                        (.redirectOutput log)
+                        .start)]
+        (try
+          (let [deadline (+ (System/nanoTime) 15000000000)]
+            (while (and (.isAlive process) (not (.exists ready)) (< (System/nanoTime) deadline))
+              (Thread/sleep 10)))
+          (is (.exists ready) (slurp log))
+          (.destroyForcibly process)
+          (is (.waitFor process 3 java.util.concurrent.TimeUnit/SECONDS))
+          (is (.isFile report) (slurp log))
+          (when (.isFile report)
+            (let [written (edn/read-string (slurp report))]
+              (is (= '[a] (mapv :target (:targets written))))
+              (is (= '[b] (:targets-pending written)))
+              (is (true? (:partial? written)))
+              (is (= 2 (:exit written)))))
+          (finally
+            (.destroyForcibly process)
+            (.waitFor process 3 java.util.concurrent.TimeUnit/SECONDS)))))))
+
+(deftest run-child-passes-exact-output-paths-as-a-private-property
+  (let [seen (atom nil)
+        paths ["/project/new/" "/project/new/run.edn" "/project/new/run.edn.mutacio.tmp"]]
+    (with-redefs [mutate/without-option-variables (fn [builder]
+                                                    (reset! seen (vec (.command ^ProcessBuilder builder)))
+                                                    (throw (IOException. "stop before starting")))]
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"stop before starting"
+                            (@#'mutate/run-child {:java "java"
+                                                  :classpath "cp"
+                                                  :run-outputs paths} [] (io/file "unused.edn")))))
+    (is (some #{(str "-Dmutacio.run-outputs=" (pr-str paths))} @seen))))
+
+(deftest output-exclusions-stay-out-of-the-stored-baseline
+  (with-baseline-project
+    (fn [root run-project]
+      (let [run-outputs [(str (io/file root "reports/mutacio.fixtures.target.edn"))]
+            baseline-file #(first (filter (fn [f] (str/starts-with? (.getName ^File f) ".baseline-"))
+                                          (file-seq (io/file root "cache"))))
+            first-result (run-project {:run-outputs run-outputs})
+            file (baseline-file)
+            saved (slurp file)]
+        (is (= 1 (:code first-result)))
+        (is (not (str/includes? saved ":outputs")))
+        (is (not (str/includes? saved ":run-outputs")))
+        (forget-baseline-outcomes! root)
+        (let [second-result (run-project {:run-outputs run-outputs})]
+          (is (= 1 (:code second-result)))
+          (is (every? :baseline-reused? (:reports second-result)))
+          (is (= saved (slurp file))))))))
+
+(deftest live-baseline-guard-gets-the-output-exclusions-after-the-record-is-saved
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [events (atom [])
+            record cache/write-baseline!
+            exclude guard/with-outputs
+            outputs [(str (io/file root "reports/run.edn"))]]
+        (fixtures/with-project "labels"
+          (fn []
+            (with-redefs [cache/write-baseline! (fn [& args]
+                                                  (swap! events conj :stored)
+                                                  (apply record args))
+                          guard/with-outputs (fn [file-guard paths]
+                                               (swap! events conj [:excluded paths])
+                                               (exclude file-guard paths))]
+              (let [baseline (binding [*out* (StringWriter.)]
+                               (@#'mutate/shared-baseline {'mutacio.fixtures.target ["label"]}
+                                                          ['mutacio.fixtures.target-test]
+                                                          {:guard-root (str root)
+                                                           :cache-dir (str (io/file root "cache"))
+                                                           :run-outputs outputs}))]
+                (is (= [:stored [:excluded outputs]] @events))
+                (is (= #{"reports/run.edn"} (get-in baseline [:guard :outputs])))))))))))
+
+(deftest a-failed-source-lookup-keeps-the-earlier-report
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [path (str (io/file root "old.edn"))]
+        (spit path "old run")
+        (with-redefs [mutate/source-file (fn [_] (throw (ex-info "source missing" {})))]
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"source missing"
+                                (mutate/mutate '[missing] [] {:report path}))))
+        (is (= "old run" (slurp path)))))))
+
+(deftest child-input-trees-use-the-child-folder-and-classpath
+  (doseq [folder ["docs" "custom"]]
+    (fixtures/with-temp-dir
+      (fn [root]
+        (let [classpath (doto (io/file root "custom") .mkdir)
+              path (str (io/file root folder "run.edn"))
+              key (cache/sources-hash root [folder])]
+          (with-fake-target-run root (fn [_ _]
+                                       (is (not (.exists (io/file path))))
+                                       (is (= key (cache/sources-hash root [folder])))
+                                       (assoc (report/summarize {}) :exit 0))
+            #(binding [*out* (StringWriter.)]
+               (is (= 0 (mutate/mutate-in-children {:dir (str root)
+                                                    :classpath (str classpath)}
+                                                   '[a b] [] {:report path})))))
+          (is (.isFile (io/file path)))
+          (is (not= key (cache/sources-hash root [folder]))))))))
