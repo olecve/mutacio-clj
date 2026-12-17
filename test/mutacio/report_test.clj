@@ -29,6 +29,13 @@
          (with-out-str (report/print-test-times '{slow-test 3000
                                                   fast-test 1999} 10000)))))
 
+(deftest test-work-shares-never-exceed-one-hundred-percent-or-divide-by-zero
+  (is (= "" (with-out-str (report/print-test-work-times '{empty-test 0} 0))))
+  (is (= (str "Slowest test namespaces (test time, share of baseline test work):\n"
+              "  outer-test: 0.1 s (100%)\n  inner-test: 0.0 s (50%)\n")
+         (with-out-str (report/print-test-work-times '{inner-test 40
+                                                       outer-test 80} 20)))))
+
 (deftest test-times-include-exactly-twenty-percent
   (is (= (str "Slowest test namespaces (test time, share of baseline):\n"
               "  edge-test: 2.0 s (20%)\n")
@@ -632,3 +639,6 @@
     (is (= 1 (count (re-seq #"Not compared with the last run: it ran other tests\." output))))
     (is (not (str/includes? output "Since the last run:")))
     (is (not (str/includes? output "Closed:")))))
+
+(deftest serial-test-times-allow-a-baseline-rounded-to-zero-milliseconds
+  (is (= "" (with-out-str (report/print-test-times '{fast-test 0} 0)))))

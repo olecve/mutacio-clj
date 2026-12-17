@@ -1,5 +1,5 @@
 (ns mutacio.socket-worker-io-test
-  (:require [clojure.java.io :as io] [clojure.string :as str] [clojure.test :refer [deftest is]] [mutacio.fixtures :as fixtures] [mutacio.lock :as lock] [mutacio.socket-worker :as socket-worker] [mutacio.transport :as transport])
+  (:require [clojure.java.io :as io] [clojure.string :as str] [clojure.test :refer [deftest is]] [mutacio.fixtures :as fixtures] [mutacio.lock :as lock] [mutacio.socket-worker :as socket-worker] [mutacio.transport :as transport] [mutacio.worker :as worker])
   (:import (java.io ByteArrayInputStream ByteArrayOutputStream Closeable IOException PipedInputStream PipedOutputStream)
            (java.net ServerSocket Socket InetSocketAddress)
            (java.util.concurrent CountDownLatch TimeUnit)))
@@ -305,11 +305,11 @@
                                    (.join ^Thread (second @threads) 500)
                                    (throw (ex-info "bad reply" {::transport/line "{broken"}))))
                         nil (catch clojure.lang.ExceptionInfo e (ex-message e)))]
-          (is (str/includes? message "bad reply")) (is (str/includes? message "(exit 9)"))
-          (is (str/includes? message (str "Worker 2, generation 3 log: " (io/file root "workers/2.log"))))
+          (is (str/includes? message "bad reply")) (is (str/includes? message "Exit code 9."))
+          (is (str/includes? message (str "Worker log: " (io/file root "workers/2.log"))))
           (is (= (str output "\nMalformed worker protocol: {broken\n") (slurp (io/file root "workers/2.log"))))
           (is (= (not (empty? output)) (str/ends-with? message (str "\n" output))))
-          (is (= [["/jdk/bin/java" process (str root) (io/file root "workers/2.log") 10]] @dump-calls))
+          (is (instance? Process process)) (is (empty? @dump-calls))
           (is @socket-closed?) (is @connection-closed?) (is (= [:add :remove] (mapv first @hooks))))))))
 
 (deftest worker-refuses-missing-folder-ownership-before-any-start
@@ -325,10 +325,10 @@
                      :alive false
                      :code 7}
     (fn [{:keys [invoke! hooks dump-calls server-closed? socket-closed? connection-closed? waits]}]
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"worker exited.*\nWorker 2, generation 3 log:.*exit 7" (invoke! (fn [& _] (throw (AssertionError. "dead worker accepted"))))))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"(?s)Worker 2.*Exit code 7.*worker exited" (invoke! (fn [& _] (throw (AssertionError. "dead worker accepted"))))))
       (is @server-closed?) (is (false? @socket-closed?)) (is (false? @connection-closed?))
       (is (= 1 (count @waits))) (is (<= 0 (ffirst @waits) 20))
-      (is (= 1 (count @dump-calls))) (is (= [:add :remove] (mapv first @hooks)))))
+      (is (empty? @dump-calls)) (is (= [:add :remove] (mapv first @hooks)))))
   (with-fake-worker {}
     (fn [{:keys [invoke! hooks dump-calls server-closed?]}]
       (with-redefs [socket-worker/start-process! (fn [_] (throw (IOException. "launch failed")))]
@@ -344,14 +344,14 @@
         (is (thrown-with-msg? clojure.lang.ExceptionInfo expected (invoke! (fn [& _] {:baseline-stages {}}))))
         (is (false? @alive?)) (is @socket-closed?) (is @connection-closed?)
         (is (= (if (:timed-exit? config) 0 1) @destroyed))
-        (is (empty? @dump-calls)) (is (= [:add :remove] (mapv first @hooks)))))))
+        (is (= (if (:timed-exit? config) 0 1) (count @dump-calls))) (is (= [:add :remove] (mapv first @hooks)))))))
 
 (deftest shutdown-hook-ends-the-owned-process-and-cleanup-survives-process-errors
   (with-fake-worker {}
     (fn [{:keys [invoke! hooks destroyed]}]
       (invoke! (fn [& _] (.run ^Thread (second (first @hooks))) {:baseline-stages {}}))
       (is (= 1 @destroyed))))
-  (with-fake-worker {}
+  (with-fake-worker {:timed-exit? true}
     (fn [{:keys [invoke! hooks threads socket-closed? connection-closed?]}]
       (with-redefs [socket-worker/end-process! (fn [& _] (throw (ex-info "termination failed" {})))]
         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"termination failed" (invoke! (fn [& _] {:baseline-stages {}})))))
@@ -489,7 +489,12 @@
                           :folder-lock "{:owner \"inherited\"}"}]]
     (run-private-worker properties {:type :authenticated}
                         (fn [run! {:keys [sent credentials identity closed connects lock-calls lost waits]}]
-                          (run!)
+                          (let [lines (atom [])]
+                            (binding [worker/*log-line!* #(swap! lines conj %)] (run!))
+                            (is (= 2 (count @lines)))
+                            (is (str/starts-with? (first @lines) (str "[mutacio worker " (:worker identity) "] ")))
+                            (is (str/ends-with? (first @lines) " authenticated"))
+                            (is (str/ends-with? (last @lines) " stop received")))
                           (is (= [(assoc credentials :type :hello)
                                   (merge credentials (transport/message identity :stopped {:transport-times {:write-ms 4}
                                                                                            :lock-ms 7
@@ -563,7 +568,8 @@
         (when-let [^Thread thread @stopping] (.interrupt thread) (.join thread 500))))))
 
 (deftest cleanup-continues-after-a-connection-close-error-or-jvm-shutdown
-  (with-fake-worker {:close-error? true}
+  (with-fake-worker {:close-error? true
+                     :timed-exit? true}
     (fn [{:keys [invoke! alive? socket-closed? hooks threads]}]
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"close failed" (invoke! (fn [& _] {:baseline-stages {}}))))
       (is (false? @alive?)) (is @socket-closed?) (is (not (.isAlive ^Thread (second @threads))))
@@ -619,14 +625,17 @@
       (fn [{:keys [invoke! root threads]}]
         (let [message (try (invoke! (fn [& _] (.join ^Thread (second @threads) 500) {:baseline-stages {}}))
                            nil (catch clojure.lang.ExceptionInfo e (ex-message e)))]
-          (is (= (str "The baseline worker exited with code 7.\nWorker log: " (io/file root "workers/2.log")
-                      (when (seq output) (str "\n" output))) message))))))
+          (is (str/includes? message "Exit code 7."))
+          (is (str/includes? message (str "Worker log: " (io/file root "workers/2.log"))))
+          (is (= (boolean (seq output)) (str/includes? message "Last log lines:")))))))
   (with-fake-worker {}
     (fn [{:keys [invoke! root waits destroyed dump-calls]}]
       (let [message (try (invoke! (fn [& _] (throw (ex-info "job failed" {}))))
                          nil (catch clojure.lang.ExceptionInfo e (ex-message e)))]
-        (is (= (str "job failed\nWorker 2, generation 3 log: " (io/file root "workers/2.log")) message))
-        (is (= 1 (count @waits))) (is (<= 0 (ffirst @waits) 20)) (is (= 1 @destroyed)) (is (= 1 (count @dump-calls)))))))
+        (is (str/includes? message "job failed"))
+        (is (str/includes? message (str "Worker log: " (io/file root "workers/2.log"))))
+        (is (= 1 (count @waits))) (is (<= 0 (ffirst @waits) 20))
+        (is (= 1 @destroyed)) (is (= 1 (count @dump-calls)))))))
 
 (deftest diagnostic-work-finishes-expires-or-fails-without-changing-the-worker-failure
   (let [release (CountDownLatch. 1) started (promise) threads (atom []) daemon transport/daemon]
@@ -781,3 +790,519 @@
           (is (= :accepted (@#'socket-worker/accept-worker! server {} 123 stop-wait (atom {}) (atom nil) (atom nil))))
           (is (= [expected] @waits)))
         (finally (.close socket) (.close server))))))
+
+(deftest every-failure-phase-explains-the-worker-and-keeps-structured-progress
+  (doseq [[phase hint] [[:start "did not start or authenticate"]
+                        [:load "did not load"]
+                        [:job "test may have hung"]
+                        [:stop "did not acknowledge stop"]
+                        [:exit "shutdown hook"]]
+          alive [true false]]
+    (let [{:keys [process]} (fake-process {:alive alive
+                                           :code 17})
+          w {:identity {:worker 3}
+             :process process
+             :log "cache/workers/3.log"
+             :diagnostics (atom {:phase phase
+                                 :job-id 0
+                                 :last-test 'app-test/stops
+                                 :since-ns 10000000
+                                 :limit-ms 40})
+             :tail (atom (str/join "\n" (map #(str "line " %) (range 20))))}
+          failure (with-redefs-fn {#'socket-worker/nano-time (constantly 60000000)}
+                    #(socket-worker/worker-failure w (ex-info "original failure" {:original true})))
+          message (ex-message failure)]
+      (is (= (cond-> {:worker 3
+                      :phase phase
+                      :job-id 0
+                      :last-test 'app-test/stops
+                      :waited-ms 50
+                      :limit-ms 40
+                      :log "cache/workers/3.log"}
+               (not alive) (assoc :exit-code 17))
+             (:baseline-worker-failure (ex-data failure))))
+      (doseq [text ["Worker 3" "Job 0" "app-test/stops" "Waited 50 ms; limit 40 ms" "original failure"
+                    "cache/workers/3.log" (if alive hint "process ended early")]]
+        (is (str/includes? message text)))
+      (is (str/includes? message "Last log lines:\nline 10\n"))
+      (is (str/ends-with? message "line 19"))
+      (is (= 10 (count (str/split-lines (last (str/split message #"Last log lines:\n"))))))
+      (is (true? (:original (ex-data failure)))))))
+
+(deftest unknown-progress-is-omitted-and-an-existing-worker-failure-is-preserved
+  (let [failure (socket-worker/worker-failure {:identity {:worker 1}
+                                               :log "1.log"} (ex-info "launch failed" {}))]
+    (is (= {:worker 1
+            :phase :start
+            :log "1.log"} (:baseline-worker-failure (ex-data failure))))
+    (is (false? (::socket-worker/live? (ex-data failure))))
+    (is (not (str/includes? (ex-message failure) "thread dump requested")))
+    (is (identical? failure (socket-worker/worker-failure {} failure)))))
+
+(deftest live-failures-dump-before-kill-including-a-jvm-that-acknowledged-stop
+  (doseq [phase [:start :load :job :stop :exit]]
+    (with-fake-worker {}
+      (fn [{:keys [invoke! destroyed alive? root]}]
+        (let [events (atom [])
+              failure (with-redefs-fn {#'socket-worker/dump-threads!
+                                       (fn [_ _ _ log _]
+                                         (is @alive?) (is (zero? @destroyed))
+                                         (swap! events conj :dump)
+                                         (spit log "THREAD DUMP SECRET\n" :append true))}
+                        #(try (invoke! (fn [w _]
+                                         (socket-worker/phase! w phase 41 0)
+                                         (if (= phase :exit) {:baseline-stages {}}
+                                             (throw (ex-info "phase failed" {})))))
+                              nil (catch clojure.lang.ExceptionInfo e e)))]
+          (is (= [:dump] @events)) (is (= 1 @destroyed)) (is (false? @alive?))
+          (is (= phase (get-in (ex-data failure) [:baseline-worker-failure :phase])))
+          (is (= (if (= phase :exit) 10 41) (get-in (ex-data failure) [:baseline-worker-failure :limit-ms])))
+          (is (str/includes? (slurp (io/file root "workers/2.log")) "THREAD DUMP SECRET"))
+          (is (not (str/includes? (ex-message failure) "THREAD DUMP SECRET"))))))))
+
+(deftest output-progress-keeps-the-last-test-after-it-leaves-the-tail
+  (with-fake-worker {:alive false
+                     :code 7
+                     :output (str "test print without newline[mutacio worker 2] 2026-01-01T00:00:00Z test started app-test/last-test\n"
+                                  (apply str (repeat 40000 "x")) "\nend\n")}
+    (fn [{:keys [invoke! threads]}]
+      (let [failure (try (invoke! (fn [w _]
+                                    (.join ^Thread (second @threads) 500)
+                                    (socket-worker/phase! w :job 10 1)
+                                    (throw (ex-info "worker ended" {}))))
+                         nil (catch clojure.lang.ExceptionInfo e e))]
+        (is (= 'app-test/last-test (get-in (ex-data failure) [:baseline-worker-failure :last-test])))
+        (is (str/includes? (ex-message failure) "last test it ran was app-test/last-test"))))))
+
+(deftest new-worker-start-removes-all-old-slot-logs-and-preserves-other-files
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [limits {:cache-dir (str root)} logs (map #(io/file root "workers" %) ["1.log" "3.log"])
+            keep (io/file root "workers/notes.txt")]
+        (io/make-parents keep)
+        (doseq [file (conj (vec logs) keep)] (spit file "old run"))
+        (is (every? #(.exists ^java.io.File %) logs))
+        (with-redefs [socket-worker/with-worker (fn [_ identity _ f]
+                                                  (is (not-any? #(.exists ^java.io.File %) logs))
+                                                  (f {:identity identity
+                                                      :load-deadline-ns 1} 1))]
+          (socket-worker/with-workers {:core-paths []
+                                       :resource-locks {}} [{:worker 1}]
+            (merge limits {:load-wait-ms 500
+                           :stop-wait-ms 100
+                           :dump-wait-ms 100})
+            (constantly {:baseline-stages {}})))
+        (is (not-any? #(.exists ^java.io.File %) logs))
+        (is (= "old run" (slurp keep)))))))
+
+(deftest worker-entry-flushes-each-prefixed-lifecycle-line-to-its-private-sink
+  (let [text (java.io.StringWriter.) flushes (atom 0) exits (atom [])
+        output (proxy [java.io.PrintWriter] [text] (flush [] (swap! flushes inc) (proxy-super flush)))
+        console (fixtures/capture-console
+                 #(socket-worker/logged-entry! output 4
+                                               (fn [] (is (= 1 @flushes)) (worker/log! 4 "authenticated") (is (= 2 @flushes)))
+                                               (fn [code] (swap! exits conj code) (is (= 3 @flushes)))))
+        lines (str/split-lines (str text))]
+    (is (= [0] @exits)) (is (= "" (:out console))) (is (= "" (:err console)))
+    (is (= 3 (count lines)))
+    (doseq [line lines] (is (re-find #"^\[mutacio worker 4\] \S+ " line)))
+    (is (str/includes? (first lines) (str "JVM started pid " (.pid (java.lang.ProcessHandle/current)) " Java " (System/getProperty "java.version"))))
+    (is (str/ends-with? (last lines) "exiting 0"))))
+
+(deftest assertion-errors-dump-and-final-diagnostics-include-output-drained-during-cleanup
+  (with-fake-worker {:output "[mutacio worker 2] 2026-01-01T00:00:00Z test started app-test/final\nfinal output\n"}
+    (fn [{:keys [invoke! dump-calls]}]
+      (let [released (CountDownLatch. 1) copy @#'socket-worker/drain-worker-output! end socket-worker/end-process!
+            failure (try
+                      (with-redefs-fn {#'socket-worker/drain-worker-output! (fn [& args]
+                                                                              (when-not (.await released 1000 TimeUnit/MILLISECONDS)
+                                                                                (throw (AssertionError. "output was not released")))
+                                                                              (apply copy args))
+                                       #'socket-worker/end-process! (fn [process ms] (end process ms) (.countDown released))}
+                        #(try (invoke! (fn [w _]
+                                         (socket-worker/phase! w :job 41 0)
+                                         (throw (AssertionError. "unexpected test error"))))
+                              nil (catch Throwable e e)))
+                      (finally (.countDown released)))]
+        (is (= 1 (count @dump-calls)))
+        (is (= 'app-test/final (get-in (ex-data failure) [:baseline-worker-failure :last-test])))
+        (is (= :job (get-in (ex-data failure) [:baseline-worker-failure :phase])))
+        (is (not (contains? (:baseline-worker-failure (ex-data failure)) :exit-code)))
+        (is (str/includes? (ex-message failure) "unexpected test error"))
+        (is (str/includes? (ex-message failure) "final output"))))))
+
+(deftest refreshing-the-log-keeps-failure-time-progress-and-other-workers-errors
+  (let [w {:identity {:worker 2}
+           :log "2.log"
+           :diagnostics (atom {:phase :job
+                               :job-id 1
+                               :since-ns 0
+                               :limit-ms 40})
+           :tail (atom "")}
+        failure (with-redefs-fn {#'socket-worker/nano-time (constantly 50000000)}
+                  #(socket-worker/worker-failure w (ex-info "first failure" {})))
+        suppressed (IOException. "cleanup failed")]
+    (.addSuppressed ^Throwable failure suppressed)
+    (swap! (:diagnostics w) assoc :phase :exit :job-id nil :last-test 'app-test/last-test)
+    (reset! (:tail w) "later output")
+    (let [updated (@#'socket-worker/refresh-failure w failure)]
+      (is (= {:worker 2
+              :phase :job
+              :job-id 1
+              :waited-ms 50
+              :limit-ms 40
+              :log "2.log"
+              :last-test 'app-test/last-test}
+             (:baseline-worker-failure (ex-data updated))))
+      (is (= [suppressed] (vec (.getSuppressed ^Throwable updated))))
+      (is (str/includes? (ex-message updated) "later output"))
+      (is (str/includes? (ex-message updated) "first failure")))
+    (is (identical? failure (@#'socket-worker/refresh-failure (assoc w :identity {:worker 1}) failure)))
+    (let [plain (ex-info "plain" {})] (is (identical? plain (@#'socket-worker/refresh-failure {} plain))))))
+
+(deftest startup-context-is-registered-before-launch-and-keeps-the-current-process
+  (with-fake-worker {:timed-exit? true}
+    (fn [{:keys [invoke! server-closed?]}]
+      (let [scope @#'socket-worker/with-worker-process context (atom nil)]
+        (with-redefs-fn {#'socket-worker/with-worker-process
+                         (fn [description identity limits f stages]
+                           (scope (assoc description :register-context! #(reset! context %)) identity limits f stages))}
+          #(invoke! (fn [w _]
+                      (is (fn? @context))
+                      (let [registered (@context)]
+                        (is (identical? (:process w) (:process registered))))
+                      (is (= (:identity w) (:identity (@context))))
+                      (is (= (:diagnostics w) (:diagnostics (@context))))
+                      ((:abort-start! (@context)))
+                      (is @server-closed?)
+                      (is (.isAlive ^Process (:process w)))
+                      {:baseline-stages {}})))))))
+
+(deftest a-failed-test-is-not-a-hang-and-its-output-appears-once-without-a-dump
+  (with-fake-worker {}
+    (fn [{:keys [invoke! dump-calls destroyed alive? threads]}]
+      (let [reason "The tests fail before any mutation; fix them first.\nFAIL in app-test/fails\nexpected: true\nactual: false"
+            failure (try (invoke! (fn [w _]
+                                    (socket-worker/phase! w :job 100 0)
+                                    (swap! (:diagnostics w) assoc :last-test 'app-test/after)
+                                    (reset! (:tail w) (str "[mutacio worker 2] now job failed 0: " reason))
+                                    (throw (ex-info reason {:baseline-failure-kind :test
+                                                            :baseline-failed-test 'app-test/fails}))))
+                         nil (catch Exception e e))
+            message (ex-message failure)]
+        (doseq [text ["Worker 2" "failed test was app-test/fails" "failed in a worker" "--jobs 1" "without --jobs"]]
+          (is (str/includes? message text)))
+        (doseq [text ["hung" "Waited" "limit" "thread dump"]] (is (not (str/includes? message text))))
+        (is (= 1 (count (re-seq #"FAIL in app-test/fails" message))))
+        (is (= :test (get-in (ex-data failure) [:baseline-worker-failure :kind])))
+        (is (= 'app-test/fails (get-in (ex-data failure) [:baseline-worker-failure :failed-test])))
+        (is (= 'app-test/after (get-in (ex-data failure) [:baseline-worker-failure :last-test])))
+        (is (not (str/includes? message "A fixture may have failed.")))
+        (is (empty? @dump-calls))
+        (is (= 1 @destroyed)) (is (false? @alive?))
+        (is (not-any? #(.isAlive ^Thread %) @threads))))))
+
+(deftest job-errors-get-a-hang-hint-only-at-a-timeout-or-a-missed-deadline
+  (doseq [[kind now hung?] [[nil 1000000 false] [nil 10000000 true] [:timeout 1000000 true]]]
+    (let [w {:identity {:worker 2}
+             :log "2.log"
+             :diagnostics (atom {:phase :job
+                                 :since-ns 0
+                                 :limit-ms 10})}
+          error (with-redefs-fn {#'socket-worker/nano-time (constantly now)}
+                  #(socket-worker/worker-failure w (ex-info "job failed" (if kind {:baseline-failure-kind kind} {}))))]
+      (is (= hung? (str/includes? (ex-message error) "A test may have hung"))))))
+
+(deftest diagnostic-log-tail-limits-each-line-to-two-hundred-characters
+  (let [text (str/join "\n" (map #(str % ":" (apply str (repeat 250 "x"))) (range 12)))
+        failure (socket-worker/worker-failure {:identity {:worker 1}
+                                               :log "1.log"
+                                               :tail (atom text)} (ex-info "failure" {}))
+        lines (str/split-lines (last (str/split (ex-message failure) #"Last log lines:\n")))]
+    (is (= 10 (count lines)))
+    (is (str/starts-with? (first lines) "2:"))
+    (is (every? #(= 200 (count %)) lines))
+    (is (every? #(str/ends-with? % "...") lines)))
+  (doseq [size [199 200 201]]
+    (let [line (apply str (repeat size "x")) result (@#'socket-worker/short-log-line line)]
+      (is (= (min 200 size) (count result)))
+      (is (= (< 200 size) (str/ends-with? result "..."))))))
+
+(deftest timeout-location-survives-the-worker-reply-and-the-final-output-copy
+  (let [w {:identity {:worker 1}
+           :log "1.log"
+           :tail (atom "")
+           :diagnostics (atom {:phase :job
+                               :since-ns 0
+                               :limit-ms 100})}
+        failure (socket-worker/worker-failure w (ex-info "timeout" {:baseline-failure-kind :timeout
+                                                                    :baseline-timeout-frame "app_test$hangs.invoke(core.clj:9)"}))]
+    (is (str/includes? (ex-message failure) "test timed out at app_test$hangs.invoke(core.clj:9)"))
+    (@#'socket-worker/observe-output! (:diagnostics w)
+                                      (str "[mutacio worker 1] now test started app-test/old\n"
+                                           "[mutacio worker 1] now test started app-test/hangs\n"
+                                           "[mutacio worker 1] now test timed out at app_test$hangs.invoke(core.clj:10)\n"))
+    (let [updated (@#'socket-worker/refresh-failure w failure)]
+      (is (= 'app-test/hangs (get-in (ex-data updated) [:baseline-worker-failure :last-test])))
+      (is (= "app_test$hangs.invoke(core.clj:9)" (get-in (ex-data updated) [:baseline-worker-failure :timeout-frame])))
+      (is (str/includes? (ex-message updated) "core.clj:9")))))
+
+(deftest pool-process-failure-keeps-overlapping-times-out-of-wall-stages
+  (with-fake-worker {}
+    (fn [{:keys [invoke! dump-calls]}]
+      (let [scope socket-worker/with-worker
+            failure (with-redefs-fn {#'socket-worker/with-worker
+                                     (fn [description identity limits f]
+                                       (scope (assoc description :register-stop! (fn [_])) identity limits f))}
+                      #(try (invoke! (fn [& _] (throw (ex-info "job failed" {:baseline-stages {:jobs-ms 7}}))))
+                            nil (catch Exception e e)))
+            data (ex-data failure) times (first (:baseline-worker-times data))]
+        (is (= {:jobs-ms 7} (:baseline-stages data)))
+        (is (= 2 (:worker times)))
+        (doseq [key [:worker-start-ms :worker-connect-ms :worker-auth-ms :worker-dump-ms :worker-shutdown-ms]]
+          (is (nat-int? (get times key))))
+        (is (= 1 (count @dump-calls)))))))
+
+(deftest pool-cleanup-deadline-preserves-the-first-worker-failure
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [release (CountDownLatch. 1) threads (atom []) stops (atom [])
+            process (proxy [Process] [] (isAlive [] false) (exitValue [] 7))
+            w {:identity {:worker 1}
+               :process process
+               :log "1.log"
+               :diagnostics (atom {:phase :job
+                                   :job-id 0})}]
+        (try
+          (with-redefs [socket-worker/with-worker
+                        (fn [description identity _ callback]
+                          (let [slot (:worker identity)]
+                            (swap! threads conj (Thread/currentThread))
+                            ((:register-stop! description) #(swap! stops conj slot))
+                            ((:register-context! description) (constantly w))
+                            (try (callback (assoc w :identity identity) 1)
+                                 (catch Exception e
+                                   (throw (ex-info (ex-message e)
+                                                   (assoc (ex-data e) :baseline-worker-times [{:worker slot
+                                                                                               :worker-dump-ms 9}]) e)))
+                                 (finally (when (= 2 slot) (.await release 2000 TimeUnit/MILLISECONDS))))))]
+            (let [failure (try (socket-worker/with-workers {:core-paths []
+                                                            :resource-locks {}}
+                                 [{:worker 1} {:worker 2}]
+                                 {:cache-dir (str root)
+                                  :load-wait-ms 1000
+                                  :dump-wait-ms 25
+                                  :stop-wait-ms 25}
+                                 (fn [_] (throw (socket-worker/worker-failure w (ex-info "worker vanished" {:original true})))))
+                               nil (catch Exception e e))
+                  causes (take-while some? (iterate ex-cause failure))
+                  suppressed (mapcat #(seq (.getSuppressed ^Throwable %)) causes)]
+              (is (str/includes? (ex-message failure) "worker vanished"))
+              (is (str/includes? (ex-message failure) "A baseline worker scope did not end."))
+              (is (true? (:original (ex-data failure))))
+              (is (= {:worker 1
+                      :phase :job
+                      :job-id 0
+                      :exit-code 7
+                      :log "1.log"}
+                     (:baseline-worker-failure (ex-data failure))))
+              (is (= [{:worker 1
+                       :worker-dump-ms 9}] (:baseline-worker-times (ex-data failure))))
+              (is (= ["A baseline worker scope did not end."] (mapv ex-message suppressed)))
+              (is (= #{1 2} (set @stops)))))
+          (finally
+            (.countDown release)
+            (doseq [^Thread thread @threads] (.join thread 1000) (is (not (.isAlive thread))))))))))
+
+(deftest fixture-failure-does-not-accuse-the-last-passing-test
+  (doseq [last-test [nil 'app-test/passed]]
+    (let [w {:identity {:worker 1}
+             :diagnostics (atom (cond-> {:phase :job} last-test (assoc :last-test last-test)))}
+          failure (socket-worker/worker-failure w (ex-info "once fixture teardown threw" {:baseline-failure-kind :test}))
+          refreshed (@#'socket-worker/refresh-failure w failure)]
+      (doseq [error [failure refreshed]]
+        (is (not (str/includes? (ex-message error) "The failed test was")))
+        (is (str/includes? (ex-message error) "A fixture may have failed."))
+        (is (not (contains? (:baseline-worker-failure (ex-data error)) :failed-test)))
+        (is (= last-test (get-in (ex-data error) [:baseline-worker-failure :last-test])))
+        (is (= (some? last-test) (str/includes? (ex-message error) "The last test it ran was app-test/passed.")))))))
+
+(deftest unfinished-scope-without-an-earlier-failure-still-throws
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [release (CountDownLatch. 1) thread (atom nil) polls (atom 0)
+            poll! @#'socket-worker/pool-event!]
+        (try
+          (with-redefs-fn {#'socket-worker/with-worker
+                           (fn [_ identity _ callback]
+                             (reset! thread (Thread/currentThread))
+                             (try (callback {:identity identity} 1)
+                                  (finally (.await release 1000 TimeUnit/MILLISECONDS))))
+                           #'socket-worker/pool-event!
+                           (fn [events until]
+                             (if (= 1 (swap! polls inc)) (poll! events until) {:times {:worker 1}}))}
+            #(let [failure (try (socket-worker/with-workers {:core-paths []
+                                                             :resource-locks {}} [{:worker 1}]
+                                  {:cache-dir (str root)
+                                   :load-wait-ms 500
+                                   :dump-wait-ms 10
+                                   :stop-wait-ms 10}
+                                  (constantly {}))
+                                nil (catch Exception e e))]
+               (is (= "A baseline worker scope did not end." (ex-message failure)))
+               (is (not (contains? (ex-data failure) :baseline-worker-failure)))))
+          (finally
+            (.countDown release)
+            (when-let [^Thread scope @thread] (.join scope 1000) (is (not (.isAlive scope))))))))))
+
+(deftest lifecycle-boundaries-discard-recovered-timeout-diagnostics
+  (doseq [[event last-test] [["test started app-test/new" 'app-test/new]
+                             ["retry for job 0: timeout; attempt 2" nil]
+                             ["plain fallback for job 0: timeout; attempt 3" nil]
+                             ["job started 1 tests 2" nil]
+                             ["test timed out" 'app-test/old]
+                             ["job completed 0 20 ms" 'app-test/old]
+                             ["job failed 0: fixture threw" 'app-test/old]]]
+    (let [diagnostics (atom {:phase :job
+                             :last-test 'app-test/old
+                             :timeout-frame "old.frame"})
+          text (str "[mutacio worker 1] now " event "\n")]
+      (@#'socket-worker/observe-output! diagnostics text)
+      (is (not (contains? @diagnostics :timeout-frame)) event)
+      (is (= last-test (:last-test @diagnostics)) event))))
+
+(deftest refreshing-a-failure-removes-a-last-test-from-a-recovered-attempt
+  (let [w {:identity {:worker 1}
+           :diagnostics (atom {:phase :job
+                               :last-test 'app-test/old
+                               :timeout-frame "old.frame"})}
+        failure (@#'socket-worker/refresh-failure w (socket-worker/worker-failure w (ex-info "worker lost" {:baseline-failure-kind :timeout})))]
+    (is (= "old.frame" (get-in (ex-data failure) [:baseline-worker-failure :timeout-frame])))
+    (@#'socket-worker/observe-output! (:diagnostics w)
+                                      "[mutacio worker 1] now retry for job 0: timeout; attempt 2\n")
+    (let [updated (@#'socket-worker/refresh-failure w failure)]
+      (is (not (contains? (:baseline-worker-failure (ex-data updated)) :last-test)))
+      (is (not (contains? (:baseline-worker-failure (ex-data updated)) :timeout-frame)))
+      (is (not (str/includes? (ex-message updated) "app-test/old"))))))
+
+(deftest refreshed-failures-use-timeout-frames-only-for-timeouts
+  (doseq [kind [nil :test :timeout] reply-frame? [false true]]
+    (let [w {:identity {:worker 1}
+             :diagnostics (atom {:phase :job})}
+          failure (socket-worker/worker-failure w (ex-info "later failure" (cond-> {}
+                                                                             kind (assoc :baseline-failure-kind kind)
+                                                                             reply-frame? (assoc :baseline-timeout-frame "reply.frame(core.clj:1)"))))
+          frame (when (= :timeout kind) (if reply-frame? "reply.frame(core.clj:1)" "current.frame(core.clj:2)"))]
+      (@#'socket-worker/observe-output! (:diagnostics w)
+                                        "[mutacio worker 1] now test timed out at current.frame(core.clj:2)\n")
+      (let [refreshed (@#'socket-worker/refresh-failure w failure)]
+        (is (= frame (get-in (ex-data refreshed) [:baseline-worker-failure :timeout-frame])))
+        (is (= (= :timeout kind) (contains? (:baseline-worker-failure (ex-data refreshed)) :timeout-frame)))
+        (is (= (= :timeout kind) (str/includes? (ex-message refreshed) "The test timed out at")))))))
+
+(deftest log-tails-include-nonblank-lines-among-blank-lines
+  (doseq [[tail shown?] [["\nline\n\n" true] ["\n  \n" false] [nil false]]]
+    (let [failure (socket-worker/worker-failure {:identity {:worker 1}
+                                                 :tail (atom tail)} (ex-info "lost" {}))]
+      (is (= shown? (str/includes? (ex-message failure) "Last log lines:"))))))
+
+(deftest output-timeout-location-uses-the-last-complete-event
+  (let [diagnostics (atom {:phase :job})]
+    (@#'socket-worker/observe-output! diagnostics
+                                      (str "[mutacio worker 1] now test timed out at old.frame\r\n"
+                                           "[mutacio worker 1] now test timed out at new.frame\n"
+                                           "[mutacio worker 1] now test timed out at incomplete.frame"))
+    (is (= {:phase :job
+            :timeout-frame "new.frame"} @diagnostics))))
+
+(deftest pool-startup-names-the-first-of-several-missing-slots
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [registered (CountDownLatch. 3) releases (into {} (map #(vector % (CountDownLatch. 1)) [1 2 3]))
+            threads (atom []) poll! @#'socket-worker/pool-event!]
+        (try
+          (with-redefs-fn
+            {#'socket-worker/with-worker
+             (fn [description identity _ callback]
+               (let [slot (:worker identity) release (get releases slot)
+                     w {:identity identity
+                        :log (str slot ".log")
+                        :diagnostics (atom {:phase :start})}
+                     end! #(.countDown ^CountDownLatch release)]
+                 (swap! threads conj (Thread/currentThread))
+                 ((:register-context! description) (constantly (assoc w :abort-start! end!)))
+                 ((:register-stop! description) end!)
+                 (.countDown registered)
+                 (if (= slot 1)
+                   (callback w 1)
+                   (do (.await ^CountDownLatch release 1000 TimeUnit/MILLISECONDS)
+                       (throw (ex-info "startup stopped" {:baseline-worker-times [{:worker slot
+                                                                                   :worker-connect-ms slot}]}))))))
+             #'socket-worker/pool-event!
+             (fn [events until]
+               (when-not (.await registered 500 TimeUnit/MILLISECONDS) (throw (AssertionError. "scopes did not start")))
+               (poll! events until))}
+            #(let [failure (try (socket-worker/with-workers {:core-paths []} [{:worker 3} {:worker 1} {:worker 2}]
+                                  {:cache-dir (str root)
+                                   :load-wait-ms 100
+                                   :dump-wait-ms 50
+                                   :stop-wait-ms 50}
+                                  (fn [_] (throw (AssertionError. "incomplete pool accepted"))))
+                                (catch Exception e e))]
+               (is (= 2 (get-in (ex-data failure) [:baseline-worker-failure :worker])))
+               (is (str/includes? (ex-message failure) "Worker 2 failed while starting"))
+               (is (= [{:worker 2
+                        :worker-connect-ms 2} {:worker 3
+                                               :worker-connect-ms 3}]
+                      (:baseline-worker-times (ex-data failure))))))
+          (finally
+            (doseq [^CountDownLatch release (vals releases)] (.countDown release))
+            (doseq [^Thread thread @threads] (.join thread 1000) (is (not (.isAlive thread))))))))))
+
+(deftest pool-cleanup-joins-a-finishing-scope-within-its-remaining-budget
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [caller (Thread/currentThread) scope (atom nil) release (CountDownLatch. 1)
+            polls (atom 0) poll! @#'socket-worker/pool-event!]
+        (try
+          (with-redefs-fn
+            {#'socket-worker/with-worker
+             (fn [_ identity _ callback]
+               (reset! scope (Thread/currentThread))
+               (try (callback {:identity identity} 1)
+                    (finally
+                      (let [until (socket-worker/deadline 500)]
+                        (while (and (pos? (socket-worker/remaining-ms until))
+                                    (not-any? (fn [^StackTraceElement frame] (= "join" (.getMethodName frame)))
+                                              (.getStackTrace caller))
+                                    (not (.await release 1 TimeUnit/MILLISECONDS))))))))
+             #'socket-worker/pool-event!
+             (fn [events until]
+               (if (= 1 (swap! polls inc)) (poll! events until) {:times {:worker 1}}))}
+            #(let [result (try (socket-worker/with-workers {:core-paths []} [{:worker 1}]
+                                 {:cache-dir (str root)
+                                  :load-wait-ms 500
+                                  :dump-wait-ms 25
+                                  :stop-wait-ms 25}
+                                 (constantly {:answer 42}))
+                               (catch Exception e e))]
+               (is (= 42 (:answer result)))
+               (is (not (.isAlive ^Thread @scope)))))
+          (finally
+            (.countDown release)
+            (when-let [^Thread thread @scope] (.join thread 1000) (is (not (.isAlive thread))))))))))
+
+(deftest worker-times-select-only-the-report-of-the-current-slot
+  (let [times (@#'socket-worker/worker-times {:worker 2}
+                                             {:baseline-worker-times [{:worker 1
+                                                                       :load-ms 99}
+                                                                      {:worker 2
+                                                                       :load-ms 7
+                                                                       :stop-ms 3}
+                                                                      {:worker 3
+                                                                       :load-ms 88}]}
+                                             100 10)]
+    (is (= 2 (:worker times)))
+    (is (= 7 (:load-ms times)))
+    (is (= 3 (:stop-ms times)))
+    (is (= 80 (:idle-ms times)))))

@@ -116,24 +116,51 @@
                                                   :worker-auth-ms 22
                                                   :worker-shutdown-ms 23
                                                   :worker-dump-ms 24}
-                                :baseline-transport-times {:write-ms 31
-                                                           :parse-ms 32
-                                                           :write-bytes 100
-                                                           :read-bytes 200}
                                 :baseline-worker-times [{:worker 1
                                                          :generation 1
                                                          :lock-ms 40
                                                          :load-ms 41
+                                                         :main-transport-times {:write-ms 31
+                                                                                :parse-ms 32
+                                                                                :write-bytes 100
+                                                                                :read-bytes 200}
                                                          :transport-times {:write-ms 42
                                                                            :parse-ms 43
                                                                            :write-bytes 200
-                                                                           :read-bytes 100}}]})]
+                                                                           :read-bytes 100}}
+                                                        {:worker 2
+                                                         :generation 3
+                                                         :main-transport-times {:write-ms 51
+                                                                                :parse-ms 52
+                                                                                :write-bytes 300
+                                                                                :read-bytes 400}
+                                                         :transport-times {:write-ms 62
+                                                                           :parse-ms 63
+                                                                           :write-bytes 400
+                                                                           :read-bytes 300}}]})]
     (is (str/includes? output "| Worker connect | Worker auth | Worker shutdown | Worker dump |"))
     (is (str/includes? output "| 21 ms | 22 ms | 23 ms | 24 ms |"))
     (is (str/includes? output "### Baseline sockets (work)"))
-    (is (str/includes? output "| `app.core` | main |  |  | 31 ms | 32 ms | 100 | 200 |"))
+    (is (str/includes? output "| `app.core` | main/1 |  |  | 31 ms | 32 ms | 100 | 200 |"))
+    (is (str/includes? output "| `app.core` | main/2 |  |  | 51 ms | 52 ms | 300 | 400 |"))
     (is (str/includes? output "| `app.core` | worker 1/1 | 40 ms | 41 ms | 42 ms | 43 ms | 200 | 100 |"))
+    (is (str/includes? output "| `app.core` | worker 2/3 |  |  | 62 ms | 63 ms | 400 | 300 |"))
     (is (str/includes? output "Do not add these to baseline wall time"))))
+
+(deftest timing-table-lists-each-worker-without-summing-overlapping-intervals
+  (let [output (summary-output {:target 'app
+                                :baseline-ms 50
+                                :baseline-worker-times [{:worker 2
+                                                         :duration-ms 120
+                                                         :start-ms 10
+                                                         :load-ms 20
+                                                         :work-ms 60
+                                                         :idle-ms 25
+                                                         :stop-ms 5}]})]
+    (is (str/includes? output "### Baseline workers (work)"))
+    (is (str/includes? output "| Target | Slot | Total | Start | Load | Work | Idle | Stop |"))
+    (is (str/includes? output "| `app` | 2 | 120 ms | 10 ms | 20 ms | 60 ms | 25 ms | 5 ms |"))
+    (is (str/includes? output "Their sum is work, not baseline wall time"))))
 
 (deftest timing-table-shows-resource-waits-and-discarded-baseline-work
   (let [output (summary-output {:target 'app.core
@@ -142,9 +169,13 @@
                                                  :machine-wait-ms 3}
                                 :baseline-resource-locks {:core-wait-ms 4
                                                           :machine-wait-ms 5}
-                                :baseline-failed-work-ms 6})]
-    (is (str/includes? output "| Folder lock | Core wait | Machine wait | Worker core wait | Worker machine wait | Failed baseline work |"))
-    (is (str/includes? output "| 1 ms | 2 ms | 3 ms | 4 ms | 5 ms | 6 ms |"))))
+                                :baseline-failed-work-ms 6
+                                :baseline-stages {:worker-lock-ms 7}})
+        rows (drop-while #(not (str/starts-with? % "| Target | Total |")) (str/split-lines output))
+        columns #(count (filter #{\|} %))]
+    (is (str/includes? output "| Folder lock | Core wait | Machine wait | Worker core wait | Worker machine wait | Failed baseline work | Worker locks wall |"))
+    (is (str/includes? output "| 1 ms | 2 ms | 3 ms | 4 ms | 5 ms | 6 ms | 7 ms |"))
+    (is (apply = (map columns (take 3 rows))))))
 
 (deftest partial-summary-leads-with-missing-targets-and-shows-finished-ones
   (let [text (summary-output {:partial? true
@@ -183,3 +214,29 @@
     (let [workflow (slurp path)]
       (is (re-find #"Write the job summary\s+if: always\(\)" workflow))
       (is (re-find #"uses: actions/upload-artifact@v7\s+if: always\(\)" workflow)))))
+
+(deftest summary-prints-structured-baseline-worker-failures
+  (let [details {:worker 2
+                 :phase :job
+                 :job-id 0
+                 :last-test 'app-test/stuck
+                 :waited-ms 51
+                 :limit-ms 50
+                 :exit-code 7
+                 :log "cache/workers/2.log"}
+        output (summary-output {:target 'app
+                                :exit 2
+                                :baseline-worker-failure details})]
+    (is (str/includes? output "Baseline worker failure for `app`"))
+    (is (str/includes? output (pr-str details)))))
+
+(deftest timing-table-keeps-partial-worker-connect-auth-and-dump-times-visible
+  (let [output (summary-output {:target 'app
+                                :exit 2
+                                :baseline-worker-times [{:worker 2
+                                                         :worker-connect-ms 17
+                                                         :worker-auth-ms 3
+                                                         :worker-dump-ms 9}]})]
+    (is (str/includes? output "### Baseline workers (work)"))
+    (is (str/includes? output "| Connect | Auth | Dump |"))
+    (is (str/includes? output "| `app` | 2 |  |  |  |  |  |  | 17 ms | 3 ms | 9 ms |"))))

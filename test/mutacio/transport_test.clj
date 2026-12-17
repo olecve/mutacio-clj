@@ -382,3 +382,18 @@
   (let [closed? (atom false)]
     (transport/close-within! (reify java.io.Closeable (close [_] (reset! closed? true))) 0)
     (is @closed?)))
+
+(deftest job-failure-diagnostics-validate-kinds-tests-and-timeout-locations
+  (doseq [fields [{} {:baseline-failure-kind :test
+                      :baseline-failed-test 'app-test/fails}
+                  {:baseline-failure-kind :timeout
+                   :baseline-timeout-frame "app_test$hangs.invoke(core.clj:9)"}]]
+    (let [message (transport/message identity-fields :job-completed (merge {:job-id 0
+                                                                            :failure "failed"} fields))]
+      (is (= message (transport/validate! message)))))
+  (doseq [fields [{:baseline-failure-kind :hang} {:baseline-failed-test 'unqualified}
+                  {:baseline-failed-test "app-test/fails"} {:baseline-timeout-frame 9}]]
+    (is (thrown? clojure.lang.ExceptionInfo
+                 (transport/validate! (transport/message identity-fields :job-completed
+                                                         (merge {:job-id 0
+                                                                 :failure "failed"} fields)))))))

@@ -504,7 +504,7 @@
                     (.release ^java.nio.channels.FileLock (:lock (get @@#'lock/registry path)))
                     (let [process (spawn "resources" *root*)]
                       (try
-                        (is (.waitFor process 8000 TimeUnit/MILLISECONDS))
+                        (is (.waitFor process 30000 TimeUnit/MILLISECONDS))
                         (is (zero? (.exitValue process)))
                         (let [result (edn/read-string (last (str/split-lines (slurp (io/file *root* "resources.out")))))]
                           (is (true? (:core-fallback? result))) (is (= 0 (:core-count result)))

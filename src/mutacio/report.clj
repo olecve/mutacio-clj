@@ -21,15 +21,25 @@
   "The share of baseline time at which a test namespace is worth listing."
   0.2)
 
-(defn print-test-times
+(defn- print-times
   "Print up to five test namespaces that each take at least 20% of the baseline time, slowest first."
-  [namespace-ms baseline-ms]
+  [namespace-ms baseline-ms label]
   (let [slow (filter (fn [[_ ms]] (>= ms (* slow-test-share baseline-ms))) namespace-ms)]
     (when (seq slow)
-      (println "Slowest test namespaces (test time, share of baseline):")
+      (println (str "Slowest test namespaces (test time, share of " label "):"))
       (doseq [[ns-sym ms] (take 5 (sort-by (fn [[ns-sym ms]] [(- ms) (str ns-sym)]) slow))]
         (println (String/format Locale/ROOT "  %s: %.1f s (%.0f%%)"
                                 (to-array [ns-sym (/ ms 1000.0) (* 100.0 (/ ms baseline-ms))])))))))
+
+(defn print-test-times
+  "Print the serial baseline's slowest test namespaces."
+  [namespace-ms baseline-ms]
+  (print-times namespace-ms (max 1 baseline-ms) "baseline"))
+
+(defn print-test-work-times
+  "Print worker test-work shares without treating overlapping observations as elapsed time."
+  [namespace-ms accepted-ms]
+  (print-times namespace-ms (reduce max (max 1 accepted-ms) (vals namespace-ms)) "baseline test work"))
 
 (defn- outcome-key [outcome]
   (case outcome

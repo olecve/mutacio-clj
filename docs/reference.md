@@ -88,26 +88,27 @@ folder that cannot be read or entered stops the run with exit 2, so it does not 
 the test namespaces instead, for example to make the baseline shorter. When `-t` leaves out namespaces the default
 search finds, the console says how many. A gap may be one that a left-out test closes. Only the named tests run.
 
-| Option                       | What it does                                                                                                   |
-| ---------------------------- | -------------------------------------------------------------------------------------------------------------- |
-| `-h`, `--help`               | Print the usage and options, then exit 0. Takes priority over every other argument.                            |
-| `-t`, `--test NS`            | A test namespace to run. Give it once per namespace.                                                           |
-| `--test-dir DIR`             | With no `-t`, a folder that holds test namespaces. Give it once per folder. Default `test`.                    |
-| `--test-regex REGEX`         | With no `-t`, run only the test namespaces whose names match. Default `-test$`.                                |
-| `--src-dir DIR`              | With no target, a folder that holds the target namespaces. Give it once per folder. Default `src`.             |
-| `-d`, `--def NAME`           | Mutate only this definition of the one target namespace. With several, use `ns/name` targets.                  |
-| `-s`, `--since REF`          | Mutate only the lines the branch changed since it left this git ref, such as `main`.                           |
-| `--timeout MS`               | The time limit of one test run. See [Timeouts](#timeouts) for the defaults.                                    |
-| `--baseline-timeout MS`      | The baseline limit only, in positive whole milliseconds. Default `--timeout` or 10 minutes.                    |
-| `-r PATH`, `--report PATH`   | Write EDN. With several targets: one file if the path ends in `.edn`, else a folder of reports.                |
-| `--html FILE`                | Write the report as an HTML page that leads with the test gaps.                                                |
-| `-a`, `--all-tests`          | Run every test for each mutant in the usual order, without stages. Use when namespaces share setup or cleanup. |
-| `--show-test-output`         | Print what the tests write as they run.                                                                        |
-| `--jvm-per-target`           | Run each target in a JVM of its own, one after the other.                                                      |
-| `--fresh`                    | Run every mutant again, replace the cached outcomes, and reuse only baselines recorded by this command.        |
-| `--iterate`                  | Reuse the caught and unviable outcomes after a change. See [Iterate](#iterate).                                |
-| `--apply 'ROW:COL:OPERATOR'` | Write the mutant at this place into the file, and run nothing. Needs no `-t`.                                  |
-| `--restore`                  | Put back the code that `--apply` replaced. Needs no target.                                                    |
+| Option                       | What it does                                                                                                    |
+| ---------------------------- | --------------------------------------------------------------------------------------------------------------- |
+| `-h`, `--help`               | Print the usage and options, then exit 0. Takes priority over every other argument.                             |
+| `-t`, `--test NS`            | A test namespace to run. Give it once per namespace.                                                            |
+| `--test-dir DIR`             | With no `-t`, a folder that holds test namespaces. Give it once per folder. Default `test`.                     |
+| `--test-regex REGEX`         | With no `-t`, run only the test namespaces whose names match. Default `-test$`.                                 |
+| `--src-dir DIR`              | With no target, a folder that holds the target namespaces. Give it once per folder. Default `src`.              |
+| `-d`, `--def NAME`           | Mutate only this definition of the one target namespace. With several, use `ns/name` targets.                   |
+| `-s`, `--since REF`          | Mutate only the lines the branch changed since it left this git ref, such as `main`.                            |
+| `--timeout MS`               | The time limit of one test run. See [Timeouts](#timeouts) for the defaults.                                     |
+| `--baseline-timeout MS`      | The baseline limit only, in positive whole milliseconds. Default `--timeout` or 10 minutes.                     |
+| `--jobs N`                   | Record the baseline in N worker JVMs, at most the available jobs. Whole number at least 1; mutants stay serial. |
+| `-r PATH`, `--report PATH`   | Write EDN. With several targets: one file if the path ends in `.edn`, else a folder of reports.                 |
+| `--html FILE`                | Write the report as an HTML page that leads with the test gaps.                                                 |
+| `-a`, `--all-tests`          | Run every test for each mutant in the usual order, without stages. Use when namespaces share setup or cleanup.  |
+| `--show-test-output`         | Print what the tests write as they run.                                                                         |
+| `--jvm-per-target`           | Run each target in a JVM of its own, one after the other.                                                       |
+| `--fresh`                    | Run every mutant again, replace the cached outcomes, and reuse only baselines recorded by this command.         |
+| `--iterate`                  | Reuse the caught and unviable outcomes after a change. See [Iterate](#iterate).                                 |
+| `--apply 'ROW:COL:OPERATOR'` | Write the mutant at this place into the file, and run nothing. Needs no `-t`.                                   |
+| `--restore`                  | Put back the code that `--apply` replaced. Needs no target.                                                     |
 
 `--fresh` and `--iterate` cannot be given together, and neither can `--apply` and `--restore`, or `-t` and the two test
 search options.
@@ -452,11 +453,10 @@ it. The stages describe the last JVM, as `:baseline-ms` does.
 
 Programmatic baseline job runs also report `:timing-hint-ms`, `:inventory-ms`, `:grouping-ms`, `:manifest-ms`,
 `:jobs-ms` and `:merge-ms` in `:baseline-stages` when those steps run. `:baseline-timing-hints?` says whether planning
-found test-time hints. These keys are absent from the serial command path. There is no jobs command option. The hidden
-`:mutacio.main/baseline-workers` entry sends the baseline through sequential queue workers. The hidden
-`:mutacio.main/socket-baseline` entry runs one real worker JVM instead. Both entries use the same baseline loops.
-Explicit `:timeout` and `:all-tests` keep the serial path. Exact baseline reuse starts no worker. The loop adds these
-wall phases:
+found test-time hints. These keys are absent from the serial command path. `--jobs N` starts real workers. The hidden
+`:mutacio.main/baseline-workers` entry sends the baseline through sequential queue workers. This queue driver uses the
+same baseline loops as the real workers. Explicit `:timeout` and `:all-tests` keep the serial path. Exact baseline reuse
+starts no worker. The loop adds these wall phases:
 
 | Key                | Work timed                                                        |
 | ------------------ | ----------------------------------------------------------------- |
@@ -465,27 +465,66 @@ wall phases:
 | `:dispatch-ms`     | Send initialization, snapshot permission, assignments and stop.   |
 | `:state-ms`        | Handle replies and coordinator state changes.                     |
 | `:worker-stop-ms`  | Send stop and wait for each worker to confirm shutdown.           |
+| `:worker-lock-ms`  | Wait for the pool's core reservations and shared machine access.  |
 
-The socket entry also records `:worker-connect-ms` for bootstrap and the wait for the worker JVM to connect,
-`:worker-auth-ms` for the token exchange, and `:worker-shutdown-ms` for bounded process and I/O cleanup.
-`:worker-start-ms` covers process launch; JVM initialization before connecting is in `:worker-connect-ms`. On failure,
-thread dump collection has its own bounded `:worker-dump-ms` phase. Startup, authentication and loading share one 300000
-ms deadline from launch. A failed baseline stops setup before any reusable record is written.
+The socket pool records `:worker-shutdown-ms` for concurrent bounded process and I/O cleanup. Startup, authentication
+and loading share one 300000 ms deadline from launch. A failed baseline stops setup before any reusable record is
+written. Each worker keeps `:worker-connect-ms` for bootstrap and the connection wait, and `:worker-auth-ms` for the
+token exchange, in `:baseline-worker-times`. These intervals overlap between workers, so they stay out of
+`:baseline-stages`. Partial process phases, including `:worker-dump-ms` on failure, also stay with each worker.
 
-The socket entry reports `:baseline-transport-times` for coordinator message work, with `:write-ms`, `:parse-ms`,
-`:write-bytes` and `:read-bytes`. `:baseline-worker-times` holds the worker identity, folder liveness acquisition
-`:lock-ms`, `:load-ms` and its `:transport-times` with the same four message fields. These work intervals overlap wall
-phases. Keep them apart from `:baseline-stages`; they do not enter its sum or its `:other-ms`. The worker message totals
-end before its final stopped reply is written. All times are whole milliseconds. These fields stay out of the cache and
-console. The CI summary shows socket work separately.
+Each socket worker's `:main-transport-times` reports coordinator message work, with `:write-ms`, `:parse-ms`,
+`:write-bytes` and `:read-bytes`. A direct process scope also returns `:baseline-transport-times`.
+`:baseline-worker-times` holds the worker identity, folder liveness acquisition `:lock-ms`, `:load-ms` and its
+`:transport-times` with the same four message fields. These work intervals overlap wall phases. Keep them apart from
+`:baseline-stages`; they do not enter its sum or its `:other-ms`. The worker message totals end before its final stopped
+reply is written. All times are whole milliseconds. These fields stay out of the cache and console. The CI summary shows
+socket work separately.
+
+With `--jobs`, `:worker-start-ms` measures the pool's concurrent launch and authentication wall time.
+`:worker-shutdown-ms` measures concurrent process cleanup and joining the scope threads. Each entry of
+`:baseline-worker-times` has its slot in `:worker`, plus `:start-ms` from launch to authentication, `:load-ms`,
+`:work-ms` including failed attempts, `:idle-ms`, `:stop-ms` including the stop reply and process cleanup, and
+`:duration-ms` for the whole worker scope. Connect and authentication are parts of `:start-ms`. Its
+`:main-transport-times` holds that slot's coordinator message work. These intervals overlap across workers. They do not
+enter main's wall-stage sum. `:baseline-worker-count` gives the number started. `:baseline-job-times` keeps accepted and
+failed work per assignment as before. The console's test-time percentages describe baseline test work, not parallel
+elapsed time, and cannot exceed 100%.
+
+N is capped by fixture-aware units before allocating the job plan. A namespace with once fixtures or a hook counts as
+one unit, including an empty hook namespace. An empty inventory starts no worker. Core shares are reserved in one probe
+before launch. Every selected worker starts even when only some shares are free. Each child inherits only its own
+reservation, or an empty list. Main retains its serial share and shared machine access throughout the run.
+
+`--jobs` has no `auto` value. Without it, behavior stays serial. `-a` and an explicit `--timeout` keep the serial
+baseline and print an explanation. `--baseline-timeout` keeps its existing per-attempt limit and accepted-work check; it
+does not force the serial path. The default accepted-work sum must stay below 600000 ms. Mutant limits use that sum,
+including fixtures, never parallel wall time. Neither limits nor supervisor margins are divided by N.
+
+The baseline key uses the actual `:baseline-mode`, `:serial` or `:jobs`, and excludes N. Jobs records can be reused at
+another N. The two modes never cross, and a record without a mode cannot be reused. Outcome keys stay unchanged.
+`--jobs` is forwarded to per-target children and stuck-mutant replacements. Reuse starts no worker. A worker failure
+during launch, authentication, loading, jobs or shutdown ends the pool, writes no baseline and runs no mutant, with
+exit 2. Worker test output stays in the slot's worker log. `--apply` and `--restore` reject `--jobs`.
+
+A failed baseline reports `:baseline-worker-failure`: `:worker`, `:phase`, `:job-id`, `:last-test`, `:waited-ms`,
+`:limit-ms`, `:exit-code` and `:log`, omitting unknown fields. `:kind` distinguishes `:test` failures from `:timeout`;
+`:failed-test` names a test known to have failed, and `:last-test` names the last test that started in the attempt.
+Without a known failed test, a fixture may have failed. `:timeout-frame` names the project frame for a timeout when
+available; the reply takes priority over the log. Phases are `:start`, `:load`, `:job`, `:stop` and `:exit`. The job
+summary prints this map. The error includes a phase-specific hint and the last log lines, without the thread dump.
+Lifecycle lines have a timestamp and `[mutacio worker N]` prefix and are flushed one line at a time. Live failures other
+than failed assertions get a bounded dump before termination, including a JVM hung in shutdown. Connected scopes share
+one dump allowance plus one stop allowance for cleanup; incomplete startup cancels immediately. If a scope outlasts
+cleanup after another failure, the error keeps the first failure and adds the cleanup error as a suppressed exception.
 
 A worker writes stdout and stderr to `.mutate-cache/workers/<slot>.log`, or `workers/<slot>.log` under a configured
-cache directory. The coordinator drains both streams together and keeps the last 8192 characters for a setup error. The
-protocol uses a separate authenticated loopback socket, so test output cannot enter it. Worker logs are replaced when
-that slot starts. A worker receives its slot in `mutacio.worker` and `MUTACIO_WORKER`. The hidden JVM entry is
-`mutacio.socket-worker`, which reads its private bootstrap from stdin and joins the run's folder liveness lock.
-Connection loss halts the worker even during a load or test. The coordinator ends only processes it started and installs
-a shutdown hook for its worker.
+cache directory. The coordinator drains both streams together and keeps a bounded output tail for a setup error (at most
+ten lines). The protocol uses a separate authenticated loopback socket, so test output cannot enter it. All old slot
+logs are removed when the next pool starts, and are kept through exact reuse. A worker receives its slot in
+`mutacio.worker` and `MUTACIO_WORKER`. The hidden JVM entry is `mutacio.socket-worker`, which reads its private
+bootstrap from stdin and joins the run's folder liveness lock. Connection loss halts the worker even during a load or
+test. The coordinator ends only processes it started and installs a shutdown hook for its worker.
 
 The first line sent to the coordinator is limited to 4096 bytes before its newline. The coordinator checks the hello and
 token before reading more frames. It closes an invalid connection and accepts another within the original startup
@@ -521,15 +560,20 @@ a slow worker cannot hide another worker's reply. For J jobs on the slowest work
 bounded by `300000 + J * 3 * (L + 10000)` ms, apart from locks, merge, guard, publication and cleanup. Dump collection
 runs on a daemon with its own bounded wait; failure cleanup adds at most 10000 ms for a dump and 10000 ms for shutdown.
 Diagnostics name the phase, pending jobs, worker slot, generation and available exit code. Connection loss and process
-exit both wake supervision. Failed socket workers are dumped and forced down through their owned process scope, without
-an extra protocol stop-write wait. A stop-write error after successful work is reported after every stop was attempted.
-A child entry point delegates serving and exits to functions that tests can call in the same JVM.
+exit both wake supervision. Live socket workers are dumped before termination, except when an assertion failed.
+Assertion failures name the test, show its output once and suggest `--jobs 1`, then the serial baseline. Only timeouts
+or missed deadlines get a test-hang hint. Before interrupting a timed-out test, a worker baseline logs up to 40
+test-thread frames and reports the first frame outside `java.*`, `jdk.*` and `clojure.*`. Mutant runs do not collect
+that stack. Owned process scopes terminate workers without an extra protocol stop-write wait. A stop-write error after
+successful work is reported after every stop was attempted. A child entry point delegates serving and exits to functions
+that tests can call in the same JVM.
 
 A failed, missing, stuck or timed-out job stops setup with exit 2. Every worker is stopped, no reusable baseline is
 written, and no mutant runs. When an EDN report was requested, it records `:stop-reason :baseline-failed`,
-`:baseline-failure`, empty mutant outcomes and the measured `:baseline-stages`, including dump and shutdown. Failed
-setup job wall time is `:baseline-failed-work-ms`; it includes completed jobs discarded with that setup. On a successful
-baseline, that key sums failed attempts' work only. It is separate from accepted work and from the wall-phase sum.
+`:baseline-failure`, empty mutant outcomes and measured `:baseline-stages`. Pool shutdown is a wall stage; each worker's
+partial process phases and dump time stay in `:baseline-worker-times`. Failed setup job wall time is
+`:baseline-failed-work-ms`; it includes completed jobs discarded with that setup. On a successful baseline, that key
+sums failed attempts' work only. It is separate from accepted work and from the wall-phase sum.
 
 `:baseline-job-times` lists each job's `:id`, `:work-ms`, `:accepted-ms`, `:failed-work-ms`, `:stages` and
 `:recording-stages` in manifest order. Transport-loop jobs also carry `:run-id`, `:worker`, `:generation`, `:job-id` and

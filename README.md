@@ -35,7 +35,7 @@ It needs JDK 21 or later, `deps.edn` and `clojure.test`. It does not run Clojure
 Add an alias to your `deps.edn`:
 
 ```clojure
-:mutate {:extra-deps {io.github.olecve/mutacio-clj {:git/tag "v0.1.9" :git/sha "183a6d4"}}
+:mutate {:extra-deps {io.github.olecve/mutacio-clj {:git/tag "v0.2.0" :git/sha "fa50e6d"}}
          :main-opts ["-m" "mutacio.main"]}
 ```
 
@@ -55,6 +55,9 @@ clojure -M:test:mutate my.a/f my.a/g my.b/h -s HEAD
 # the whole namespace
 clojure -M:test:mutate my.app.core
 
+# record the baseline in two worker JVMs, then run mutants serially
+clojure -M:test:mutate my.app.core --jobs 2
+
 # every namespace under src/
 clojure -M:test:mutate
 
@@ -71,6 +74,10 @@ give the folder and a regex:
 clojure -M:test:mutate my.app.core -t my.app.core-test
 clojure -M:test:mutate my.app.core --test-dir spec --test-regex '-spec$'
 ```
+
+`--jobs N` records the baseline in up to N worker JVMs; mutants stay serial, and `-a` or an explicit `--timeout` keeps
+the baseline serial. Tests must use private temporary folders and ports, finish background work, and prepare their own
+state; see [the guide](docs/mutation-testing.md#when-a-worker-fails) for worker logs and failures.
 
 A namespace whose `ns` form has `{:mutate/skip "REASON"}` is left out of a run that names no target, as
 [the guide](docs/mutation-testing.md#run-the-whole-project) shows. The run exits 1 when a planted bug survived or no

@@ -267,6 +267,16 @@
     :batch (run! execute-job! jobs)
     (throw (error/setup-error "Unknown baseline job type."))))
 
+(def ^:dynamic *test-start!*
+  "Observe each outermost test start without changing test output."
+  (fn [_]))
+
+(def ^:dynamic *test-timeout!*
+  "Observe the test thread before a worker baseline interrupts it.
+
+  Leave nil for other runs."
+  nil)
+
 (defn run-tests
   "Run the test namespaces quietly in a thread of their own, and return {:outcome … :killed-by … :output … :thread …}.
 
@@ -303,19 +313,23 @@
          show-test-output? *show-test-output*
          console-out (if show-test-output? *out* writer)
          console-err (if show-test-output? *err* writer)
+         test-start! *test-start!*
          default-report (.getRawRoot #'t/report)
          report (fn [{:keys [type]
                       :as event}]
                   (default-report event)
                   ; a test that calls itself nests its events, so only its outermost call counts, once
                   (case type
-                    :begin-test-var (swap! test-starts update (symbol (:var event)) conj (System/nanoTime))
+                    :begin-test-ns (test-start! (ns-name (:ns event)))
+                    :begin-test-var (let [test-sym (symbol (:var event))]
+                                      (when (empty? (get @test-starts test-sym)) (test-start! test-sym))
+                                      (swap! test-starts update test-sym conj (System/nanoTime)))
                     :end-test-var (let [test-sym (symbol (:var event))
                                         starts (get @test-starts test-sym)]
                                     (swap! test-starts update test-sym pop)
                                     (when (= 1 (count starts))
                                       (swap! test-ms update test-sym (fnil + 0)
-                                             (/ (- (System/nanoTime) (peek starts)) 1e6))))
+                                             (long (/ (- (System/nanoTime) (peek starts)) 1e6)))))
                     nil)
                   (when (contains? #{:fail :error} type)
                     (compare-and-set! killed-by nil (some-> (first t/*testing-vars*) symbol))
@@ -353,6 +367,7 @@
                             :thread thread
                             :watched watched
                             :busy-before busy-before}]
+                   (when *test-timeout!* (*test-timeout!* (.getStackTrace thread)))
                    (interrupt-test-thread! thread)
                    run)))]
        (if show-test-output?
@@ -571,10 +586,10 @@
 (defn test-namespace-ms
   "Sum the recorded test times in `test-ms` by namespace."
   [test-ms]
-  (reduce (fn [totals [test-sym ms]]
-            (update totals (symbol (namespace test-sym)) (fnil + 0) ms))
-          (sorted-map)
-          (sort-by key test-ms)))
+  (update-vals (reduce (fn [totals [test-sym ms]]
+                         (update totals (symbol (namespace test-sym)) (fnil + 0) ms))
+                       (sorted-map)
+                       (sort-by key test-ms)) long))
 
 (defn- ordered-tests
   "Order namespace groups by their selected tests' total time, and tests within each group by time.
@@ -606,7 +621,7 @@
   [times stage f]
   (let [started (System/nanoTime)]
     (try (f)
-         (finally (swap! times update stage (fnil + 0) (/ (- (System/nanoTime) started) 1e6))))))
+         (finally (swap! times update stage (fnil + 0) (long (/ (- (System/nanoTime) started) 1e6)))))))
 
 (defn stage-times
   "Return whole milliseconds for `times`, with the rest of `total-ms` under :other-ms."
@@ -656,7 +671,7 @@
                         (swap! calls update def-key (fnil into #{}) running))
                       (when-not (contains? @reached-outside def-key)
                         (swap! reached-outside conj def-key)))))]
-     (swap! stages assoc :wrap-ms (/ (- (System/nanoTime) started) 1e6))
+     (swap! stages assoc :wrap-ms (long (/ (- (System/nanoTime) started) 1e6)))
      (let [result (try
                     (time-stage! stages :wrap-ms
                                  #(do
@@ -702,7 +717,7 @@
   [run!]
   (let [started (System/nanoTime)
         run (run!)]
-    (assoc run :ms (/ (- (System/nanoTime) started) 1e6))))
+    (assoc run :ms (long (/ (- (System/nanoTime) started) 1e6)))))
 
 (def ^:private stuck-grace-ms
   "How long the threads of a timed-out run may take to end before the run counts as stuck."
@@ -995,6 +1010,10 @@
            (when (< (count shown) (count lines))
              (str "\n(" (- (count lines) (count shown)) " more lines of its output left out)"))))))
 
+(defn- retry-reason [run limit]
+  (str (first (str/split-lines (recording-failure run limit)))
+       (when (seq (:output run)) (str "\n" (:output run)))))
+
 (defn- var-snapshot
   "Return the state of each var of `targets` that coverage wraps: its root, spec's entry and its recorded options."
   [targets]
@@ -1101,6 +1120,10 @@
                                                                 :captured-functions (:captured-functions result)})
                                                              jobs accepted)))))))
 
+(def ^:dynamic *baseline-retry-reason*
+  "Describe the failed recording before a retry or plain fallback."
+  nil)
+
 (def ^:dynamic *baseline-retry!*
   "Notify the coordinator before the next permitted baseline attempt."
   (fn [_]))
@@ -1129,7 +1152,8 @@
            inventory-nss (:test-nss job)
            recording-stages (atom {})
            limit (baseline-timeout-ms options)
-           too-slow #(error/setup-error (baseline-timeout-message options))
+           too-slow #(ex-info (baseline-timeout-message options) {::error/setup true
+                                                                  :baseline-failure-kind :timeout})
            record! (fn []
                      (let [run (time-stage! stages :recording-ms #(timed (fn [] (coverage targets test-nss limit))))]
                        (swap! recording-stages #(merge-with + % (:recording-stages run)))
@@ -1144,7 +1168,7 @@
            first-run (record!)
            retried? (not= :passed (:outcome first-run))
            recorded-run (if retried?
-                          (do (*baseline-retry!* 2)
+                          (do (binding [*baseline-retry-reason* (retry-reason first-run limit)] (*baseline-retry!* 2))
                               (time-stage! stages :retry-restore-ms #(restore-vars! snapshot))
                               (record!))
                           first-run)
@@ -1154,7 +1178,7 @@
                                                    [:tests :recorded :reached-outside :hooked? :test-count :test-ms])}
                       retried? (assoc :retry-note (str "The first recording run failed: " (recording-failure first-run limit)
                                                        "\nThe second recording run passed; using its record.")))
-                    (let [_ (*baseline-retry!* 3)
+                    (let [_ (binding [*baseline-retry-reason* (retry-reason recorded-run limit)] (*baseline-retry!* 3))
                           plain-run (time-stage! stages :plain-ms #(timed (fn [] (run-job job limit (into (vec inventory-nss) (keys targets))))))
                           _ (when-not (= :passed (:outcome plain-run))
                               (swap! stages update :failed-work-ms (fnil + 0) (:ms plain-run)))]
@@ -1174,8 +1198,11 @@
                                             " test" (when (not= 1 (:test-count recorded-run)) "s")
                                             ", and none is reported as having no coverage.")}
                         :timeout (throw (too-slow))
-                        (throw (error/setup-error (str "The tests fail before any mutation; fix them first.\n"
-                                                       (:output plain-run)))))))]
+                        (throw (ex-info (str "The tests fail before any mutation; fix them first.\n"
+                                             (:output plain-run))
+                                        (cond-> {::error/setup true
+                                                 :baseline-failure-kind :test}
+                                          (:killed-by plain-run) (assoc :baseline-failed-test (:killed-by plain-run))))))))]
        (cond-> (assoc result
                       :captured-functions captures
                       :baseline-stages (dissoc @stages :failed-work-ms)

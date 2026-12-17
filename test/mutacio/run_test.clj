@@ -1265,7 +1265,7 @@
                                                     '[mutacio.fixtures.target-test mutacio.fixtures.other-test] nil)
             target (run/target-coverage covered 'mutacio.fixtures.target)
             other (run/target-coverage covered 'mutacio.fixtures.other)]
-        (is (pos? ms))
+        (is (nat-int? ms))
         (is (nil? note))
         (is (= covered (edn/read-string (pr-str covered))))
         (is (= '#{[mutacio.fixtures.target label] [mutacio.fixtures.target fixture-only]
@@ -1284,7 +1284,7 @@
         (is (= '#{mutacio.fixtures.target-test/labels mutacio.fixtures.target-test/all-labels
                   mutacio.fixtures.other-test/labels}
                (set (keys (:test-ms covered)))))
-        (is (every? #(and (number? %) (pos? %)) (vals (:test-ms covered))))
+        (is (every? nat-int? (vals (:test-ms covered))))
         (doseq [[target-sym record expected] [['mutacio.fixtures.target target :subset]
                                               ['mutacio.fixtures.other other :subset]]]
           (is (= expected (:kind (run/test-plan {:target target-sym
@@ -1331,7 +1331,7 @@
     (fn []
       (let [{:keys [covered note ms]} (run/baseline shared-targets
                                                     '[mutacio.fixtures.identity-test mutacio.fixtures.other-test] nil)]
-        (is (pos? ms))
+        (is (nat-int? ms))
         (is (str/includes? note "Every mutant now runs all 2 tests"))
         (is (= covered (edn/read-string (pr-str covered))))
         (is (= '#{mutacio.fixtures.identity-test/stored-function mutacio.fixtures.other-test/labels}
@@ -1361,7 +1361,7 @@
             (run/baseline 'mutacio.fixtures.target ["label" "unused"] '[mutacio.fixtures.target-test] nil)]
         (is (= 2 @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))
         (is (nil? note))
-        (is (pos? ms))
+        (is (nat-int? ms))
         (is (= #{"label" "unused"} (:recorded covered)))
         (is (= '#{mutacio.fixtures.target-test/labels} (get-in covered [:tests "label"])))
         (is (= 2 (:test-count covered)))
@@ -2134,7 +2134,7 @@
                      (run/baseline 'mutacio.fixtures.target ["label"] '[mutacio.fixtures.target-test] nil))]
         (is (= 2 (count @recordings)))
         (is (= (apply merge-with + @recordings) (:baseline-recording-stages result)))
-        (is (pos? (get-in result [:baseline-stages :retry-restore-ms])))
+        (is (nat-int? (get-in result [:baseline-stages :retry-restore-ms])))
         (is (<= (:ms result) (get-in result [:baseline-stages :recording-ms])))
         (is (not (contains? (:baseline-stages result) :plain-ms)))))))
 
@@ -2150,8 +2150,8 @@
                      (run/baseline 'mutacio.fixtures.target ["label"] '[mutacio.fixtures.target-test] nil))]
         (is (= 2 (count @recordings)))
         (is (= (apply merge-with + @recordings) (:baseline-recording-stages result)))
-        (is (pos? (get-in result [:baseline-stages :recording-ms])))
-        (is (pos? (get-in result [:baseline-stages :retry-restore-ms])))
+        (is (nat-int? (get-in result [:baseline-stages :recording-ms])))
+        (is (nat-int? (get-in result [:baseline-stages :retry-restore-ms])))
         (is (<= (:ms result) (get-in result [:baseline-stages :plain-ms])))
         (is (empty? (get-in result [:covered :recorded])))))))
 
@@ -2631,3 +2631,107 @@
     (is (true? (:kept (ex-data error))))
     (is (identical? cause (ex-cause error)))
     (is (= :passed (run/with-failure-times (atom {}) (constantly :passed))))))
+
+(deftest test-start-observer-sees-namespace-and-tests-through-output-capture
+  (fixtures/with-project "labels"
+    (fn []
+      (let [starts (atom [])
+            result (binding [run/*test-start!* #(swap! starts conj %)]
+                     (run/run-tests '[mutacio.fixtures.target-test] 1000))]
+        (try
+          (is (nil? (:thread result)))
+          (is (= :passed (:outcome result)))
+          (is (= 'mutacio.fixtures.target-test (first @starts)))
+          (is (= (set (map symbol (run/test-vars-of '[mutacio.fixtures.target-test]))) (set (rest @starts))))
+          (is (= (count @starts) (count (set @starts))))
+          (finally (when-let [^Thread thread (:thread result)]
+                     (.interrupt thread) (.join thread 1000) (is (not (.isAlive thread))))))))))
+
+(deftest retry-observer-gets-the-recording-failure-for-both-next-attempts
+  (let [reasons (atom [])]
+    (with-redefs [run/coverage (fn [& _] {:outcome :failed
+                                          :output "assertion detail"
+                                          :test-count 0})]
+      (binding [run/*baseline-retry!* #(swap! reasons conj [% run/*baseline-retry-reason*])]
+        (run/baseline {} [] {})))
+    (is (= [2 3] (mapv first @reasons)))
+    (doseq [[_ reason] @reasons] (is (str/includes? reason "assertion detail")))))
+
+(deftest measured-times-are-whole-at-their-source-including-failure
+  (let [times (atom {})]
+    (is (= :ok (run/time-stage! times :work-ms (constantly :ok))))
+    (is (thrown-with-msg? Exception #"failed" (run/time-stage! times :work-ms #(throw (Exception. "failed")))))
+    (is (nat-int? (:work-ms @times)))
+    (is (nat-int? (:ms (@#'run/timed (constantly {})))))
+    (let [failure (try (run/with-failure-times times #(throw (ex-info "failed" {}))) nil
+                       (catch Exception e e))]
+      (is (every? nat-int? (vals (:baseline-stages (ex-data failure)))))))
+  (fixtures/with-project "labels"
+    (fn []
+      (let [record (run/baseline {'mutacio.fixtures.target ["label"]} '[mutacio.fixtures.target-test] 1000)]
+        (is (nat-int? (:ms record)))
+        (doseq [times [(:baseline-stages record) (:baseline-recording-stages record) (get-in record [:covered :test-ms])]]
+          (is (seq times))
+          (is (every? nat-int? (vals times))))))))
+
+(deftest failed-plain-baseline-identifies-the-test-and-timeouts-have-their-own-kind
+  (doseq [outcome [:failed :timeout]]
+    (with-redefs-fn {#'run/coverage (fn [& _] {:outcome :failed
+                                               :test-count 1})
+                     #'run/run-job (fn [& _] {:outcome outcome
+                                              :killed-by 'app-test/fails
+                                              :output "assertion output"})}
+      #(let [failure (try (run/baseline {} [] {:baseline-timeout 100}) nil (catch Exception e e))]
+         (is (= (if (= :timeout outcome) :timeout :test) (:baseline-failure-kind (ex-data failure))))
+         (when (= :failed outcome)
+           (is (= 'app-test/fails (:baseline-failed-test (ex-data failure))))
+           (is (= 1 (count (re-seq #"assertion output" (ex-message failure))))))))))
+
+(deftest worker-timeout-observer-sees-the-blocked-test-thread-before-interrupt
+  (let [queue (java.util.concurrent.LinkedBlockingQueue.) frames (atom nil) ended (promise)
+        interrupt @#'run/interrupt-test-thread!]
+    (with-redefs-fn {#'run/execute-job! (fn [_] (try (.take queue) (finally (deliver ended true))))
+                     #'run/interrupt-test-thread! (fn [thread]
+                                                    (is (seq @frames))
+                                                    (is (some #(= "java.util.concurrent.LinkedBlockingQueue" (.getClassName ^StackTraceElement %)) @frames))
+                                                    (interrupt thread))}
+      #(binding [run/*test-timeout!* (fn [stack] (reset! frames stack))]
+         (let [result (run/run-tests [] 200 (run/test-job [] []))]
+           (try
+             (is (= :timeout (:outcome result)))
+             (is (true? (deref ended 500 false)))
+             (finally
+               (when-let [^Thread thread (:thread result)]
+                 (.interrupt thread) (.join thread 500) (is (not (.isAlive thread)))))))))))
+
+(deftest timeout-observer-is-unset-for-ordinary-runs-and-quiet-on-a-pass
+  (is (nil? run/*test-timeout!*))
+  (with-redefs-fn {#'run/execute-job! (fn [_])}
+    #(binding [run/*test-timeout!* (fn [_] (throw (AssertionError. "a passing test has no timeout stack")))]
+       (is (= :passed (:outcome (run/run-tests [] 500 (run/test-job [] []))))))))
+
+(deftest retry-observer-receives-full-output-while-console-notes-stay-short
+  (let [output (str/join "\n" (map #(str "line " %) (range 70))) reasons (atom []) calls (atom 0)]
+    (with-redefs [run/coverage (fn [& _] (if (= 1 (swap! calls inc))
+                                           {:outcome :failed
+                                            :killed-by 'app-test/fails
+                                            :output output}
+                                           {:outcome :passed
+                                            :tests {}
+                                            :recorded #{}
+                                            :reached-outside #{}
+                                            :hooked? false
+                                            :test-count 0
+                                            :test-ms {}}))]
+      (binding [run/*baseline-retry!* (fn [_] (swap! reasons conj run/*baseline-retry-reason*))]
+        (let [record (run/baseline {} [] 1000)]
+          (is (= [(str "test app-test/fails failed.\n" output)] @reasons))
+          (is (not (str/includes? (:retry-note record) "line 69")))
+          (is (str/includes? (:retry-note record) "more lines of its output left out")))))))
+
+(deftest namespace-report-times-round-after-summing-legacy-fractional-test-times
+  (is (= '{a-test 2
+           b-test 0}
+         (run/test-namespace-ms '{a-test/one 0.9
+                                  a-test/two 1.9
+                                  b-test/one 0.9}))))
