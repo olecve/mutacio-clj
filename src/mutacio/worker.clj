@@ -1,6 +1,6 @@
 (ns mutacio.worker
   "Load a baseline inventory and execute assigned jobs through a transport."
-  (:require [clojure.java.io :as io] [clojure.string :as str] [mutacio.cache :as cache] [mutacio.error :as error] [mutacio.run :as run] [mutacio.transport :as transport]))
+  (:require [clojure.java.io :as io] [clojure.string :as str] [mutacio.cache :as cache] [mutacio.error :as error] [mutacio.report :as report] [mutacio.run :as run] [mutacio.transport :as transport]))
 
 (def ^:dynamic *log-line!*
   "Write one worker lifecycle line to the private log sink."
@@ -32,11 +32,25 @@
     (let [targets (mapv (fn [[n defs]] [n (vec defs)]) targets) test-nss (vec test-nss)]
       (cache/text-hash (pr-str [targets test-nss options (mapv (fn [n] (let [path (-> (str n) (str/replace "-" "_") (str/replace "." "/")) resource (some io/resource [(str path ".clj") (str path ".cljc")])] [n (when resource (cache/text-hash (slurp resource)))])) (concat (map first targets) test-nss))])))))
 
+(defn- jvm-start-ms []
+  (.getStartTime (java.lang.management.ManagementFactory/getRuntimeMXBean)))
+
 (defn- load! [targets test-nss]
   (run/with-instrument-recording #(do (run! require (map first targets)) (run! require test-nss))))
 
+(defn- with-baseline-trace-recording [f]
+  (let [trace (atom {})
+        origin (System/currentTimeMillis)]
+    (try
+      (assoc (report/trace-step! trace origin {:kind :baseline} #(run/with-instrument-recording f))
+             :baseline-trace {:origin-ms origin
+                              :trace @trace})
+      (catch Exception e
+        (throw (ex-info (ex-message e) (assoc (ex-data e) :baseline-trace {:origin-ms origin
+                                                                           :trace @trace}) e))))))
+
 (defn- record-data [record]
-  (-> (select-keys record [:ms :note :retry-note :captured-functions :baseline-stages :baseline-recording-stages :baseline-failed-work-ms])
+  (-> (select-keys record [:baseline-trace :ms :note :retry-note :captured-functions :baseline-stages :baseline-recording-stages :baseline-failed-work-ms])
       (assoc :covered (select-keys (:covered record) [:tests :recorded :reached-outside :hooked? :test-count :test-ms]))))
 
 (defn- job-test-count [job]
@@ -64,7 +78,9 @@
                   (when-not (= (:input-fingerprint identity) (input-fingerprint targets test-nss options)) (throw (error/setup-error "Baseline worker inputs changed during loading.")))
                   (let [ms (long (/ (- (System/nanoTime) started) 1e6))]
                     (log! slot (str "loaded " ms " ms"))
-                    (reply! :loaded {:load-ms ms})))
+                    (reply! :loaded {:load-ms ms
+                                     :started-at-ms (jvm-start-ms)
+                                     :ready-at-ms (System/currentTimeMillis)})))
                 (assoc state :phase :loaded :targets targets :test-nss test-nss :options options)
                 (catch Exception e (log-reason! slot "load failed: " (ex-message e) nil) (reply! :loaded {:failure (ex-message e)}) (assoc state :phase :failed))))
       :snapshot (do (when-not (= :loaded (:phase state)) (throw (error/setup-error "Baseline snapshot arrived before loading."))) (assoc state :phase :ready-for-baseline-job))
@@ -74,7 +90,7 @@
                       (reply! :job-started {:job-id job-id})
                       (let [started (System/nanoTime) timed-out-frame (atom nil)]
                         (try
-                          (let [record (run/with-instrument-recording (fn [] (binding [run/*baseline-retry!* #(do (log-reason! slot (str (if (= 3 %) "plain fallback" "retry") " for job " (pr-str job-id) ": ") run/*baseline-retry-reason* (str "; attempt " %))
+                          (let [record (with-baseline-trace-recording (fn [] (binding [run/*baseline-retry!* #(do (log-reason! slot (str (if (= 3 %) "plain fallback" "retry") " for job " (pr-str job-id) ": ") run/*baseline-retry-reason* (str "; attempt " %))
                                                                                                                   (reset! timed-out-frame nil)
                                                                                                                   (reply! :job-retrying {:job-id job-id
                                                                                                                                          :attempt %}))
@@ -88,7 +104,7 @@
                             (update state :completed (fnil conj #{}) job-id))
                           (catch Exception e
                             (log-reason! slot (str "job failed " (pr-str job-id) ": ") (ex-message e) nil)
-                            (reply! :job-completed (cond-> (merge (select-keys (ex-data e) [:baseline-failure-kind :baseline-failed-test])
+                            (reply! :job-completed (cond-> (merge (select-keys (ex-data e) [:baseline-trace :baseline-failure-kind :baseline-failed-test])
                                                                   {:job-id job-id
                                                                    :failure (ex-message e)
                                                                    :work-ms (long (/ (- (System/nanoTime) started) 1e6))

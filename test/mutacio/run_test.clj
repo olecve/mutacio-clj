@@ -9,6 +9,7 @@
    [mutacio.fixtures :as fixtures]
    [mutacio.forms :as forms]
    [mutacio.guard :as guard]
+   [mutacio.report :as report]
    [mutacio.run :as run]))
 
 (defn- assert-console-after-run
@@ -1093,7 +1094,9 @@
                         "    (again))\n"
                         "  (Thread/sleep 200)\n"
                         "  (is true))\n"))
-    (let [ms (get-in (run/run-tests ['mutacio.fixtures.again] 10000) [:test-ms 'mutacio.fixtures.again/again])]
+    (let [result (run/run-tests ['mutacio.fixtures.again] 2000)
+          ms (get-in result [:test-ms 'mutacio.fixtures.again/again])]
+      (is (= 1 (:test-count result)))
       (is (<= 400 ms) "the outer call, with the inner call and its own sleep, 200 ms each")
       (is (< ms 550) "counted once: the inner call again would make it about 600 ms"))
     (finally (remove-ns 'mutacio.fixtures.again))))
@@ -2737,3 +2740,112 @@
          (run/test-namespace-ms '{a-test/one 0.9
                                   a-test/two 1.9
                                   b-test/one 0.9}))))
+
+(deftest trace-test-times-include-active-outer-calls-and-whole-milliseconds
+  (is (= {'done 7
+          'active 5
+          'nested 9}
+         (@#'run/observed-test-times {'done 7
+                                      'active 2}
+                                     {'done '()
+                                      'active '(7000001)
+                                      'nested '(9000000 1000000)} 10000001))))
+
+(deftest trace-counts-failed-tests-and-records-their-elapsed-time
+  (fixtures/with-project "labels"
+    (fn []
+      (let [test (ns-resolve 'mutacio.fixtures.target-test 'labels)]
+        (alter-meta! test assoc :test #(clojure.test/is false))
+        (let [result (run/run-tests '[mutacio.fixtures.target-test] 1000)]
+          (try
+            (is (= :failed (:outcome result)))
+            (is (= 1 (:test-count result)))
+            (is (nat-int? (get-in result [:test-ms 'mutacio.fixtures.target-test/labels])))
+            (finally
+              (when-let [^Thread thread (:thread result)]
+                (.interrupt thread)
+                (.join thread 1000)
+                (is (not (.isAlive thread)))))))))))
+
+(deftest trace-records-checked-stages-and-mutant-executions-in-order
+  (with-redefs [run/baseline (fn [& _]
+                               {:covered {:recorded #{"width"}
+                                          :test-count 4
+                                          :tests {"width" '#{mutacio.fixtures.fast-test/a-number
+                                                             mutacio.fixtures.fast-test/b-number
+                                                             mutacio.fixtures.slow-test/exact-width}}}})]
+    (with-staged-project
+      (fn [context mutants]
+        (let [trace (atom {})
+              entries (atom [])
+              add-step report/add-trace-step
+              run-tests run/run-tests
+              context (assoc context :timeout-ms 1000 :fixed-timeout? true :trace trace :trace-origin-ms (- (System/currentTimeMillis) 200))]
+          (with-redefs [run/run-tests (fn [& args]
+                                        (update (apply run-tests args) :test-ms
+                                                (fn [times] (update-vals times (constantly 1)))))
+                        report/add-trace-step (fn [state step]
+                                                (swap! entries conj step)
+                                                (add-step state step))]
+            (quietly-run context (map #(assoc % :id "width/number") (filter (fn [m] (= :number (:swap m))) mutants))))
+          (is (= [:plan-check :mutant :plan-check :mutant] (mapv :kind @entries)))
+          (is (= [2 2 3 3] (mapv :test-count @entries)))
+          (is (= ["width" "width" "width" "width"] (mapv :def @entries)))
+          (is (every? :mutant (filter #(= :mutant (:kind %)) @entries)))
+          (is (= '[mutacio.fixtures.fast-test/a-number mutacio.fixtures.fast-test/a-number]
+                 (mapv (comp :test :slowest-test) (drop 2 @entries))))
+          (is (every? #(and (integer? (:ms %)) (<= 200 (:start-ms %))) @entries))
+          (is (= 4 (reduce + (map :count (vals (:small-steps @trace)))))))))))
+
+(deftest trace-skips-a-mutant-when-its-plan-is-stuck
+  (let [trace (atom {})
+        mutant {:id "f/1"
+                :def "f"}]
+    (with-redefs [run/test-plan (fn [& _] {:kind :stuck})
+                  run/run-mutant-stage* (fn [_ m] (assoc m :plan-stuck? true))]
+      (is (:plan-stuck? (@#'run/run-mutant {:trace trace
+                                            :trace-origin-ms 0} mutant)))
+      (is (= {} @trace)))))
+
+(deftest trace-observes-continuations-retries-and-own-test-checks
+  (let [trace (atom {})
+        calls (atom 0)]
+    (with-redefs [run/run-tests (fn [& _]
+                                  (let [n (swap! calls inc)]
+                                    {:outcome (if (= n 2) :timeout :passed)
+                                     :test-count 1
+                                     :test-ms {(symbol (str "test/" n)) n}}))]
+      (report/trace-step! trace (System/currentTimeMillis) {:kind :baseline}
+                          #(do (@#'run/run-stage {} {:timeout-ms 1} {:timeout-ms 2})
+                               (@#'run/own-tests-run {:test-nss '[own-test]} 'own-test nil 2)
+                               (@#'run/own-tests-run {:test-nss '[own-test]} 'own-test '[own-test/check] 2))))
+    (is (= 5 @calls))
+    (is (= 5 (get-in @trace [:steps 0 :test-count])))
+    (is (= {:test 'test/5
+            :ms 5} (get-in @trace [:steps 0 :slowest-test])))))
+
+(deftest trace-collector-stays-callable-while-report-functions-are-mutated
+  (let [trace (atom {})]
+    (with-redefs [run/run-tests (fn [& _] {:outcome :passed
+                                           :test-ms {'a/check 8}})]
+      (report/trace-step! trace (System/currentTimeMillis) {:kind :baseline}
+                          #(with-redefs [report/observe-tests! (fn [& _] (throw (ex-info "mutated observer" {})))
+                                         report/slowest-test (fn [& _] (throw (ex-info "mutated chooser" {})))]
+                             (@#'run/observed-tests [] 1))))
+    (is (= {:test 'a/check
+            :ms 8} (get-in @trace [:steps 0 :slowest-test])))))
+
+(deftest trace-keeps-a-running-tests-time-when-it-times-out
+  (fixtures/with-project "recording-baseline"
+    (fn []
+      (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:pause-first-ms 2000})
+      (let [result (run/run-tests '[mutacio.fixtures.target-test] 200 '[mutacio.fixtures.target-test/labels])]
+        (try
+          (is (= :timeout (:outcome result)))
+          (is (= 1 (:test-count result)))
+          (is (pos-int? (get-in result [:test-ms 'mutacio.fixtures.target-test/labels])))
+          (finally
+            (when-let [^Thread thread (:thread result)]
+              (.interrupt thread)
+              (.join thread 1000)
+              (is (not (.isAlive thread))))))))))

@@ -158,7 +158,8 @@ the target. The first bug that needs the full plan replays the prefix after the 
 state. Later bugs run the remaining tests directly after a passing first stage. A survivor passes both stages. Each
 definition checks its own stages. A retry after expansion runs the whole selected plan so the prefix prepares state for
 the rest. The EDN report keeps the total check time in `:plan-ms` and each stage's tests, time and decision in
-`:plan-stages`.
+`:plan-stages`. These times and each mutant's time survive a restart in a new JVM. Reused outcomes from an earlier
+command have no time.
 
 The runner assumes that each `deftest` is isolated: it sets up what it needs and does not rely on state that another
 `deftest` changed. A test that passes only after another test can fail without the planted bug, which then counts as
@@ -520,8 +521,11 @@ jobs:
 - **Each run starts fresh.** CI keeps no `.mutate-cache/` between runs, so every mutant and the baseline run again.
 - **Where to look:** a failed run sends GitHub's mail. The log lists the survivors of each target, and the artifact
   `mutation-reports` holds `run.edn` and a page for each target.
-- **The time:** `run.edn` has `:duration-ms`, `:baseline-ms` and `:jvms` for each target, so a slower run shows where
-  its time went. See [the reference](reference.md) for every key.
+- **The time:** `run.edn` keeps each JVM's plan and mutant times. Its `:trace` names each slow execution's JVM, start,
+  elapsed time and slowest test. Steps over one second stay individual; shorter steps keep counts and totals per
+  definition, kind and JVM. Worker baseline work stays separate from elapsed wall time. The job summary lists the ten
+  slowest definitions, with plan checks and mutants apart, their slowest tests and the time no step or named phase
+  explains. See [the reference](reference.md) for every key.
 - **A long run:** raise `timeout-minutes`. A target that stops early, such as after a file change, makes the job fail
   with exit 2.
 - **A quiet repository:** GitHub turns a schedule off after 60 days with no activity in the repository. Turn it on again

@@ -1,5 +1,5 @@
 (ns mutacio.worker-test
-  (:require [clojure.java.io :as io] [clojure.string :as str] [clojure.test :refer [deftest is]] [mutacio.fixtures :as fixtures] [mutacio.run :as run] [mutacio.transport :as transport] [mutacio.worker :as worker]))
+  (:require [clojure.java.io :as io] [clojure.string :as str] [clojure.test :refer [deftest is]] [mutacio.fixtures :as fixtures] [mutacio.report :as report] [mutacio.run :as run] [mutacio.transport :as transport] [mutacio.worker :as worker]))
 
 (def ^:private options {:timeout nil
                         :all-tests false
@@ -29,7 +29,7 @@
     (let [replies (repeatedly 4 #(transport/receive! main 1))]
       (is (= [:loaded :job-started :job-completed :stopped] (mapv :type replies)))
       (is (every? #(= identity (select-keys % transport/identity-keys)) replies))
-      (is (= (record) (:record (nth replies 2)))))
+      (is (= (record) (dissoc (:record (nth replies 2)) :baseline-trace))))
     (is (= 2 @recording))
     (is (= [[{} assigned options]] @calls))))
 
@@ -164,7 +164,9 @@
                                                                                   :job job})))
     (is (= :job-started (:type (transport/receive! main 1))))
     (let [reply (transport/receive! main 1)]
-      (is (= (record) (:record reply)))
+      (is (= (record) (dissoc (:record reply) :baseline-trace)))
+      (is (= :baseline (get-in reply [:record :baseline-trace :trace :steps 0 :kind])))
+      (is (integer? (get-in reply [:record :baseline-trace :origin-ms])))
       (is (transport/plain? reply))
       (is (= reply (transport/validate! reply))))))
 
@@ -184,11 +186,13 @@
         (is (= :loaded (:phase loaded)))
         (is (= :loaded (:type reply)))
         (is (nat-int? (:load-ms reply)))
+        (is (pos-int? (:started-at-ms reply)))
+        (is (<= (:started-at-ms reply) (:ready-at-ms reply)))
         (worker/step (assoc loaded :phase :ready-for-baseline-job) connection (command identity :baseline-job {:job-id 0
                                                                                                                :job job}))
         (is (= :job-started (:type (transport/receive! main 20))))
         (let [completed (transport/receive! main 20)]
-          (is (= portable (:record completed)))
+          (is (= portable (dissoc (:record completed) :baseline-trace)))
           (is (nat-int? (:work-ms completed)))
           (is (= completed (transport/validate! completed))))))))
 
@@ -205,6 +209,7 @@
                                                                :job job})))
     (is (= :job-started (:type (transport/receive! main 10))))
     (let [reply (transport/validate! (transport/receive! main 10))]
+      (is (= :baseline (get-in reply [:baseline-trace :trace :steps 0 :kind])))
       (is (= {:failed-work-ms 9} (:baseline-stages reply)))
       (is (nat-int? (:work-ms reply)))
       (is (not (contains? reply :record)))
@@ -382,3 +387,27 @@
     (is (some #(str/ends-with? % "test timed out") lines))
     (is (not (contains? (last replies) :baseline-timeout-frame)))
     (is (= :timeout (:baseline-failure-kind (last replies))))))
+
+(deftest baseline-recording-traces-tests-on-success-and-failure
+  (let [calls (atom 0)]
+    (with-redefs [run/with-instrument-recording (fn [f] (swap! calls inc) (f))]
+      (let [result (@#'worker/with-baseline-trace-recording
+                    #(do (report/observe-tests! {:test-ms {'a-test/check 7}}) {:ms 2}))
+            trace (:baseline-trace result)]
+        (is (= 2 (:ms result)))
+        (is (integer? (:origin-ms trace)))
+        (is (= {:test 'a-test/check
+                :ms 7} (get-in trace [:trace :steps 0 :slowest-test])))
+        (is (= 1 (get-in trace [:trace :steps 0 :test-count]))))
+      (let [failure (try (@#'worker/with-baseline-trace-recording
+                          #(do (report/observe-tests! {:test-ms {'b-test/check 9}})
+                               (throw (ex-info "stopped" {:reason :stopped}))))
+                         (catch Exception e e))]
+        (is (= :stopped (:reason (ex-data failure))))
+        (is (= {:test 'b-test/check
+                :ms 9}
+               (get-in (ex-data failure) [:baseline-trace :trace :steps 0 :slowest-test]))))
+      (is (= 2 @calls)))))
+
+(deftest worker-start-time-is-the-current-jvms-epoch-time
+  (is (<= 0 (@#'worker/jvm-start-ms) (System/currentTimeMillis))))

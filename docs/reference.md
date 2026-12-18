@@ -375,21 +375,22 @@ For example, a target that continued after a stuck mutant can have:
 
 A target stopped by the file guard before any JVM did work for it has an empty `:jvms` vector. The CI summary's "Where
 the time went" table shows the JVM count and the sum of their baseline steps, including reuse. The existing phase keys
-at the target level describe the last JVM. Each mutant that ran has `:ms`, from loading it through putting the original
-back, rounded to whole milliseconds. A cached mutant has no `:ms`. When a baseline ran, each target report has
-`:baseline-ms`, the actual elapsed time of the full baseline or reuse step in whole milliseconds, including key
-preparation, file guard snapshots and cache work. Stored test time does not count. `:baseline-reused?` is true when the
-whole record was reused, false after a full baseline. Both keys are absent when every outcome was cached and no baseline
-was needed. When a matching record is found, `:baseline-write-check-ms` gives the time to check its guard status,
-allowed files and created folders, in whole milliseconds and included in `:baseline-ms`. The coverage record stays in
-the cache, outside the EDN report. A full baseline records the scan time as `:capture-scan-ms` inside
-`:baseline-stages`, included in `:baseline-ms`. Its top-level `:captured-functions` is a sorted vector of
-`[holder wrapped]` qualified symbol pairs, such as `[[app.handlers/saved app.core/handle]]`. It includes direct root
-copies and copies in map keys or values, sets and vectors one level deep; the wrapped var itself is excluded. These
-copies hide calls from test selection and can change identity comparisons under recording. A passing recording prints a
-warning with up to three pairs; a fallback note shows up to 10. The pairs and scan time stay out of the cache. A reused
-baseline skips the scan and omits `:captured-functions`, the scan stage and the warning, while keeping any stored
-fallback note.
+at the target level describe the last JVM, except for `:plan-ms` and `:plan-stages`, which keep every attempt. Each
+mutant that ran in this command has `:ms`, from loading it through putting the original back, rounded to whole
+milliseconds. Its time survives a handoff, even when a later JVM reuses its outcome. An outcome reused from an earlier
+command has no `:ms`. When a baseline ran, each target report has `:baseline-ms`, the actual elapsed time of the full
+baseline or reuse step in whole milliseconds, including key preparation, file guard snapshots and cache work. Stored
+test time does not count. `:baseline-reused?` is true when the whole record was reused, false after a full baseline.
+Both keys are absent when every outcome was cached and no baseline was needed. When a matching record is found,
+`:baseline-write-check-ms` gives the time to check its guard status, allowed files and created folders, in whole
+milliseconds and included in `:baseline-ms`. The coverage record stays in the cache, outside the EDN report. A full
+baseline records the scan time as `:capture-scan-ms` inside `:baseline-stages`, included in `:baseline-ms`. Its
+top-level `:captured-functions` is a sorted vector of `[holder wrapped]` qualified symbol pairs, such as
+`[[app.handlers/saved app.core/handle]]`. It includes direct root copies and copies in map keys or values, sets and
+vectors one level deep; the wrapped var itself is excluded. These copies hide calls from test selection and can change
+identity comparisons under recording. A passing recording prints a warning with up to three pairs; a fallback note shows
+up to 10. The pairs and scan time stay out of the cache. A reused baseline skips the scan and omits
+`:captured-functions`, the scan stage and the warning, while keeping any stored fallback note.
 
 The run report also records `:lock-ms`, the folder lock check and acquisition time in whole milliseconds, separately
 from loading and test deadlines. A single-target report keeps it at the top level. With a combined report it is at the
@@ -430,6 +431,52 @@ definition a vector in check order. Each entry has `:tests`, the ordered test sy
 the decision (`:subset`, `:every` or `:stuck`). Each definition has its own checks. The entries' times sum to
 `:plan-ms`. Definitions with no stage check in this run have no entry. Both keys are absent when no check ran. The cache
 stores no plan times. One target with `-r run.edn` keeps this report at the top level.
+
+Each target also has a `:trace` and `:trace-origin-ms`. The origin is the command's start as epoch milliseconds, so a
+parent can place a child's local times on the same clock. `:trace` has two parts:
+
+- `:steps` is a vector in start order. It keeps baseline and JVM start steps, and each definition step over 1000 ms.
+- `:small-steps` groups definition steps of 0 through 1000 ms under `[jvm kind definition]`. Each group has `:count`,
+  `:ms`, `:test-count` and `:slowest-test`. It preserves totals without a row for each fast execution.
+
+Each detailed step has these keys. All times are whole milliseconds.
+
+| Key             | Meaning                                                                                                      |
+| --------------- | ------------------------------------------------------------------------------------------------------------ |
+| `:kind`         | `:baseline`, `:plan-check`, `:mutant` or `:jvm-start`.                                                       |
+| `:jvm`          | A number unique within the command. The command JVM is 1. Children and baseline workers get new numbers.     |
+| `:start-ms`     | The start since the command began, also with `--jvm-per-target` and after a handoff.                         |
+| `:ms`           | Elapsed time of this execution, including retries, restoration and checks that wait for test threads to end. |
+| `:def`          | The definition name for a plan check or mutant.                                                              |
+| `:mutant`       | The mutant ID for a mutant execution.                                                                        |
+| `:test-count`   | The tests that started, including repeated runs and nested tests.                                            |
+| `:slowest-test` | When a test ran, `{:test qualified-symbol :ms time}` for the slowest observed test run.                      |
+
+A step also keeps its available `:outcome`, `:stuck?`, `:retried?` and `:timeout-ms`, or a plan check's `:decision`.
+Tests that fail or time out retain their elapsed time even without an end event. Test time starts at its begin event; a
+missing end event uses the run's snapshot time. Namespace fixture time stays in the step's elapsed total. Repeated calls
+of the same test within one test run sum their time; a recursive call of that test counts at its outer call only. A
+mutant replay after a full plan check is a separate execution. The check and the replay do not overlap. The legacy
+mutant `:ms` sums its executions; the trace never adds that sum as another step.
+
+A baseline entry measures elapsed wall time, including reuse and failed attempts. Reuse starts no tests and imports no
+stored test times into the trace. Baseline worker entries have `:work? true`, `:worker` and `:generation`; their
+baseline entries also name the `:job`. Their intervals overlap the coordinator's baseline. Worker startup ends after
+loading. Worker test observations include failed recording attempts. They stay in the report, outside the cache. `:jvms`
+keeps its existing list of target JVMs; baseline workers appear in the trace and the separate worker timing data.
+
+The CI summary lists the ten slowest definitions with plan checks and mutant executions apart and the slowest test of
+each. Its unexplained time is `:duration-ms` less elapsed trace steps and the named `:prepare-ms`, `:load-ms` and
+`:test-load-ms` phases, clamped to zero. It includes short step groups and excludes overlapping worker work. Earlier
+JVMs' other setup phases, report work, handoff checks and shutdown can appear in that remainder. Shared baseline traces
+are repeated in each target that used them; do not sum overlapping target totals. Saved stopped, failed or partial
+reports retain the observations available when they were written. A process killed before it writes a report cannot
+supply its current step.
+
+A synthetic test with 10,000 executions estimates trace size without a mutation run. It retains 100 slow steps and 99
+short-step groups in 34,761 bytes of pretty-printed EDN, against 1,928,829 bytes without compaction. A detailed step
+averages about 193 bytes in that sample. Names and printing affect the size. This is a size estimate, not a runtime
+measurement. The next nightly supplies the full report size and actual tracing cost.
 
 When a baseline or reuse step ran, `:baseline-stages` maps stage names to whole milliseconds. Its values add up to
 `:baseline-ms`. Each stage appears only when it ran. The shared baseline has the same stages in each target that used
