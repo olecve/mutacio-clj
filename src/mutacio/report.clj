@@ -242,7 +242,8 @@
   (if not-compared
     "Not compared with the last run: it ran other tests"
     (str "Since the last run: " (count closed) (if (= 1 (count closed)) " gap" " gaps") " closed, " new " new, "
-         still-open " still open" (when (pos? not-run-before) (str ", " not-run-before " not run then")))))
+         still-open " still open" (when (pos? not-run-before) (str ", " not-run-before " open now "
+                                                                   (if (= 1 not-run-before) "was" "were") " not run last time")))))
 
 (defn- print-list [title names]
   (when (seq names)

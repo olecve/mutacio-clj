@@ -713,11 +713,14 @@ the reason in words. A target that stopped during mutation also has `:stop-reaso
 mutant, or the restore failed. A stuck stop also has `:stuck-mutant`, the id where it stopped. A failed restore has
 `:restore-error` on the mutant and the target summary. Each target report has `:restarts`, a vector of the mutant ids
 that made the runner start a new JVM. The console prints one short line per restarted target with the count and these
-ids. The final target report comes from its last JVM and includes the reused outcomes. Only the command's JVM writes
-user reports and pages, once from each final summary. Children write EDN reports under `reports/` in the cache folder
-and get no `--html`. A plain JVM that hands off writes no report or page. It writes them when the whole run ends, for
-every target, so no file of the run changes the cache key or the file guard while it runs. The page includes a
-file-change stop found after a child ends. Each mutant has an `:id` in the EDN report and the cache, such as
+ids. When a stuck mutant leaves work in the target, the console names its place, says its loop counts as caught, and
+says the run goes on in a new JVM with the number of mutants left in that target. It prints no summary for that attempt.
+Each target prints one full summary at the end, from its last JVM, including the reused outcomes. A run that really
+stops keeps its summary and "Stopped early" with the reason, including the restart limit or no progress. Only the
+command's JVM writes user reports and pages, once from each final summary. Children write EDN reports under `reports/`
+in the cache folder and get no `--html`. A plain JVM that hands off writes no report or page. It writes them when the
+whole run ends, for every target, so no file of the run changes the cache key or the file guard while it runs. The page
+includes a file-change stop found after a child ends. Each mutant has an `:id` in the EDN report and the cache, such as
 `holds-focus?/490:43/remove->filter`: its definition, line, column and swap. It also has a place: the hash of its
 top-level definition's text, its line and column inside that definition, and its swap.
 
@@ -842,7 +845,15 @@ At the end of a run that prints its report, in every mode, the cache keeps what 
 run, together with its sorted test namespace symbols and whether `-a` was given. Each target compares with its own last
 run, only when both runs used the same test namespaces and the same `-a` setting. Their order does not matter for this
 comparison. Each gap whose place the last run reported is tagged new or still open, on the console and the page. The
-others count as "not run then", and the report counts the gaps closed since.
+others are open now but were not run last time. The console and the page use the same words, for example:
+
+```text
+Since the last run: 1 gap closed, 2 new, 3 still open, 7 open now were not run last time.
+```
+
+A new gap was run last time but was not open then. A gap still open was open last time too. A closed gap was open last
+time and is caught now. A gap not run last time has no earlier outcome to compare. These words do not change the EDN
+report's fields.
 
 When the tests or `-a` differ, the console and the page say "Not compared with the last run: it ran other tests." No gap
 gets a new or still open tag, and no gap is listed as closed. The EDN report records

@@ -605,6 +605,15 @@
                          :baseline-reused? (:baseline-reused? summary false)
                          :start start}]))
 
+(defn- print-target-summary
+  "Print the final summary with its source and any console stop reason."
+  [summary options]
+  (let [context (:page-context (meta summary))]
+    (report/print-report (assoc summary :stopped (get (meta summary) ::console-stop (:stopped summary)))
+                         (merge options
+                                (select-keys context [:target :since])
+                                {:source-lines (str/split-lines (:source context ""))}))))
+
 (defn mutate-source
   "Mutate `target` from the text `source` against `test-nss`, print the report, and return it.
 
@@ -623,7 +632,7 @@
   [[mutate]] supplies `prepared` scope and cache data and a `baseline-result` shared by the
   targets, and `more-mutants?` says whether a later target has mutants left to run. A direct
   call prepares its own scope and runs a baseline when needed."
-  [target file source test-nss {:keys [defs since timeout report html all-tests cache fresh iterate prepared
+  [target file source test-nss {:keys [defs since timeout all-tests cache fresh iterate prepared
                                        baseline-result more-mutants? defer-output? load-ms test-load-ms setup-ms]
                                 :as options}]
   (let [started (Instant/now)
@@ -726,11 +735,8 @@
                                                                     (map report/test-name)
                                                                     sort)
                                                    :since since}})]
-    (report/print-report summary {:html html
-                                  :report report
-                                  :since since
-                                  :source-lines (str/split-lines source)
-                                  :target target})
+    (when-not defer-output?
+      (print-target-summary summary options))
     (cache/finish! store (into {} (map (juxt (comp places :id) :outcome)) (:mutants summary)) report-plans)
     (let [summary (-> summary
                       (report/with-duration started)
@@ -948,6 +954,8 @@
                                                                           :test-names (map report/test-name
                                                                                            (run/test-vars-of test-nss))
                                                                           :since (:since options)})))
+                                      _ (when-not (:in-child? options)
+                                          (print-target-summary summary job-options))
                                       done (conj done [target summary])
                                       _ (when-not one-target?
                                           (write-target-report summary (output/ready-options job-options false))
@@ -1208,7 +1216,6 @@
                     :write-whole (get-in options [::handoff-functions :write-whole] apply/write-whole)
                     :file (atom (cache/cache-file cache-dir (or handoff-target target)))}
                    {:id handoff-mutant})))
-      (println (str "\nStopped early: " (:stopped stop)))
       (vary-meta (merge summary stop {:exit 2}) assoc ::guard-stop true))))
 
 (defn- resume-target
@@ -1242,10 +1249,14 @@
             jvms (into jvms (:jvms summary))
             no-progress? (and (stuck-stop? summary) (= (:stuck-mutant summary) (peek restarts)))]
         (if (and (stuck-stop? summary) (not no-progress?) (< (count restarts) max-target-restarts))
-          (recur (update (mutate-in-child jvm target test-nss (dissoc options :fresh) one-target?) :jvms (fn [entries] (mapv #(assoc % :start :stuck-mutant) entries)))
-                 (conj restarts (:stuck-mutant summary))
-                 jvms
-                 (report/merge-run-times earlier summary))
+          (do
+            (println (str "The mutant at " (:stuck-mutant summary) " is stuck. Its loop counts as caught."
+                          " Going on in a new JVM with "
+                          (counted (reduce + 0 (map :mutants (:unreached summary))) "mutant") " left."))
+            (recur (update (mutate-in-child jvm target test-nss (dissoc options :fresh) one-target?) :jvms (fn [entries] (mapv #(assoc % :start :stuck-mutant) entries)))
+                   (conj restarts (:stuck-mutant summary))
+                   jvms
+                   (report/merge-run-times earlier summary)))
           (let [summary (report/merge-run-times earlier summary)
                 ; Parent checks belong to the first JVM; child wall times already include the wait.
                 jvms (cond-> jvms (seq jvms) (update-in [0 :ms] + @handoff-ms))
@@ -1254,8 +1265,11 @@
                                               :stopped (str "the run made no progress: two JVMs in a row stopped at stuck"
                                                             " mutant " (:stuck-mutant summary) ". The cache could not be"
                                                             " written, or its outcomes could not be reused.")))]
-            (when no-progress? (println (str "\nStopped early: " (:stopped summary))))
-            summary))))))
+            (cond-> summary
+              (and (stuck-stop? summary) (not no-progress?))
+              (vary-meta assoc ::console-stop
+                         (str (:stopped summary) " The run reached the limit of "
+                              max-target-restarts " new JVMs for this target.")))))))))
 
 (defn mutate-in-children
   "Mutate each of `targets` against `test-nss` in a JVM of its own, one after the other, and return the exit code.
@@ -1282,6 +1296,7 @@
                                                                                           (get (:defs-by-target options) target)))
                                                              one-target? nil)
                                       done (conj done [target summary])
+                                      _ (print-target-summary summary options)
                                       target-options (assoc options
                                                             :report (output-file (:report options) target ".edn" one-target?)
                                                             :html (output-file (:html options) target ".html" one-target?))
