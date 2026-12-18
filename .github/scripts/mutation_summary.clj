@@ -16,6 +16,45 @@
 (defn- row [cells]
   (str "| " (str/join " | " cells) " |"))
 
+(defn- trace-steps [{:keys [trace]}]
+  (concat (:steps trace)
+          (map (fn [[[jvm kind def-name] value]] (assoc value :jvm jvm :kind kind :def def-name))
+               (:small-steps trace))))
+
+(defn- unexplained-ms [{:keys [duration-ms trace prepare-ms load-ms test-load-ms]
+                        :as target}]
+  (when (and duration-ms trace)
+    (max 0 (- duration-ms (reduce + 0 (keep #(when-not (:work? %) (:ms %)) (trace-steps target)))
+              (or prepare-ms 0) (or load-ms 0) (or test-load-ms 0)))))
+
+(defn- slower [a b]
+  (if (> (:ms b -1) (:ms a -1)) b a))
+
+(defn- definition-times [{:keys [trace target mutants plan-ms]
+                          :as result}]
+  (if trace
+    (for [{:keys [def kind ms slowest-test]} (trace-steps result) :when def]
+      {:target target
+       :def def
+       :kind kind
+       :ms ms
+       :slowest-test slowest-test})
+    (concat (map #(assoc % :target target :kind :mutant) (filter :ms mutants))
+            (map (fn [[def-name ms]] {:target target
+                                      :def def-name
+                                      :kind :plan-check
+                                      :ms ms}) plan-ms))))
+
+(defn- slow-definitions [targets]
+  (->> targets
+       (mapcat definition-times)
+       (reduce (fn [sums {:keys [target def kind ms slowest-test]}]
+                 (-> sums
+                     (update-in [[target def] kind] (fnil + 0) ms)
+                     (update-in [[target def] :slowest-tests kind] slower slowest-test))) {})
+       (sort-by (fn [[identity times]] [(- (+ (:plan-check times 0) (:mutant times 0))) (str identity)]))
+       (take 10)))
+
 (let [report (edn/read-string (slurp (first *command-line-args*)))
       targets (or (:targets report) [report])
       totals (:totals report)
@@ -111,10 +150,14 @@
                      (baseline-time (:worker-lock-ms baseline-stages))]))))
   (println (str "\nTotal includes every JVM, including child startup and shutdown. All baselines sums their baseline and reuse steps."
                 " Shared setup and a shared baseline count for each target that used them."
-                " Prepare, Load, Baseline, Write check, Reused and baseline stages describe the last JVM."
+                " Prepare, Load, Baseline, Write check, Reused and baseline stages describe the last JVM. Plan checks and Mutants include every JVM."
                 " Wrap, Tests, Fixtures/overhead and Unwrap are parts of Recording, summed over retries."
                 " Fixtures/overhead also includes test dispatch, output capture and thread work. Test load happens before Baseline."
                 " Baseline includes reuse work and the write allowance check. Other is the total less Plan checks and Mutants; it includes baselines and JVM startup."))
+  (when (some :trace targets)
+    (println "\nTime no step or named phase explains:\n")
+    (doseq [target targets :let [ms (unexplained-ms target)] :when (some? ms)]
+      (println (str "- `" (:target target) "`: " ms " ms"))))
   (let [jobs (for [{:keys [target baseline-job-times]} targets
                    job baseline-job-times] [target job])]
     (when (seq jobs)
@@ -150,17 +193,13 @@
       (doseq [[target {:keys [owner lock-ms load-ms write-ms parse-ms write-bytes read-bytes]}] connections]
         (println (row [(str "`" target "`") owner (baseline-time lock-ms) (baseline-time load-ms) (baseline-time write-ms) (baseline-time parse-ms) write-bytes read-bytes])))
       (println "\nSocket work overlaps wall phases. Worker load is work in another JVM. Do not add these to baseline wall time.")))
-  (let [slowest (->> (concat (for [{:keys [target mutants]} targets
-                                   m mutants
-                                   :when (:ms m)]
-                               [[target (:def m)] (:ms m)])
-                             (for [{:keys [target plan-ms]} targets
-                                   [def-name ms] plan-ms]
-                               [[target def-name] ms]))
-                     (reduce (fn [sums [k ms]] (update sums k (fnil + 0) ms)) {})
-                     (sort-by (comp - val))
-                     (take 10))]
+  (let [slowest (slow-definitions targets)
+        test-time (fn [test] (when test (str "`" (:test test) "` " (baseline-time (:ms test)))))]
     (when (seq slowest)
-      (println "\n### Slowest definitions, plan check and mutants\n")
-      (doseq [[[target def-name] ms] slowest]
-        (println (str "- `" target "/" def-name "`: " (seconds ms)))))))
+      (println "\n### Slowest definitions, plan checks and mutants\n")
+      (println (row ["Definition" "Plan checks" "Slowest plan test" "Mutants" "Slowest mutant test"]))
+      (println (row (repeat 5 "---")))
+      (doseq [[[target def-name] {:keys [plan-check mutant slowest-tests]}] slowest]
+        (println (row [(str "`" target "/" def-name "`") (baseline-time (or plan-check 0))
+                       (test-time (:plan-check slowest-tests)) (baseline-time (or mutant 0))
+                       (test-time (:mutant slowest-tests))]))))))

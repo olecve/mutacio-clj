@@ -1,6 +1,7 @@
 (ns mutacio.report-test
   (:require
    [clojure.edn :as edn]
+   [clojure.pprint :as pprint]
    [clojure.string :as str]
    [clojure.test :refer [deftest is]]
    [mutacio.report :as report])
@@ -642,3 +643,197 @@
 
 (deftest serial-test-times-allow-a-baseline-rounded-to-zero-milliseconds
   (is (= "" (with-out-str (report/print-test-times '{fast-test 0} 0)))))
+
+(deftest trace-selects-the-slowest-test-and-keeps-ties
+  (is (= {:test 'a
+          :ms 5} (report/slowest-test {:test 'a
+                                       :ms 5} {:test 'b
+                                               :ms 4})))
+  (is (= {:test 'a
+          :ms 5} (report/slowest-test {:test 'a
+                                       :ms 5} {:test 'b
+                                               :ms 5})))
+  (is (= {:test 'b
+          :ms 6} (report/slowest-test {:test 'a
+                                       :ms 5} {:test 'b
+                                               :ms 6})))
+  (is (nil? (report/slowest-test nil nil))))
+
+(deftest trace-observations-count-runs-and-keep-the-slowest
+  (let [tests (atom {})]
+    (binding [report/*step-tests* tests]
+      (report/observe-tests! {:test-ms {'z 4
+                                        'a 4}})
+      (report/observe-tests! {:test-count 3
+                              :test-ms {'b 3}})
+      (report/observe-tests! {:test-count 0}))
+    (is (= {:test-count 5
+            :slowest-test {:test 'a
+                           :ms 4}} @tests)))
+  (is (nil? (report/observe-tests! {:test-ms {'outside 99}}))))
+
+(deftest trace-compacts-only-definition-steps-at-or-below-one-second
+  (let [step {:jvm 2
+              :kind :mutant
+              :def "f"
+              :ms 1000
+              :start-ms 3
+              :test-count 2
+              :slowest-test {:test 'a
+                             :ms 4}}
+        trace (-> {} (report/add-trace-step step)
+                  (report/add-trace-step (assoc step :ms 0 :slowest-test {:test 'b
+                                                                          :ms 9}))
+                  (report/add-trace-step (assoc step :ms 1001))
+                  (report/add-trace-step (assoc step :kind :plan-check :ms 1))
+                  (report/add-trace-step (assoc step :jvm 3 :ms 2))
+                  (report/add-trace-step (dissoc (assoc step :kind :baseline :ms 0) :def)))]
+    (is (= [1001 0] (mapv :ms (:steps trace))))
+    (is (= {:count 2
+            :ms 1000
+            :test-count 4
+            :slowest-test {:test 'b
+                           :ms 9}}
+           (get-in trace [:small-steps [2 :mutant "f"]])))
+    (is (= 1 (get-in trace [:small-steps [2 :plan-check "f"] :count])))
+    (is (= 2 (get-in trace [:small-steps [3 :mutant "f"] :ms])))))
+
+(deftest trace-measures-results-and-errors-without-losing-observations
+  (let [trace (atom {})
+        origin (- (System/currentTimeMillis) 100)
+        result {:outcome :timeout
+                :stuck? true
+                :retried? true
+                :timeout-ms 5
+                :kind :subset}]
+    (is (= result (report/trace-step! trace origin {:kind :baseline}
+                                      #(do (report/observe-tests! {:test-ms {'a 3}}) result))))
+    (is (thrown-with-msg? Exception #"stop"
+                          (report/trace-step! trace origin {:kind :baseline}
+                                              #(do (report/observe-tests! {:test-ms {'b 7}})
+                                                   (throw (ex-info "stop" {}))))))
+    (let [[a b] (:steps @trace)]
+      (is (= {:kind :baseline
+              :jvm 1
+              :test-count 1
+              :slowest-test {:test 'a
+                             :ms 3}
+              :outcome :timeout
+              :stuck? true
+              :retried? true
+              :timeout-ms 5
+              :decision :subset}
+             (dissoc a :ms :start-ms)))
+      (is (= {:test 'b
+              :ms 7} (:slowest-test b)))
+      (is (every? #(and (integer? (:ms %)) (<= 0 (:ms %)) (<= 100 (:start-ms %))) [a b])))))
+
+(deftest trace-joins-compact-groups-once-and-keeps-step-order
+  (let [a {:steps [{:ms 1001}]
+           :small-steps {[1 :mutant "f"] {:count 2
+                                          :ms 4
+                                          :test-count 3
+                                          :slowest-test {:test 'a
+                                                         :ms 2}}}}
+        b {:steps [{:ms 2000}]
+           :small-steps {[1 :mutant "f"] {:count 1
+                                          :ms 5
+                                          :test-count 2
+                                          :slowest-test {:test 'b
+                                                         :ms 4}}}}
+        merged (report/merge-traces a b)]
+    (is (= [{:ms 1001} {:ms 2000}] (:steps merged)))
+    (is (= {:count 3
+            :ms 9
+            :test-count 5
+            :slowest-test {:test 'b
+                           :ms 4}}
+           (get-in merged [:small-steps [1 :mutant "f"]])))
+    (is (= a (report/merge-traces nil a)))
+    (is (= a (report/merge-traces a nil)))
+    (is (= {} (report/merge-traces nil nil)))))
+
+(deftest child-trace-shifts-the-clock-and-numbers-every-group
+  (let [trace {:steps [{:kind :baseline
+                        :jvm 1
+                        :start-ms 25
+                        :ms 50}]
+               :small-steps {[1 :mutant "f"] {:count 3
+                                              :ms 8}}}
+        result (report/child-trace trace 4 200 150 50)]
+    (is (= [{:kind :jvm-start
+             :jvm 4
+             :start-ms 150
+             :ms 50
+             :test-count 0}
+            {:kind :baseline
+             :jvm 4
+             :start-ms 225
+             :ms 50}] (:steps result)))
+    (is (= {[4 :mutant "f"] {:count 3
+                             :ms 8}} (:small-steps result)))
+    (is (= {:steps [{:kind :jvm-start
+                     :jvm 2
+                     :start-ms 0
+                     :ms 3
+                     :test-count 0}]
+            :small-steps {}}
+           (report/child-trace nil 2 3 0 3)))))
+
+(deftest attempt-times-follow-identities-and-leave-outcomes-alone
+  (let [first-run {:mutants [{:id "a"
+                              :ms 4
+                              :outcome :killed} {:id "b"
+                                                 :outcome :killed}]
+                   :plan-ms {"f" 3}
+                   :plan-stages {"f" [{:ms 3}]}
+                   :trace {:steps [{:ms 4}]}}
+        second-run {:mutants [{:id "c"
+                               :ms 6
+                               :outcome :survived} {:id "a"
+                                                    :outcome :killed} {:id "b"
+                                                                       :outcome :killed}]
+                    :plan-ms {"f" 5
+                              "g" 7}
+                    :plan-stages {"f" [{:ms 5}]
+                                  "g" [{:ms 7}]}
+                    :trace {:steps [{:ms 6}]}}
+        third-run {:mutants [{:id "b"
+                              :outcome :killed} {:id "a"
+                                                 :ms 2
+                                                 :outcome :timeout} {:id "c"
+                                                                     :outcome :survived}]}]
+    (is (= {:mutants [{:id "b"
+                       :outcome :killed} {:id "a"
+                                          :ms 6
+                                          :outcome :timeout} {:id "c"
+                                                              :ms 6
+                                                              :outcome :survived}]
+            :plan-ms {"f" 8
+                      "g" 7}
+            :plan-stages {"f" [{:ms 3} {:ms 5}]
+                          "g" [{:ms 7}]}
+            :trace {:steps [{:ms 4} {:ms 6}]}}
+           (report/merge-run-times (report/merge-run-times first-run second-run) third-run)))
+    (is (= third-run (report/merge-run-times nil third-run)))
+    (is (= {} (report/merge-run-times nil {})))))
+
+(deftest trace-size-stays-small-with-many-short-steps
+  (let [steps (for [i (range 10000)]
+                {:jvm 1
+                 :kind :mutant
+                 :def (str "definition-" (mod i 100))
+                 :mutant (str "definition/" i)
+                 :start-ms (* i 12)
+                 :ms (if (zero? (mod i 100)) 1001 12)
+                 :test-count 2
+                 :slowest-test {:test 'example.core-test/a-long-test-name
+                                :ms 8}})
+        trace (reduce report/add-trace-step {} steps)
+        bytes #(alength (.getBytes (with-out-str (pprint/pprint %)) java.nio.charset.StandardCharsets/UTF_8))
+        step-bytes (/ (bytes (vec steps)) 10000.0)]
+    (is (= 100 (count (:steps trace))))
+    (is (= 99 (count (:small-steps trace))))
+    (is (= 9900 (reduce + (map :count (vals (:small-steps trace))))))
+    (is (< 180 step-bytes 350))
+    (is (< (bytes trace) 50000))))

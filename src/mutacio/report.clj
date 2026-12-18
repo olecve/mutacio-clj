@@ -7,6 +7,114 @@
    (java.time Duration Instant)
    (java.util Locale)))
 
+(def ^:dynamic *step-tests*
+  "Collect test observations for the current trace step."
+  nil)
+
+(defn slowest-test
+  "Return the slower observation, keeping the first on a tie."
+  [a b]
+  (if (> (:ms b -1) (:ms a -1)) b a))
+
+(def ^:dynamic *test-observer*
+  "Keep the current collector callable while its namespace is mutated."
+  nil)
+
+(defn- test-observer [tests]
+  (let [slower slowest-test]
+    (fn [{:keys [test-ms test-count]}]
+      (swap! tests
+             (fn [observed]
+               {:test-count (+ (:test-count observed 0) (or test-count (count test-ms)))
+                :slowest-test (reduce slower (:slowest-test observed)
+                                      (map (fn [[test ms]] {:test test
+                                                            :ms ms}) (sort-by (comp str key) test-ms)))})))))
+
+(defn observe-tests!
+  "Add a test run's observations to the current step."
+  [run]
+  (when *step-tests*
+    ((test-observer *step-tests*) run)))
+
+(def ^:private trace-detail-ms
+  "Keep individual definition steps only above this time."
+  1000)
+
+(defn add-trace-step
+  "Keep a slow step, or fold a short definition step into its JVM and kind."
+  [trace {:keys [jvm kind def ms]
+          :as step}]
+  (if (or (nil? def) (> ms trace-detail-ms))
+    (update trace :steps (fnil conj []) step)
+    (update-in trace [:small-steps [jvm kind def]]
+               (fn [small]
+                 {:count (inc (:count small 0))
+                  :ms (+ (:ms small 0) ms)
+                  :test-count (+ (:test-count small 0) (:test-count step 0))
+                  :slowest-test (slowest-test (:slowest-test small) (:slowest-test step))}))))
+
+(defn trace-step!
+  "Measure a step and retain its tests even when it throws."
+  [trace origin entry f]
+  (let [started (System/currentTimeMillis)
+        clock (System/nanoTime)
+        tests (atom {:test-count 0})
+        observer (test-observer tests)
+        record-step add-trace-step
+        result (volatile! nil)]
+    (binding [*step-tests* tests
+              *test-observer* observer]
+      (try (vreset! result (f))
+           (finally
+             (swap! trace record-step
+                    (merge {:jvm 1
+                            :start-ms (- started origin)
+                            :ms (long (/ (- (System/nanoTime) clock) 1e6))}
+                           entry @tests
+                           (select-keys @result [:outcome :stuck? :retried? :timeout-ms])
+                           (when (:kind @result) {:decision (:kind @result)}))))))))
+
+(defn- merge-small-steps [p q]
+  {:count (+ (:count p) (:count q))
+   :ms (+ (:ms p) (:ms q))
+   :test-count (+ (:test-count p) (:test-count q))
+   :slowest-test (slowest-test (:slowest-test p) (:slowest-test q))})
+
+(defn merge-traces
+  "Join disjoint attempts in execution order."
+  [a b]
+  (cond-> {}
+    (or (:steps a) (:steps b)) (assoc :steps (into (vec (:steps a)) (:steps b)))
+    (or (:small-steps a) (:small-steps b)) (assoc :small-steps (merge-with merge-small-steps (:small-steps a) (:small-steps b)))))
+
+(defn child-trace
+  "Place a child's local trace on the command clock and number its JVM."
+  [trace jvm offset startup-start startup-ms]
+  (-> trace
+      (update :steps (fn [steps]
+                       (into [{:kind :jvm-start
+                               :jvm jvm
+                               :start-ms startup-start
+                               :ms startup-ms
+                               :test-count 0}]
+                             (map #(-> % (update :jvm + (dec jvm)) (update :start-ms + offset))) steps)))
+      (update :small-steps (fn [small]
+                             (into {} (map (fn [[[number kind def-name] value]] [[(+ number (dec jvm)) kind def-name] value])) small)))))
+
+(defn merge-run-times
+  "Carry current-run times into the last attempt without changing its outcomes."
+  [earlier latest]
+  (let [times (into {} (keep (fn [m] (when (:ms m) [(:id m) (:ms m)]))) (:mutants earlier))]
+    (cond-> latest
+      (seq times) (update :mutants (fn [mutants]
+                                     (mapv (fn [m]
+                                             (if-let [ms (get times (:id m))]
+                                               (update m :ms (fnil + 0) ms)
+                                               m)) mutants)))
+      (or (:plan-ms earlier) (:plan-ms latest)) (assoc :plan-ms (merge-with + (:plan-ms earlier) (:plan-ms latest)))
+      (or (:plan-stages earlier) (:plan-stages latest)) (assoc :plan-stages (merge-with into (:plan-stages earlier) (:plan-stages latest)))
+      (or (:trace earlier) (:trace latest)) (assoc :trace (merge-traces (:trace earlier) (:trace latest))))))
+
 (defn apply-command
   "Return the command that writes `mutant` of `target` into its file, as the reports show it, quoted for a shell."
   [target {:keys [row col from]}]
