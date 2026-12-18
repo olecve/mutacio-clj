@@ -546,8 +546,9 @@ The runner's pull request workflow, `.github/workflows/pr-mutation.yml`, uses `-
 lines check within its 60-minute limit. The nightly omits the option and keeps the full check as a safety net for calls
 that test selection missed.
 
-The runner checks its own code this way each night. Its workflow, `.github/workflows/nightly.yml`, also skips a night
-when `main` did not change and writes a table of the survivors and times to the job summary.
+The runner checks its own code each night in `.github/workflows/nightly.yml`. It skips a night when `main` did not
+change. It runs one job per target in parallel, each with a 2-hour limit. A summary job merges the reports and writes a
+table of the survivors and times. It also lists targets that wrote no report.
 
 ## Skip a harmless planted bug
 

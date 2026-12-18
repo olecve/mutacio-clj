@@ -83,10 +83,11 @@ With no target, `clojure -M:test:mutate --fresh` runs it on all of our code unde
 `run`, `cache`, `guard` and `git` have `:mutate/skip` in their `ns` forms, so it leaves them out.
 
 The workflow "Nightly mutation check" (`.github/workflows/nightly.yml`) runs this full check each night on `main`, when
-`main` changed since its last successful run, and on a manual start. Its job summary lists each target, the survivors
-and the slowest definitions. The artifact `nightly-reports` keeps the EDN and HTML reports for 30 days. The job fails on
-a survivor or an early stop, so GitHub sends a mail. GitHub turns the schedule off after 60 days with no activity in the
-repository; turn it on again on the Actions page.
+`main` changed since its last successful run, and on a manual start. It runs one job per target in parallel, each with a
+2-hour limit. A summary job merges the reports and lists each target, the survivors and the slowest definitions. It also
+lists targets that wrote no report. The artifact `nightly-reports` keeps the EDN and HTML reports for 30 days. A
+target's job fails on a survivor or an early stop, so GitHub sends a mail. GitHub turns the schedule off after 60 days
+with no activity in the repository; turn it on again on the Actions page.
 
 A mutant counts as killed when any test fails. The report lists, under "Killed only by the tests of other namespaces",
 each mutant that only an end-to-end test in `main_test` or `html_test` kills, not the namespace's own test file. Give
@@ -139,3 +140,6 @@ step, such as a check, a retry or a new JVM, records its time the same way. When
 A git tag is the release; there is no Clojars release yet (MC-0019). The README's install snippet pins the tag and its
 commit. Tag the last code commit of a PR before merging, pin the README to it in a README-only commit after it, and
 merge with `--merge`, so the pin is right when the PR lands.
+
+A release does not wait for the nightly. The pull request's mutation check of the changed lines is the gate. The nightly
+is the full safety net.

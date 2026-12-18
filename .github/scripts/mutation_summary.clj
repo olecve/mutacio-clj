@@ -1,5 +1,5 @@
 ;; Print the EDN report of a mutation run as Markdown for the GitHub job summary.
-;; Usage: clojure -M .github/scripts/mutation_summary.clj REPORT.edn [TITLE]
+;; Usage: clojure -M .github/scripts/mutation_summary.clj REPORT.edn... [TITLE]
 
 (require '[clojure.edn :as edn]
          '[clojure.string :as str])
@@ -60,11 +60,28 @@
        (sort-by (fn [[identity times]] [(- (+ (:plan-check times 0) (:mutant times 0))) (str identity)]))
        (take 10)))
 
-(let [report (edn/read-string (slurp (first *command-line-args*)))
+(defn- report-targets [report]
+  (or (:targets report) [report]))
+
+(defn- merge-reports [reports]
+  (if (= 1 (count reports))
+    (first reports)
+    {:targets (vec (mapcat report-targets reports))
+     :totals (apply merge-with + (map :totals reports))
+     :exit (reduce max 0 (keep :exit reports))
+     :duration-ms (reduce max 0 (keep :duration-ms reports))
+     :partial? (boolean (some :partial? reports))
+     :targets-pending (vec (mapcat :targets-pending reports))
+     :report-prepare-ms (reduce + 0 (keep :report-prepare-ms reports))
+     :report-write-ms (reduce + 0 (keep :report-write-ms reports))}))
+
+(let [report-files (filter #(str/ends-with? % ".edn") *command-line-args*)
+      title (last (remove #(str/ends-with? % ".edn") *command-line-args*))
+      report (merge-reports (mapv #(edn/read-string (slurp %)) report-files))
       targets (or (:targets report) [report])
       totals (:totals report)
       gaps #{:survived :no-coverage}]
-  (println (str "## " (or (second *command-line-args*) "Mutation check") "\n"))
+  (println (str "## " (or title "Mutation check") "\n"))
   (when (:partial? report)
     (println (str "This run is partial. Targets still missing: "
                   (str/join ", " (map str (:targets-pending report))) ".\n")))
@@ -72,6 +89,8 @@
                 (:mutants totals 0) " mutants: " (:killed totals 0) " killed, " (:survived totals 0) " survived, "
                 (:no-coverage totals 0) " no coverage, " (:timeout totals 0) " timed out, "
                 (:unviable totals 0) " unviable.\n"))
+  (when (> (count report-files) 1)
+    (println (str (count report-files) " jobs ran in parallel; the time is the slowest job.\n")))
   (println (row ["Target" "Mutants" "Killed" "Survived" "No coverage" "Timed out" "Score" "Time" "Stopped"]))
   (println (row (repeat 9 "---")))
   (doseq [{:keys [target score duration-ms stopped]
