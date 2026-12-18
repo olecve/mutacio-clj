@@ -14,7 +14,10 @@
 (defn slowest-test
   "Return the slower observation, keeping the first on a tie."
   [a b]
-  (if (> (:ms b -1) (:ms a -1)) b a))
+  (cond
+    (nil? a) b
+    (nil? b) a
+    :else (if (> (:ms b) (:ms a)) b a)))
 
 (def ^:dynamic *test-observer*
   "Keep the current collector callable while its namespace is mutated."

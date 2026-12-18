@@ -659,6 +659,12 @@
                                                :ms 6})))
   (is (nil? (report/slowest-test nil nil))))
 
+(deftest trace-keeps-zero-millisecond-tests-when-the-other-observation-is-missing
+  (let [test {:test 'instant
+              :ms 0}]
+    (is (= test (report/slowest-test nil test)))
+    (is (= test (report/slowest-test test nil)))))
+
 (deftest trace-observations-count-runs-and-keep-the-slowest
   (let [tests (atom {})]
     (binding [report/*step-tests* tests]
@@ -697,6 +703,16 @@
            (get-in trace [:small-steps [2 :mutant "f"]])))
     (is (= 1 (get-in trace [:small-steps [2 :plan-check "f"] :count])))
     (is (= 2 (get-in trace [:small-steps [3 :mutant "f"] :ms])))))
+
+(deftest compact-trace-steps-without-tests-do-not-invent-test-runs
+  (let [step {:jvm 1
+              :kind :plan
+              :def "f"
+              :ms 1}
+        trace (-> {} (report/add-trace-step (assoc step :test-count 2))
+                  (report/add-trace-step step))]
+    (is (= 0 (get-in (report/add-trace-step {} step) [:small-steps [1 :plan "f"] :test-count])))
+    (is (= 2 (get-in trace [:small-steps [1 :plan "f"] :test-count])))))
 
 (deftest trace-measures-results-and-errors-without-losing-observations
   (let [trace (atom {})

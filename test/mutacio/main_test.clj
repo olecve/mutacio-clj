@@ -6198,6 +6198,44 @@
     (is (= 0 (get-in (@#'mutate/with-child-trace {:trace-origin-ms 100} options 200 300)
                      [:trace :steps 0 :ms])))))
 
+(deftest children-without-traces-still-reserve-distinct-jvm-numbers
+  (let [options {:trace-jvm-counter (atom 1)}
+        crashed (@#'mutate/with-child-trace {} options 100 150)
+        next-child (@#'mutate/with-child-trace {} options 200 250)]
+    (is (= [2 3] (mapv #(get-in % [:trace :steps 0 :jvm]) [crashed next-child])))))
+
+(deftest child-traces-without-a-shared-counter-start-after-the-parent-jvm
+  (is (= 2 (get-in (@#'mutate/with-child-trace {} {} 100 150) [:trace :steps 0 :jvm]))))
+
+(deftest plain-handoff-traces-distinguish-the-parent-and-child-jvms
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [file (io/file dir "target.clj")
+            trace {:steps [{:kind :mutant
+                            :jvm 1
+                            :start-ms 0
+                            :ms 1}]}
+            written (atom nil)]
+        (spit file "(ns a)")
+        (with-redefs [mutate/source-file (constantly file)
+                      mutate/load-namespaces (constantly {})
+                      mutate/prepare-source (constantly {})
+                      cache/project-cache (constantly nil)
+                      mutate/mutate-source (fn [& _] {:totals (totals-of 1 1 0)
+                                                      :stop-reason :stuck
+                                                      :stuck-mutant "loop"
+                                                      :trace trace})
+                      mutate/run-child (fn [_ _ report-file]
+                                         (spit report-file (pr-str {:totals (totals-of 1 1 0)
+                                                                    :trace-origin-ms (System/currentTimeMillis)
+                                                                    :trace trace}))
+                                         {:exit 0})
+                      mutate/write-target-report (fn [summary _] (reset! written summary))]
+          (with-out-str
+            (is (= 0 (mutate/mutate '[a] [] {::mutate/folder-lock :held
+                                             :cache-dir (str dir)})))))
+        (is (= [1 2 2] (mapv :jvm (get-in @written [:trace :steps]))))))))
+
 (deftest stopped-handoffs-keep-the-prior-trace
   (let [prior {:steps [{:kind :baseline
                         :ms 10}]}
@@ -6493,6 +6531,25 @@
            (is (every? (fn [job] (seq (get-in job [:baseline-trace :trace :steps]))) jobs))
            (is (= #{1 2} (set (keep :worker steps))))
            (is (= 1 (count (remove :work? steps)))))))))
+
+(deftest baseline-job-failures-keep-the-failed-worker-trace
+  (let [trace {:origin-ms 100
+               :trace {:steps [{:kind :baseline
+                                :jvm 1
+                                :start-ms 0
+                                :ms 7}]}}
+        replies (assoc (successful-loop-replies) :baseline-job
+                       [[0 :job-started {:job-id 0}]
+                        [0 :job-completed {:job-id 0
+                                           :failure "test failed"
+                                           :baseline-trace trace}]])
+        failure (try (scripted-baseline {} replies) (catch Exception e e))]
+    (is (str/includes? (ex-message failure) "Baseline job 0 failed: test failed"))
+    (is (= [{:worker 1
+             :generation 1
+             :job-id 0
+             :baseline-trace trace}]
+           (:baseline-job-times (ex-data failure))))))
 
 (deftest missing-socket-stop-replies-keep-completed-worker-traces
   (let [trace {:origin-ms 100
