@@ -160,6 +160,17 @@ definition checks its own stages. A retry after expansion runs the whole selecte
 the rest. The EDN report keeps the total check time in `:plan-ms` and each stage's tests, time and decision in
 `:plan-stages`.
 
+To save a full test run for each mutant that no test reached in the baseline, add `--trust-coverage`. A mutant with an
+`:uncovered` plan is then reported as `:no-coverage` at once, without loading it or running a test. Without the option,
+the runner checks it with every test. A plan of `:every` still runs every test with the option. The flag also reaches
+per-target child JVMs and replacements after a stuck mutant.
+
+Test selection can miss a call, such as through a function value that a `def` captures at load time. Then this option
+reports no coverage for a mutant that a test would kill. That is a false alarm, never a false kill. The EDN report marks
+these mutants with `:tests-run? false` and records whole milliseconds near 0 in `:ms`. The console gives their count
+once per command; each page gives its target's count once. These outcomes are not cached for reuse, so a later run
+without the option checks them.
+
 The runner assumes that each `deftest` is isolated: it sets up what it needs and does not rely on state that another
 `deftest` changed. A test that passes only after another test can fail without the planted bug, which then counts as
 caught. Running the tests in a random order finds such tests. Until a suite is isolated, `-a` runs every test for each
@@ -521,6 +532,10 @@ jobs:
 - **A quiet repository:** GitHub turns a schedule off after 60 days with no activity in the repository. Turn it on again
   on the Actions page.
 
+The runner's pull request workflow, `.github/workflows/pr-mutation.yml`, uses `--trust-coverage` to keep the changed
+lines check within its 60-minute limit. The nightly omits the option and keeps the full check as a safety net for calls
+that test selection missed.
+
 The runner checks its own code this way each night. Its workflow, `.github/workflows/nightly.yml`, also skips a night
 when `main` did not change and writes a table of the survivors and times to the job summary.
 
@@ -595,7 +610,7 @@ report and the EDN file use the usual words, which also name the outcomes in the
 | body to nil     | body mutant (`:swap :body`)     | replace function body        | One planted bug for each arity of a function: its whole body becomes `nil`. `--apply` and skip markers name it `body`.                                      |
 | caught          | killed (`:killed`)              | killed, detected             | A test failed, or the changed code threw while it loaded.                                                                                                   |
 | not caught      | survived (`:survived`)          | survived, undetected, missed | Every test that ran passed.                                                                                                                                 |
-| never run       | no coverage (`:no-coverage`)    | no coverage, NoCoverage      | The baseline recorded no call of the changed function, and every test passed with the planted bug.                                                          |
+| never run       | no coverage (`:no-coverage`)    | no coverage, NoCoverage      | The baseline recorded no call of the changed function, and every test passed with the planted bug, or `--trust-coverage` skipped its tests.                 |
 | test gap        | survivor or no coverage         | survivor, undetected mutant  | A planted bug that is not caught or never run: a real bug of that shape could hide there.                                                                   |
 | may be harmless | (none)                          | equivalent mutant            | A change that may behave the same as the original in every case, so no test can catch it.                                                                   |
 | timed out       | timed out (`:timeout`)          | timeout                      | The tests ran past the time limit. Left out of the score. Stryker counts a timeout as detected; we do not.                                                  |

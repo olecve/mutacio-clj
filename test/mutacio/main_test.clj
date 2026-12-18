@@ -584,13 +584,13 @@
   (doseq [[option value] [[:test ['a-test]] [:test-dir ["spec"]] [:test-regex "-spec$"] [:src-dir ["lib"]] [:def ["f"]] [:since "main"] [:timeout 10] [:baseline-timeout 10] [:report "r.edn"]
                           [:html "r.html"] [:all-tests true] [:show-test-output true] [:jvm-per-target true] [:fresh true] [:iterate true]]]
     (is (= [(str "--apply and --restore run no tests, so they take no -t, --test-dir, --test-regex, --src-dir, -d, -s,"
-                 " --timeout, --baseline-timeout, --jobs, -r, --html, -a, --show-test-output, --jvm-per-target, --fresh or --iterate.")]
+                 " --timeout, --baseline-timeout, --jobs, --trust-coverage, -r, --html, -a, --show-test-output, --jvm-per-target, --fresh or --iterate.")]
            (mutate/usage-errors {:apply "3:8:>"
                                  option value}
                                 ['a]))
         (str option))
     (is (= [(str "--apply and --restore run no tests, so they take no -t, --test-dir, --test-regex, --src-dir, -d, -s,"
-                 " --timeout, --baseline-timeout, --jobs, -r, --html, -a, --show-test-output, --jvm-per-target, --fresh or --iterate.")]
+                 " --timeout, --baseline-timeout, --jobs, --trust-coverage, -r, --html, -a, --show-test-output, --jvm-per-target, --fresh or --iterate.")]
            (mutate/usage-errors {:restore true
                                  option value}
                                 []))
@@ -6096,3 +6096,114 @@
                                                                              :connection connection}] (fn []) {})]
     (is (seq (:baseline-stages result)))
     (is (every? nat-int? (vals (:baseline-stages result))))))
+
+(deftest trust-coverage-parses-and-reaches-both-command-paths
+  (is (str/includes? @#'mutate/usage "[--trust-coverage]"))
+  (let [parsed (cli/parse-opts ["--trust-coverage"] @#'mutate/cli-options)]
+    (is (nil? (:errors parsed)))
+    (is (true? (get-in parsed [:options :trust-coverage]))))
+  (is (not (:trust-coverage (:options (cli/parse-opts [] @#'mutate/cli-options)))))
+  (doseq [editing [{:apply "2:3:if"} {:restore true}]]
+    (is (str/includes? (str/join (mutate/usage-errors (assoc editing :trust-coverage true) '[app])) "--trust-coverage")))
+  (doseq [children? [false true]]
+    (let [received (atom nil) run (fn [_ _ options] (reset! received options) 0)]
+      (with-redefs [mutate/run-test-namespaces (constantly [])
+                    mutate/mutate run
+                    mutate/mutate-in-children (fn [_ targets tests options] (run targets tests options))]
+        (is (= 0 (:result (fixtures/capture-console
+                           #(mutate/run-cli (cond-> ["app" "--trust-coverage"] children? (conj "--jvm-per-target")) "unused.edn" nil))))))
+      (is (true? (:trust-coverage @received))))))
+
+(deftest trust-coverage-reaches-the-mutant-context
+  (fixtures/with-project "retry-timeout"
+    (fn []
+      (doseq [trust? [true false]]
+        (let [received (atom nil)]
+          (with-redefs [run/run-all (fn [context _] (reset! received context) {:results []})]
+            (run-target (fixtures/target-of "retry-timeout") {:trust-coverage trust?
+                                                              :timeout 1000}))
+          (is (= trust? (:trust-coverage @received))))))))
+
+(deftest trust-coverage-reaches-child-arguments-and-replacements
+  (is (= ["app" "--trust-coverage" "-r" "report.edn"]
+         (mutate/child-args 'app [] {:trust-coverage true} "report.edn")))
+  (is (= ["app" "-r" "report.edn"]
+         (mutate/child-args 'app [] {:trust-coverage false} "report.edn")))
+  (let [calls (atom [])
+        stuck {:totals (totals-of 1 1 0)
+               :stop-reason :stuck
+               :stuck-mutant "id"}
+        done {:totals (totals-of 2 2 0)}]
+    (with-redefs [mutate/mutate-in-child (fn [_ target tests options _]
+                                           (swap! calls conj (mutate/child-args target tests options "report.edn"))
+                                           (if (= 1 (count @calls)) stuck done))]
+      (@#'mutate/resume-target {} 'app [] {:trust-coverage true} true nil))
+    (is (= (repeat 2 ["app" "--trust-coverage" "-r" "report.edn"]) @calls))))
+
+(deftest finish-run-prints-one-coverage-note-across-targets-and-skips-child-output
+  (let [summaries [['a {:totals (totals-of 1 0 0)
+                        :mutants [{:tests-run? false}]}]
+                   ['b {:totals (totals-of 1 0 0)
+                        :mutants [{:tests-run? false}]}]]
+        note "2 mutants had no test that calls their function, so no test ran for them (--trust-coverage)."
+        finish (fn [child?] (with-out-str (@#'mutate/finish-run summaries nil (java.time.Instant/now) false 0 {} nil child?)))]
+    (is (= 1 (count (filter #{note} (str/split-lines (finish false))))))
+    (is (not (str/includes? (finish true) "--trust-coverage"))))
+  (is (not (str/includes? (with-out-str (@#'mutate/finish-run [['app {:totals (totals-of 0 0 0)}]] nil (java.time.Instant/now) true 0 {})) "--trust-coverage"))))
+
+(deftest target-report-defers-coverage-notes-until-the-command-ends
+  (fixtures/with-project "retry-timeout"
+    (fn []
+      (doseq [[options expected] [[{} nil] [{:defer-output? true} true] [{:in-child? true} true]]]
+        (let [received (atom :missing)]
+          (with-redefs [report/print-report (fn [_ options] (reset! received (:defer-coverage-note? options)))]
+            (run-target (fixtures/target-of "retry-timeout") (assoc options :timeout 1000)))
+          (is (= expected @received)))))))
+
+(deftest trust-coverage-marks-the-report-and-leaves-the-mutant-for-a-full-check
+  (fixtures/with-project "shared-coverage"
+    (fn []
+      (fixtures/with-temp-dir
+        (fn [dir]
+          (let [file (io/file dir "outcomes.edn")
+                options {:defs ["unused"]
+                         :timeout 1000
+                         :cache {:file file
+                                 :make-key #(cache/run-key {:test-nss '[mutacio.fixtures.target-test]})}}
+                source (fixtures/target-of "shared-coverage")
+                trusted (run-target source (assoc options :trust-coverage true))
+                full (run-target source options)]
+            (is (= 1 (count (:mutants trusted)) (count (:mutants full))))
+            (is (= [false] (map :tests-run? (:mutants trusted))))
+            (is (= [:no-coverage] (map :outcome (:mutants trusted))))
+            (is (nat-int? (:ms (first (:mutants trusted)))))
+            (is (not (contains? (first (:mutants full)) :tests-run?)))
+            (is (nat-int? (:ms (first (:mutants full)))))
+            (is (= [:no-coverage] (map :outcome (:mutants full))))))))))
+
+(deftest shared-jvm-command-prints-the-coverage-count-only-in-the-parent
+  (fixtures/with-project "shared-coverage"
+    (fn []
+      (doseq [child? [false true]]
+        (let [out (with-redefs [mutate/source-file (constantly (io/file "test-projects/shared-coverage/src/mutacio/fixtures/target.clj"))]
+                    (with-out-str
+                      (is (= 1 (mutate/mutate '[mutacio.fixtures.target] '[mutacio.fixtures.target-test]
+                                              {:defs ["unused"]
+                                               :timeout 1000
+                                               :trust-coverage true
+                                               :in-child? child?})))))]
+          (is (= (if child? 0 1) (count (re-seq #"1 mutant had no test that calls their function" out)))))))))
+
+(deftest per-target-command-prints-the-coverage-count-only-in-the-parent
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (doseq [child? [false true]]
+        (with-children {'app {:totals (assoc (totals-of 1 0 0) :no-coverage 1)
+                              :mutants [{:tests-run? false}]}}
+          (fn [_]
+            (let [out (with-out-str
+                        (is (= 1 (mutate/mutate-in-children {} '[app] []
+                                                            {:cache-dir (str dir)
+                                                             :trust-coverage true
+                                                             :in-child? child?}))))]
+              (is (= (if child? 0 1) (count (re-seq #"1 mutant had no test that calls their function" out)))))))))))

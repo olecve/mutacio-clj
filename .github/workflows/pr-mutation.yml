@@ -52,7 +52,7 @@ jobs:
         id: mutate
         run: |
           set +e
-          clojure -M:test:mutate --baseline-timeout 1200000 -s origin/main -r pr/run.edn --html pr/pages
+          clojure -M:test:mutate --trust-coverage --baseline-timeout 1200000 -s origin/main -r pr/run.edn --html pr/pages
           echo "exit=$?" >> "$GITHUB_OUTPUT"
 
       - name: Write the job summary

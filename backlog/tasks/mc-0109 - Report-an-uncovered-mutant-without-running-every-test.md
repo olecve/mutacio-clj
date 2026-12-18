@@ -5,7 +5,7 @@ status: Next
 labels: ["run", "cli"]
 dependencies: []
 created_date: "2026-12-16"
-updated_date: "2026-12-16"
+updated_date: "2026-12-18"
 references: []
 ---
 
@@ -36,10 +36,24 @@ reports `:no-coverage` for a mutant that a test would kill. That is a false alar
 
 ### Acceptance checks
 
-- [ ] With the option, a mutant of a definition that no test calls gets `:no-coverage` and starts no test.
-- [ ] Without the option, nothing changes.
-- [ ] A definition with the plan `:every` still runs every test with the option.
-- [ ] An outcome from a run with the option is not reused by a run without it.
-- [ ] The reference and the guide describe the option and its risk.
+- [x] With the option, a mutant of a definition that no test calls gets `:no-coverage` and starts no test.
+- [x] Without the option, nothing changes.
+- [x] A definition with the plan `:every` still runs every test with the option.
+- [x] An outcome from a run with the option is not reused by a run without it.
+- [x] The reference and the guide describe the option and its risk.
 
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation notes
+
+- Add `--trust-coverage` for `:uncovered` plans only. Keep the existing plan rules and ADR 0017 stages.
+- Skip mutant loading and tests. Mark the EDN result `:tests-run? false` and measure whole milliseconds.
+- Exclude these results from reusable cache outcomes. Keep the key, other outcomes and gap history unchanged.
+- Keep no coverage in the report and progress counts, also beside a cached kill of the same definition.
+- Print one count per command in the parent and one per target page.
+- Forward the flag through `child-args`, including replacements. Leave the restart functions unchanged.
+- Use the flag in the pull request workflow. Keep nightly's full check as the safety net.
+- Document missed calls and false alarms in the reference and guide.
+- The CI job summary shows the count beside the survivors, per target and in total.
+- Catch 30 hand-planted bugs with named fast tests.
+- The full suite passes: 1104 tests, 0 failures.

@@ -17,6 +17,57 @@
             (with-out-str (load-file ".github/scripts/mutation_summary.clj")))
           (finally (remove-ns script-ns)))))))
 
+(deftest survivors-show-how-many-mutants-ran-no-test-per-target-and-in-total
+  (let [output (summary-output {:targets [{:target 'app.core
+                                           :mutants [{:id "uncovered-1"
+                                                      :outcome :no-coverage
+                                                      :tests-run? false}
+                                                     {:id "uncovered-2"
+                                                      :outcome :no-coverage
+                                                      :tests-run? false}
+                                                     {:id "survivor"
+                                                      :outcome :survived
+                                                      :tests-run? true}]}
+                                          {:target 'app.util
+                                           :mutants [{:id "uncovered-3"
+                                                      :outcome :no-coverage
+                                                      :tests-run? false}]}
+                                          {:target 'app.tested
+                                           :mutants [{:id "tested"
+                                                      :outcome :no-coverage
+                                                      :tests-run? true}]}
+                                          {:target 'app.legacy
+                                           :mutants [{:id "legacy"
+                                                      :outcome :no-coverage}]}]})
+        survivors (second (str/split output #"### Survivors\n" 2))]
+    (is (str/includes? survivors "Total: 3 mutants had no test that calls their function, so no test ran for them."))
+    (is (str/includes? survivors "`app.core`: 2 mutants had no test that calls their function, so no test ran for them."))
+    (is (str/includes? survivors "`app.util`: 1 mutant had no test that calls their function, so no test ran for them."))
+    (is (= 3 (count (re-seq #"had no test that calls their function" output))))
+    (is (str/includes? output "- `app.core` `survivor`: survived"))
+    (is (str/includes? output "- `app.legacy` `legacy`: no-coverage"))))
+
+(deftest single-target-survivors-show-the-count-of-mutants-that-ran-no-test
+  (let [output (summary-output {:target 'app.core
+                                :mutants [{:id "uncovered"
+                                           :outcome :no-coverage
+                                           :tests-run? false}]})]
+    (is (str/includes? output "Total: 1 mutant had no test that calls their function, so no test ran for them."))
+    (is (str/includes? output "`app.core`: 1 mutant had no test that calls their function, so no test ran for them."))))
+
+(deftest survivors-omit-the-no-test-count-for-zero-and-older-reports
+  (doseq [mutants [[]
+                   [{:id "tested"
+                     :outcome :no-coverage
+                     :tests-run? true}]
+                   [{:id "legacy"
+                     :outcome :no-coverage}]]]
+    (let [output (summary-output {:target 'app.core
+                                  :mutants mutants})]
+      (is (str/includes? output "### Survivors"))
+      (is (not (str/includes? output "had no test")))
+      (is (not (str/includes? output "no test ran for them"))))))
+
 (deftest timing-table-counts-every-jvm-and-baseline
   (let [output (summary-output {:target 'app.core
                                 :duration-ms 20000

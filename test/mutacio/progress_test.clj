@@ -120,3 +120,17 @@
             "a  T   0/2 killed, 1 survived, 1 timed out  [3/3]"]
            (take 3 (str/split-lines (run-output results results))))
         "the timeout shows the tests reach a, after its first line ended")))
+
+(deftest coverage-only-results-stay-uncovered-after-a-cached-kill
+  (let [results [{:def "a"
+                  :outcome :no-coverage
+                  :tests-run? false}
+                 {:def "a"
+                  :outcome :no-coverage
+                  :tests-run? true}
+                 {:def "a"
+                  :outcome :no-coverage}]
+        reused [{:def "a"
+                 :outcome :failed}]]
+    (is (= "a  NNN  0/3 killed, 2 survived, 1 no coverage  [3/3]"
+           (first (str/split-lines (run-output results results reused)))))))
