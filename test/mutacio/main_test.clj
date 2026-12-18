@@ -1057,7 +1057,7 @@
                                   (is (nat-int? (get-in summary [:resource-locks :core-wait-ms])))
                                   (is (nat-int? (get-in summary [:resource-locks :machine-wait-ms])))
                                   (is (= 1 (get-in summary [:resource-locks :core-count])))
-                                  (is (= #{:report-write-ms :report-prepare-ms :definitions :not-mutated :loaded-once :const-defs :other-forms :unreached
+                                  (is (= #{:trace :trace-origin-ms :report-write-ms :report-prepare-ms :definitions :not-mutated :loaded-once :const-defs :other-forms :unreached
                                            :not-covered :note :tests-run :totals :score :covered-score :mutants :ignored
                                            :stopped :target :tests :since :exit :duration-ms :lock-ms :resource-locks :baseline-ms :test-namespace-ms
                                            :restarts :jvms :prepare-ms :load-ms :test-load-ms :plan-ms :plan-stages :baseline-reused? :baseline-stages :baseline-recording-stages :captured-functions}
@@ -1253,9 +1253,21 @@
                          (is (= 2 (mutate/mutate-in-children {} '[a b c e d f] '[a-test] {:cache-dir (str (io/file dir "cache"))}))))]
             (is (= '[a b c e d] (map (comp symbol first) @ran))
                 "f does not run after the file change of d")
-            (is (= (str "a ran\nb ran\nc ran\n"
-                        "The run of c stopped: its JVM ended with exit code 3 and wrote no report.\n"
-                        "e ran\nThe run of e stopped: its JVM ended with exit code 0 and wrote no report.\nd ran\n"
+            (is (= (str "a ran\n"
+                        "\n2 mutants: 1 killed, 1 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
+                        "Score n/a, covered score n/a.\n"
+                        "b ran\n\n1 mutants: 0 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
+                        "Score n/a, covered score n/a.\n\nStopped early: stuck\n"
+                        "c ran\nThe run of c stopped: its JVM ended with exit code 3 and wrote no report.\n"
+                        "\n0 mutants: 0 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
+                        "Score n/a, covered score n/a.\n"
+                        "\nStopped early: its JVM ended with exit code 3 and wrote no report\n"
+                        "e ran\nThe run of e stopped: its JVM ended with exit code 0 and wrote no report.\n"
+                        "\n0 mutants: 0 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
+                        "Score n/a, covered score n/a.\n"
+                        "\nStopped early: its JVM ended with exit code 0 and wrote no report\n"
+                        "d ran\n\n1 mutants: 1 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
+                        "Score n/a, covered score n/a.\n\nStopped early: changed files\n"
                         "\nTotals of 5 targets:\n"
                         "  a: 2 mutants: 1 killed, 1 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
                         "  b: 1 mutants: 0 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out. Stopped early.\n"
@@ -1297,7 +1309,10 @@
         (fn [_]
           (let [output (with-out-str
                          (is (= 2 (mutate/mutate-in-children {} '[a] '[a-test] {:cache-dir (str (io/file dir "cache"))}))))]
-            (is (= "a ran\nThe run of a stopped: its JVM ended with exit code 2 after it wrote its report.\n" output))))))))
+            (is (= (str "a ran\nThe run of a stopped: its JVM ended with exit code 2 after it wrote its report.\n"
+                        "\n1 mutants: 1 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
+                        "Score n/a, covered score n/a.\n"
+                        "\nStopped early: its JVM ended with exit code 2 after it wrote its report\n") output))))))))
 
 (deftest mutate-in-children-stops-when-it-cannot-delete-an-earlier-report
   (fixtures/with-temp-dir
@@ -1403,7 +1418,12 @@
                      (with-out-str
                        (is (= 2 (mutate/mutate-in-children (fake-child-jvm dir) '[slow stays] '[a-test] {:cache-dir (str (io/file dir "cache"))})))))]
         (is (= (str "wrote\n"
+                    "\n1 mutants: 1 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
+                    "Score n/a, covered score n/a.\n"
                     "wrote\nThe run of stays stopped: its JVM still ran 0.5 s after it wrote its report, so the run ended it.\n"
+                    "\n1 mutants: 1 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
+                    "Score n/a, covered score n/a.\n"
+                    "\nStopped early: its JVM still ran 0.5 s after it wrote its report, so the run ended it\n"
                     "\nTotals of 2 targets:\n"
                     "  slow: 1 mutants: 1 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
                     "  stays: 1 mutants: 1 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out. Stopped early.\n"
@@ -1441,7 +1461,9 @@
           (spit (io/file dir "release.txt") "")
           (is (deref copied 30000 false) "the copy ends once the process ends")
           (is (= (str "wrote\nA process that the child JVM started still holds its output, so the run goes on without the"
-                      " rest of it.\n")
+                      " rest of it.\n"
+                      "\n1 mutants: 1 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
+                      "Score n/a, covered score n/a.\n")
                  (str output))
               "what the process prints after the run went on does not come through"))))))
 
@@ -1450,7 +1472,9 @@
     (fn [dir]
       (let [jvm (update (fake-child-jvm dir) :jvm-options conj "-Dfile.encoding=ISO-8859-1" "-Dstdout.encoding=ISO-8859-1"
                         "-Dstderr.encoding=ISO-8859-1")]
-        (is (= #{"caf\u00e9" "na\u00efve" "r\u00e9sum\u00e9" "fa\u00e7ade" "wrote"}
+        (is (= #{"caf\u00e9" "na\u00efve" "r\u00e9sum\u00e9" "fa\u00e7ade" "wrote" ""
+                 "1 mutants: 1 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out."
+                 "Score n/a, covered score n/a."}
                (set (str/split-lines (with-out-str (mutate/mutate-in-children jvm '[accent] '[a-test] {:cache-dir (str (io/file dir "cache"))})))))
             "the output and the error, from Java and from Clojure, in any order")))))
 
@@ -1578,7 +1602,7 @@
 
 (defn- without-times [summary]
   (-> summary
-      (dissoc :duration-ms :lock-ms :jvms :baseline-ms :baseline-reused? :test-namespace-ms :plan-ms :plan-stages :prepare-ms :load-ms :test-load-ms :baseline-stages :baseline-recording-stages :captured-functions)
+      (dissoc :trace :trace-origin-ms :duration-ms :lock-ms :jvms :baseline-ms :baseline-reused? :test-namespace-ms :plan-ms :plan-stages :prepare-ms :load-ms :test-load-ms :baseline-stages :baseline-recording-stages :captured-functions)
       (update :mutants (partial mapv #(dissoc % :ms)))))
 
 (defn- without-progress [summary]
@@ -1808,7 +1832,8 @@
                 summary (edn/read-string (slurp (io/file dir "mutacio.fixtures.target.edn")))]
             (is (= 2 code) output)
             (is (= :stuck (:stop-reason summary)))
-            (is (str/includes? output "Stopped early:"))
+            (is (string? (:stopped summary)))
+            (is (not (str/includes? output "Stopped early:")))
             (is (not (.exists (io/file dir "mutacio.fixtures.other.edn"))))))))))
 
 (deftest last-mutant-of-last-target-finishes-the-run
@@ -4284,6 +4309,9 @@
         (doseq [key [:state-ms :dispatch-ms :merge-ms :worker-load-ms :jobs-ms :worker-stop-ms]] (is (contains? (:baseline-stages result) key)))
         (doseq [job (:baseline-job-times result)]
           (is (every? #(contains? job %) [:run-id :worker :generation :job-id :input-fingerprint :accepted-ms :work-ms :stages :recording-stages]))
+          (is (= :baseline (get-in job [:baseline-trace :trace :steps 0 :kind])))
+          (is (pos-int? (get-in job [:baseline-trace :trace :steps 0 :test-count])))
+          (is (map? (get-in job [:baseline-trace :trace :steps 0 :slowest-test])))
           (is (<= (:accepted-ms job) (:work-ms job))))))))
 
 (deftest every-load-and-main-snapshot-precede-job-work
@@ -4650,7 +4678,11 @@
                      (catch clojure.lang.ExceptionInfo e e))]
     (is (= {:mutacio.error/setup true
             :baseline-stages {:recording-ms 5}
-            :baseline-failed-work-ms 7} (ex-data failure)))
+            :baseline-failed-work-ms 7
+            :baseline-job-times [{:worker 1
+                                  :generation 1
+                                  :job-id 0
+                                  :baseline-trace nil}]} (ex-data failure)))
     (is (= {} (:records state)))))
 
 (deftest reply-at-the-deadline-is-too-late-even-when-present
@@ -5449,11 +5481,20 @@
                                                              :baseline-job [[:job-started {:job-id job-id}]
                                                                             [:job-completed {:job-id job-id
                                                                                              :work-ms 0
-                                                                                             :record (empty-loop-record)}]] []))
+                                                                                             :record (assoc (empty-loop-record) :baseline-trace {:origin-ms 100
+                                                                                                                                                 :trace {:steps [{:kind :baseline
+                                                                                                                                                                  :jvm 1
+                                                                                                                                                                  :start-ms 0
+                                                                                                                                                                  :ms 0
+                                                                                                                                                                  :test-count 0}]}})}]] []))
                                            (when (= :stop type) (swap! stops conj slot) (throw (ex-info (str "stop " slot) {}))))
                                          (receive! [_ _] (let [[type payload] (first @pending)] (swap! pending next) (when type (transport/message identity type payload)))))})) [1 2])]
-    (is (thrown-with-msg? clojure.lang.ExceptionInfo #"stop 1"
-                          (mutate/baseline-loop [] [] {::mutate/transport-wait-ms 50} workers (fn []) {})))
+    (let [failure (try (mutate/baseline-loop [] [] {::mutate/transport-wait-ms 50} workers (fn []) {})
+                       (catch Exception e e))
+          jobs (:baseline-job-times (ex-data failure))]
+      (is (= "stop 1" (ex-message failure)))
+      (is (= 2 (count jobs)))
+      (is (every? (fn [job] (= :baseline (get-in job [:baseline-trace :trace :steps 0 :kind]))) jobs)))
     (is (= [1 2] @stops))))
 
 (deftest coordinator-failure-names-unaccepted-jobs-and-keeps-zero-unmeasured-work
@@ -6154,7 +6195,7 @@
 (deftest target-report-defers-coverage-notes-until-the-command-ends
   (fixtures/with-project "retry-timeout"
     (fn []
-      (doseq [[options expected] [[{} nil] [{:defer-output? true} true] [{:in-child? true} true]]]
+      (doseq [[options expected] [[{} nil] [{:defer-output? true} :missing] [{:in-child? true} true]]]
         (let [received (atom :missing)]
           (with-redefs [report/print-report (fn [_ options] (reset! received (:defer-coverage-note? options)))]
             (run-target (fixtures/target-of "retry-timeout") (assoc options :timeout 1000)))
@@ -6207,3 +6248,606 @@
                                                              :trust-coverage true
                                                              :in-child? child?}))))]
               (is (= (if child? 0 1) (count (re-seq #"1 mutant had no test that calls their function" out)))))))))))
+
+(deftest resumed-target-retains-two-stuck-attempts-without-counting-reuse
+  (let [attempt (fn [id ms plan-ms]
+                  {:stop-reason :stuck
+                   :stuck-mutant id
+                   :stopped "stuck"
+                   :totals {}
+                   :mutants [{:id "a"
+                              :outcome :killed} {:id "b"
+                                                 :outcome :killed} {:id "c"
+                                                                    :outcome :survived}]
+                   :plan-ms {"f" plan-ms}
+                   :plan-stages {"f" [{:ms plan-ms}]}
+                   :trace {:steps [{:kind :mutant
+                                    :mutant id
+                                    :ms ms}]}
+                   :jvms [{:ms (+ ms plan-ms)
+                           :baseline-ms 0}]})
+        a (assoc-in (attempt "a" 7 3) [:mutants 0 :ms] 7)
+        b (assoc-in (attempt "b" 11 5) [:mutants 1 :ms] 11)
+        c (-> (attempt "c" 13 17) (dissoc :stopped :stop-reason :stuck-mutant)
+              (assoc-in [:mutants 2 :ms] 13))
+        children (atom [b c])]
+    (with-redefs [mutate/handoff-stop (fn [& _] nil)
+                  mutate/mutate-in-child (fn [& _] (let [next (first @children)] (swap! children rest) next))]
+      (let [summary (@#'mutate/resume-target {} 'app [] {} true a)]
+        (is (= [7 11 13] (mapv :ms (:mutants summary))))
+        (is (= [:killed :killed :survived] (mapv :outcome (:mutants summary))))
+        (is (= {"f" 25} (:plan-ms summary)))
+        (is (= [{:ms 3} {:ms 5} {:ms 17}] (get-in summary [:plan-stages "f"])))
+        (is (= ["a" "b" "c"] (mapv :mutant (get-in summary [:trace :steps]))))
+        (is (= 3 (count (:jvms summary))))
+        (is (empty? @children))))))
+
+(deftest child-traces-share-the-command-clock-across-targets
+  (let [options {:trace-origin-ms 1000
+                 :trace-jvm-counter (atom 1)}
+        child {:trace-origin-ms 1500
+               :trace {:steps [{:jvm 1
+                                :kind :mutant
+                                :start-ms 20
+                                :ms 3}]}}
+        a (@#'mutate/with-child-trace child options 1200 1700)
+        b (@#'mutate/with-child-trace (assoc child :trace-origin-ms 2500) options 2200 2700)
+        crashed (@#'mutate/with-child-trace {} options 3000 3200)]
+    (is (= [200 520] (mapv :start-ms (get-in a [:trace :steps]))))
+    (is (= [1200 1520] (mapv :start-ms (get-in b [:trace :steps]))))
+    (is (= [2 2] (mapv :jvm (get-in a [:trace :steps]))))
+    (is (= [3 3] (mapv :jvm (get-in b [:trace :steps]))))
+    (is (= [{:kind :jvm-start
+             :jvm 4
+             :start-ms 2000
+             :ms 200
+             :test-count 0}]
+           (get-in crashed [:trace :steps])))
+    (is (= 100 (:trace-origin-ms (@#'mutate/with-child-trace {} {} 100 150))))
+    (is (= 1000 (:trace-origin-ms a)))
+    (is (= 300 (get-in a [:trace :steps 0 :ms])))
+    (is (= 0 (get-in (@#'mutate/with-child-trace {:trace-origin-ms 100} options 200 300)
+                     [:trace :steps 0 :ms])))))
+
+(deftest children-without-traces-still-reserve-distinct-jvm-numbers
+  (let [options {:trace-jvm-counter (atom 1)}
+        crashed (@#'mutate/with-child-trace {} options 100 150)
+        next-child (@#'mutate/with-child-trace {} options 200 250)]
+    (is (= [2 3] (mapv #(get-in % [:trace :steps 0 :jvm]) [crashed next-child])))))
+
+(deftest child-traces-without-a-shared-counter-start-after-the-parent-jvm
+  (is (= 2 (get-in (@#'mutate/with-child-trace {} {} 100 150) [:trace :steps 0 :jvm]))))
+
+(deftest plain-handoff-traces-distinguish-the-parent-and-child-jvms
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [file (io/file dir "target.clj")
+            trace {:steps [{:kind :mutant
+                            :jvm 1
+                            :start-ms 0
+                            :ms 1}]}
+            written (atom nil)]
+        (spit file "(ns a)")
+        (with-redefs [mutate/source-file (constantly file)
+                      mutate/load-namespaces (constantly {})
+                      mutate/prepare-source (constantly {})
+                      cache/project-cache (constantly nil)
+                      mutate/mutate-source (fn [& _] {:totals (totals-of 1 1 0)
+                                                      :stop-reason :stuck
+                                                      :stuck-mutant "loop"
+                                                      :trace trace})
+                      mutate/run-child (fn [_ _ report-file]
+                                         (spit report-file (pr-str {:totals (totals-of 1 1 0)
+                                                                    :trace-origin-ms (System/currentTimeMillis)
+                                                                    :trace trace}))
+                                         {:exit 0})
+                      mutate/write-target-report (fn [summary _] (reset! written summary))]
+          (with-out-str
+            (is (= 0 (mutate/mutate '[a] [] {::mutate/folder-lock :held
+                                             :cache-dir (str dir)})))))
+        (is (= [1 2 2] (mapv :jvm (get-in @written [:trace :steps]))))))))
+
+(deftest stopped-handoffs-keep-the-prior-trace
+  (let [prior {:steps [{:kind :baseline
+                        :ms 10}]}
+        summary {:trace {:steps [{:kind :mutant
+                                  :ms 5}]}
+                 :totals {}
+                 :jvms [{:ms 5}]}]
+    (with-redefs [mutate/handoff-stop (fn [s & _] (assoc s :stop-reason :files-changed :exit 2))]
+      (let [result (@#'mutate/resume-target {} 'app [] {:prior-trace prior} true summary)]
+        (is (= :files-changed (:stop-reason result)))
+        (is (= [{:kind :baseline
+                 :ms 10} {:kind :mutant
+                          :ms 5}] (get-in result [:trace :steps])))))))
+
+(deftest baseline-traces-keep-current-tests-and-setup-errors
+  (with-redefs [mutate/shared-baseline* (fn [& _]
+                                          (report/observe-tests! {:test-ms {'a-test/check 4}})
+                                          {:baseline-ms 5})]
+    (let [result (@#'mutate/shared-baseline {} [] {:trace-origin-ms (System/currentTimeMillis)})]
+      (is (= {:test 'a-test/check
+              :ms 4} (get-in result [:trace :steps 0 :slowest-test])))
+      (is (= 1 (get-in result [:trace :steps 0 :test-count])))))
+  (with-redefs [mutate/shared-baseline* (fn [& _] (throw (ex-info "cancelled" {:reason :cancelled})))]
+    (let [failure (try (@#'mutate/shared-baseline {} [] {}) (catch Exception e e))]
+      (is (= :cancelled (:reason (ex-data failure))))
+      (is (= :baseline (get-in (ex-data failure) [:trace :steps 0 :kind])))
+      (with-redefs [mutate/write-target-report (fn [summary _]
+                                                 (is (= (:trace (ex-data failure)) (:trace summary))))]
+        (is (= 2 (:exit (@#'mutate/baseline-failure-report! failure 'app [] {}))))))))
+
+(deftest cached-runs-keep-no-trace-or-step-times-from-an-earlier-command
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (fixtures/with-project "plan-timing"
+        (fn []
+          (let [cache-file (io/file dir "cache.edn")
+                report-file (str (io/file dir "report.edn"))
+                [ran] (run-cached (fixtures/target-of "plan-timing") cache-file
+                                  (fixtures/tests-of "plan-timing") {:report report-file})
+                [cached] (run-cached (fixtures/target-of "plan-timing") cache-file
+                                     (fixtures/tests-of "plan-timing") {:report report-file})]
+            (is (seq (get-in ran [:trace :steps])))
+            (is (seq (get-in ran [:trace :small-steps])))
+            (is (= {} (:trace cached)))
+            (is (= {} (:trace (edn/read-string (slurp report-file))))))
+          (is (not (str/includes? (slurp (io/file dir "cache.edn")) ":trace"))))))))
+
+(deftest per-target-children-publish-traces-on-one-clock-with-distinct-jvms
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [folder (str (io/file root "reports"))]
+        (with-redefs [mutate/run-child (fn [_ args file]
+                                         (spit file (pr-str {:target (symbol (first args))
+                                                             :totals {}
+                                                             :trace-origin-ms (System/currentTimeMillis)
+                                                             :trace {:steps [{:jvm 1
+                                                                              :kind :mutant
+                                                                              :start-ms 10
+                                                                              :ms 1}]}}))
+                                         {:exit 0})]
+          (with-out-str (is (= 0 (mutate/mutate-in-children {:dir (str root)} '[a b] []
+                                                            {:report folder
+                                                             :cache-dir (str (io/file root "cache"))})))))
+        (let [a (edn/read-string (slurp (io/file folder "a.edn")))
+              b (edn/read-string (slurp (io/file folder "b.edn")))]
+          (is (= (:trace-origin-ms a) (:trace-origin-ms b)))
+          (is (= [2 2] (mapv :jvm (get-in a [:trace :steps]))))
+          (is (= [3 3] (mapv :jvm (get-in b [:trace :steps]))))
+          (is (<= (get-in a [:trace :steps 1 :start-ms]) (get-in b [:trace :steps 1 :start-ms]))))))))
+
+(deftest baseline-worker-traces-use-distinct-jvms-and-keep-job-clocks
+  (let [frame (fn [ms] {:origin-ms (+ 1000 ms)
+                        :trace {:steps [{:jvm 1
+                                         :kind :baseline
+                                         :start-ms 2
+                                         :ms 5
+                                         :test-count 1}]}})
+        options {:trace-jvm-counter (atom 1)}
+        result (@#'mutate/with-baseline-trace {:steps [{:kind :baseline
+                                                        :jvm 1
+                                                        :start-ms 0
+                                                        :ms 100}]}
+                                              {:baseline-job-times [{:worker 3
+                                                                     :generation 1
+                                                                     :id 0
+                                                                     :baseline-trace (frame 10)}
+                                                                    {:worker 3
+                                                                     :generation 1
+                                                                     :job-id 1
+                                                                     :baseline-trace (frame 20)}
+                                                                    {:worker 3
+                                                                     :generation 2
+                                                                     :id 2
+                                                                     :baseline-trace (frame 30)}]}
+                                              options 1000)]
+    (is (= [1 2 2 3] (mapv :jvm (:steps result))))
+    (is (= [0 12 22 32] (mapv :start-ms (:steps result))))
+    (is (= [0 1 2] (mapv :job (rest (:steps result)))))
+    (is (every? :work? (rest (:steps result))))
+    (is (= [3 3 3] (mapv :worker (rest (:steps result)))))
+    (is (= [1 1 2] (mapv :generation (rest (:steps result)))))
+    (is (= 3 @(:trace-jvm-counter options)))
+    (is (= {:steps []} (@#'mutate/with-baseline-trace {} {} {} 1000)))))
+
+(deftest baseline-job-traces-keep-both-completed-and-failed-work
+  (is (= [{:worker 2
+           :generation 1
+           :job-id 0
+           :baseline-trace {:origin-ms 10}}
+          {:worker 3
+           :generation 1
+           :job-id 1
+           :baseline-trace {:origin-ms 20}}]
+         (@#'mutate/baseline-job-traces [{:worker 2
+                                          :generation 1
+                                          :job-id 0
+                                          :record {:baseline-trace {:origin-ms 10}}}
+                                         {:worker 3
+                                          :generation 1
+                                          :job-id 1
+                                          :baseline-trace {:origin-ms 20}}]))))
+
+(deftest child-traces-reserve-numbers-for-their-baseline-workers
+  (let [options {:trace-origin-ms 100
+                 :trace-jvm-counter (atom 1)}
+        result (@#'mutate/with-child-trace
+                {:trace-origin-ms 200
+                 :trace {:steps [{:jvm 1
+                                  :start-ms 1} {:jvm 2
+                                                :start-ms 2
+                                                :work? true}]
+                         :small-steps {[3 :mutant "f"] {:ms 5}}}} options 150 300)
+        next-child (@#'mutate/with-child-trace {} options 300 400)]
+    (is (= [2 2 3] (mapv :jvm (get-in result [:trace :steps]))))
+    (is (= {[4 :mutant "f"] {:ms 5}} (get-in result [:trace :small-steps])))
+    (is (= 5 (get-in next-child [:trace :steps 0 :jvm])))))
+
+(deftest baseline-worker-starts-overlap-main-wall-time-and-share-their-job-number
+  (let [result (@#'mutate/with-baseline-trace
+                {:steps [{:jvm 1
+                          :kind :baseline
+                          :start-ms 0
+                          :ms 500}]}
+                {:baseline-worker-times [{:worker 1
+                                          :generation 1
+                                          :started-at-ms 1100
+                                          :ready-at-ms 1200}
+                                         {:worker 2
+                                          :generation 1}]
+                 :baseline-job-times [{:worker 1
+                                       :generation 1
+                                       :id 0
+                                       :baseline-trace {:origin-ms 1250
+                                                        :trace {:steps [{:jvm 1
+                                                                         :kind :baseline
+                                                                         :start-ms 5
+                                                                         :ms 20}]}}}]}
+                {} 1000)]
+    (is (= [{:jvm 1
+             :kind :baseline
+             :start-ms 0
+             :ms 500}
+            {:jvm 2
+             :kind :jvm-start
+             :worker 1
+             :generation 1
+             :start-ms 100
+             :ms 100
+             :test-count 0
+             :work? true}
+            {:jvm 2
+             :kind :baseline
+             :worker 1
+             :generation 1
+             :job 0
+             :start-ms 255
+             :ms 20
+             :work? true}]
+           (:steps result)))))
+
+(deftest baseline-worker-starts-never-report-negative-durations
+  (let [steps (:steps (@#'mutate/with-baseline-trace {}
+                                                     {:baseline-worker-times [{:worker 1
+                                                                               :generation 1
+                                                                               :started-at-ms 1100
+                                                                               :ready-at-ms 1000}
+                                                                              {:worker 2
+                                                                               :generation 1
+                                                                               :started-at-ms 1200}
+                                                                              {:worker 3
+                                                                               :generation 1
+                                                                               :ready-at-ms 1300}]}
+                                                     {} 1000))]
+    (is (= 1 (count steps)))
+    (is (= 0 (:ms (first steps))))))
+
+(deftest worker-load-replies-keep-startup-epochs
+  (let [state (assoc (coordinator-state) :phase :loading :loaded #{})
+        reply (transport/message (get-in state [:workers 1]) :loaded
+                                 {:load-ms 7
+                                  :started-at-ms 100
+                                  :ready-at-ms 150})]
+    (is (= {:load-ms 7
+            :started-at-ms 100
+            :ready-at-ms 150}
+           (get-in (mutate/baseline-state state reply) [:worker-times 1])))))
+
+(deftest baseline-work-errors-keep-completed-observations-and-original-details
+  (let [cause (ex-info "failed" {:reason :failed})
+        jobs [{:baseline-trace {:origin-ms 100}}]
+        failure (@#'mutate/baseline-work-failure cause {:baseline-job-times jobs}
+                                                 {:worker-times {2 {:started-at-ms 10
+                                                                    :ready-at-ms 20}}} [{:worker 2
+                                                                                         :generation 1}])]
+    (is (identical? cause (ex-cause failure)))
+    (is (= "failed" (ex-message failure)))
+    (is (= {:reason :failed
+            :baseline-job-times jobs
+            :baseline-worker-times [{:worker 2
+                                     :generation 1
+                                     :started-at-ms 10
+                                     :ready-at-ms 20}]}
+           (ex-data failure)))
+    (is (= [:original] (:baseline-job-times (ex-data (@#'mutate/baseline-work-failure
+                                                      (ex-info "failed" {:baseline-job-times [:original]})
+                                                      {:baseline-job-times jobs} {} [])))))))
+
+(deftest baseline-guard-errors-keep-completed-worker-traces
+  (with-loop-project
+    #(let [failure (try (mutate/in-jvm-baseline loop-targets loop-test-nss
+                                                {::mutate/baseline-guard-check! (fn [] (throw (ex-info "guard failed" {:reason :guard})))}
+                                                3 (fn []) {})
+                        (catch Exception e e))
+           jobs (:baseline-job-times (ex-data failure))]
+       (is (= :guard (:reason (ex-data failure))))
+       (is (= 3 (count jobs)))
+       (is (every? (fn [job] (= :baseline (get-in job [:baseline-trace :trace :steps 0 :kind]))) jobs)))))
+
+(deftest failed-child-baselines-keep-their-clock-in-the-saved-report
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [file (str (io/file root "failed.edn"))
+            failure (ex-info "baseline failed" {:trace {:steps [{:kind :baseline
+                                                                 :jvm 1
+                                                                 :start-ms 50
+                                                                 :ms 100}]}})]
+        (with-out-str (@#'mutate/baseline-failure-report! failure 'app [] {:report file
+                                                                           :trace-origin-ms 1500}))
+        (let [saved (edn/read-string (slurp file))
+              child (@#'mutate/with-child-trace saved {:trace-origin-ms 1000} 1200 2000)
+              steps (get-in child [:trace :steps])]
+          (is (= 1500 (:trace-origin-ms saved)))
+          (is (= [200 550] (mapv :start-ms steps)))
+          (is (= [300 100] (mapv :ms steps)))
+          (is (every? #(<= (+ (:start-ms %) (:ms %)) 1000) steps))
+          (is (= 400 (- 800 (reduce + (map :ms steps))))))))))
+
+(deftest socket-guard-errors-keep-completed-worker-traces
+  (with-loop-project
+    #(fixtures/with-temp-dir
+       (fn [root]
+         (let [baseline run/baseline
+               cleaned? (atom false)
+               options {:jobs 2
+                        :folder-lock :owned
+                        :guard-root (str root)}
+               failure (with-redefs [lock/with-resources (fn [_ f] (f {:resource-locks {}}))
+                                     socket-worker/with-workers
+                                     (fn [_ identities _ f]
+                                       (try
+                                         (f (mapv (fn [identity]
+                                                    (let [[main connection] (transport/queue-pair)
+                                                          state (atom {:phase :new
+                                                                       :identity identity})]
+                                                      {:identity identity
+                                                       :load-deadline-ns (+ (System/nanoTime) 2000000000)
+                                                       :connection (reify transport/Transport
+                                                                     (send! [_ message] (swap! state worker/step connection message))
+                                                                     (receive! [_ wait-ms] (transport/receive! main wait-ms)))})) identities))
+                                         (finally (reset! cleaned? true))))
+                                     run/baseline (fn [& args]
+                                                    (let [record (apply baseline args)]
+                                                      (spit (io/file root "changed.txt") "changed")
+                                                      record))]
+                         (try (@#'mutate/shared-baseline loop-targets loop-test-nss options)
+                              (catch Exception e e)))
+               jobs (:baseline-job-times (ex-data failure))
+               steps (get-in (ex-data failure) [:trace :steps])]
+           (is @cleaned?)
+           (is (str/includes? (ex-message failure) "baseline changed files"))
+           (is (str/includes? (ex-message failure) "changed.txt"))
+           (is (= 2 (count jobs)))
+           (is (every? (fn [job] (seq (get-in job [:baseline-trace :trace :steps]))) jobs))
+           (is (= #{1 2} (set (keep :worker steps))))
+           (is (= 1 (count (remove :work? steps)))))))))
+
+(deftest baseline-job-failures-keep-the-failed-worker-trace
+  (let [trace {:origin-ms 100
+               :trace {:steps [{:kind :baseline
+                                :jvm 1
+                                :start-ms 0
+                                :ms 7}]}}
+        replies (assoc (successful-loop-replies) :baseline-job
+                       [[0 :job-started {:job-id 0}]
+                        [0 :job-completed {:job-id 0
+                                           :failure "test failed"
+                                           :baseline-trace trace}]])
+        failure (try (scripted-baseline {} replies) (catch Exception e e))]
+    (is (str/includes? (ex-message failure) "Baseline job 0 failed: test failed"))
+    (is (= [{:worker 1
+             :generation 1
+             :job-id 0
+             :baseline-trace trace}]
+           (:baseline-job-times (ex-data failure))))))
+
+(deftest missing-socket-stop-replies-keep-completed-worker-traces
+  (let [trace {:origin-ms 100
+               :trace {:steps [{:kind :baseline
+                                :jvm 1
+                                :start-ms 0
+                                :ms 7}]}}
+        replies (-> (successful-loop-replies)
+                    (assoc :stop [])
+                    (assoc-in [:baseline-job 1 2 :record :baseline-trace] trace))
+        approved? (atom false)
+        failure (try (scripted-baseline {::process true
+                                         ::mutate/stop-wait-ms 10
+                                         ::mutate/baseline-guard-check! #(reset! approved? true)} replies)
+                     (catch Exception e e))
+        jobs (:baseline-job-times (ex-data failure))]
+    (is (str/includes? (ex-message failure) "missing during worker-stop-ms"))
+    (is (false? @approved?))
+    (is (= 1 (count jobs)))
+    (is (= trace (:baseline-trace (first jobs))))))
+
+(defn- summary-run-output [stops mode]
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (fixtures/with-project "middle-loop"
+        (fn []
+          (let [_ (fixtures/write! dir "target.clj" (fixtures/target-of "middle-loop"))
+                file (io/file dir "target.clj")
+                attempts (atom 0)
+                written (atom nil)
+                run-options {::mutate/folder-lock :held
+                             :defs ["before" "loop1" "loop2" "after"]}]
+            (with-redefs [mutate/source-file (constantly file)
+                          mutate/load-namespaces (constantly {})
+                          cache/project-cache (constantly nil)
+                          mutate/shared-baseline (constantly {})
+                          mutate/write-target-report (fn [summary _] (reset! written summary))
+                          run/run-all (fn [_ mutants]
+                                        (let [at (get stops (swap! attempts inc))
+                                              n (or at (count mutants))
+                                              caught-loops (set (vals (select-keys stops (range 1 (inc @attempts)))))
+                                              results (mapv (fn [i mutant]
+                                                              (if (contains? caught-loops (inc i))
+                                                                (assoc mutant :outcome :timeout :stuck? true)
+                                                                (assoc mutant :outcome :failed)))
+                                                            (range) (take n mutants))]
+                                          (cond-> {:results results
+                                                   :unreached (drop n mutants)}
+                                            at (assoc :results (update results (dec n) assoc :outcome :timeout :stuck? true)
+                                                      :stopped "its tests still run"
+                                                      :stop-reason :stuck
+                                                      :stuck-mutant (:id (nth mutants (dec n)))))))
+                          mutate/mutate-in-child (fn [_ target tests options _]
+                                                   (when (> @attempts 8)
+                                                     (throw (ex-info "Too many attempts." {})))
+                                                   (mutate/mutate [target] tests (assoc options :in-child? true))
+                                                   @written)]
+              (let [out (with-out-str
+                          (if (= :children mode)
+                            (mutate/mutate-in-children {} '[mutacio.fixtures.target] [] run-options)
+                            (mutate/mutate '[mutacio.fixtures.target] [] (assoc run-options :in-child? (= :child mode)))))]
+                {:out out
+                 :summary @written
+                 :attempts @attempts}))))))))
+
+(deftest resumed-runs-print-one-complete-summary
+  (doseq [mode [:plain :children]
+          stops [{1 2} {1 2,
+                        2 3}]]
+    (let [{:keys [out summary attempts]} (summary-run-output stops mode)]
+      (is (= (inc (count stops)) attempts))
+      (is (= 1 (count (re-seq #"(?m)^4 mutants:" out))) out)
+      (is (= 1 (count (re-seq #"(?m)^Score " out))) out)
+      (is (not (str/includes? out "Stopped early:")) out)
+      (is (= 4 (get-in summary [:totals :mutants])))
+      (is (= (count stops) (get-in summary [:totals :timeout])))
+      (is (= (count stops) (count (:restarts summary))))
+      (is (str/includes? out (str "The mutant at loop1/4:16/body->nil is stuck. Its loop counts as caught."
+                                  " Going on in a new JVM with 2 mutants left.\n")))
+      (is (= (count stops) (count (re-seq #"Going on in a new JVM" out))))
+      (when (= 2 (count stops))
+        (is (str/includes? out (str "The mutant at loop2/5:16/body->nil is stuck. Its loop counts as caught."
+                                    " Going on in a new JVM with 1 mutant left.\n")))))))
+
+(deftest a-child-leaves-the-console-summary-to-its-parent
+  (let [{:keys [out summary attempts]} (summary-run-output {1 2} :child)]
+    (is (= 1 attempts))
+    (is (= :stuck (:stop-reason summary)))
+    (is (not (str/includes? out "Score ")))
+    (is (not (str/includes? out "Stopped early:")))
+    (is (not (str/includes? out "Going on in a new JVM")))))
+
+(deftest no-progress-prints-one-summary-and-the-final-reason
+  (doseq [mode [:plain :children]]
+    (let [{:keys [out summary attempts]} (summary-run-output {1 2,
+                                                              2 2} mode)]
+      (is (= 2 attempts))
+      (is (= 1 (count (re-seq #"(?m)^Score " out))))
+      (is (= 1 (count (re-seq #"Stopped early: the run made no progress" out))))
+      (is (= 1 (count (re-seq #"Going on in a new JVM" out))))
+      (is (str/includes? (:stopped summary) "made no progress"))
+      (is (= 2 (:exit summary)))
+      (is (not (str/includes? out "reached the limit"))))))
+
+(deftest restart-limit-prints-a-summary-without-changing-the-edn-stop
+  (doseq [mode [:plain :children]]
+    (fixtures/with-temp-dir
+      (fn [dir]
+        (let [calls (atom 0)
+              stopped {:totals (totals-of 6 0 0)
+                       :stopped "its tests still run"
+                       :stop-reason :stuck
+                       :unreached [{:mutants 2} {:mutants 3}]}
+              next-summary (fn [& _]
+                             (when (> (swap! calls inc) 6)
+                               (throw (ex-info "Too many attempts." {})))
+                             (assoc stopped :stuck-mutant (str "loop" @calls)))
+              final (atom nil)
+              file (io/file dir "target.clj")
+              _ (spit file "(ns a)")
+              out (with-out-str
+                    (with-redefs [mutate/source-file (constantly file)
+                                  mutate/load-namespaces (constantly {})
+                                  mutate/prepare-source (constantly {})
+                                  mutate/mutate-source next-summary
+                                  mutate/mutate-in-child next-summary
+                                  mutate/write-target-report (fn [summary _] (reset! final summary))]
+                      (if (= :plain mode)
+                        (mutate/mutate '[a] [] {::mutate/folder-lock :held})
+                        (mutate/mutate-in-children {} '[a] [] {::mutate/folder-lock :held}))))]
+          (is (= 6 @calls))
+          (is (= 5 (count (:restarts @final))))
+          (is (= "its tests still run" (:stopped @final)))
+          (is (= 1 (count (re-seq #"(?m)^Score " out))))
+          (is (= 5 (count (re-seq #"Going on in a new JVM with 5 mutants left" out))))
+          (is (str/includes? out "Stopped early: its tests still run The run reached the limit of 5 new JVMs for this target.")))))))
+
+(deftest final-summary-keeps-its-context-and-console-options
+  (let [summary (with-meta {:stopped "EDN reason"} {:page-context {:target 'app.core
+                                                                   :since "main"
+                                                                   :source "one\ntwo"}
+                                                    ::mutate/console-stop "console reason"})
+        received (atom nil)]
+    (with-redefs [report/print-report (fn [summary options] (reset! received [summary options]))]
+      (@#'mutate/print-target-summary summary {:target 'wrong
+                                               :since "wrong"
+                                               :html "page.html"
+                                               :report "run.edn"})
+      (is (= [{:stopped "console reason"} {:target 'app.core
+                                           :since "main"
+                                           :source-lines ["one" "two"]
+                                           :html "page.html"
+                                           :report "run.edn"}] @received))
+      (@#'mutate/print-target-summary {:stopped "original"} {})
+      (is (= [{:stopped "original"} {:source-lines [""]}] @received))
+      (@#'mutate/print-target-summary {} {:target 'app.other})
+      (is (= [{:stopped nil} {:target 'app.other
+                              :source-lines [""]}] @received)))))
+
+(deftest final-stops-keep-their-summary-without-a-continuation-line
+  (doseq [stop [{:stop-reason :plan-stuck
+                 :stuck-mutant "plan"
+                 :stopped "a stuck plan"}
+                {:stop-reason :files-changed
+                 :stopped "changed file"}
+                {:stop-reason :stuck
+                 :stuck-mutant "mutant"
+                 :restore-error "restore failed"
+                 :stopped "restore failed"}]]
+    (with-children {'a (assoc stop :totals (totals-of 1 0 0))}
+      (fn [ran]
+        (let [out (with-out-str (mutate/mutate-in-children {} '[a] [] {::mutate/folder-lock :held}))]
+          (is (= 1 (count @ran)))
+          (is (= 1 (count (re-seq #"(?m)^Score " out))))
+          (is (str/includes? out (str "Stopped early: " (:stopped stop))))
+          (is (not (str/includes? out "Going on in a new JVM"))))))))
+
+(deftest continuation-counts-all-mutants-left-in-the-target
+  (doseq [[unreached words] [[[] "0 mutants"]
+                             [[{:mutants 1}] "1 mutant"]
+                             [[{:mutants 2} {:mutants 3}] "5 mutants"]]]
+    (with-redefs [mutate/mutate-in-child (fn [& _] {:totals (totals-of 1 1 0)})]
+      (is (= (str "The mutant at f/8:9/if->if-not is stuck. Its loop counts as caught."
+                  " Going on in a new JVM with " words " left.\n")
+             (with-out-str
+               (@#'mutate/resume-target {} 'a [] {} true
+                                        {:stopped "stuck"
+                                         :stop-reason :stuck
+                                         :stuck-mutant "f/8:9/if->if-not"
+                                         :unreached unreached})))))))

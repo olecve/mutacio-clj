@@ -291,3 +291,67 @@
     (is (str/includes? output "### Baseline workers (work)"))
     (is (str/includes? output "| Connect | Auth | Dump |"))
     (is (str/includes? output "| `app` | 2 |  |  |  |  |  |  | 17 ms | 3 ms | 9 ms |"))))
+
+(deftest summary-shows-plan-and-mutant-tests-and-unexplained-time
+  (let [text (summary-output {:target 'app
+                              :duration-ms 9000
+                              :prepare-ms 100
+                              :load-ms 200
+                              :test-load-ms 300
+                              :mutants [{:def "f"
+                                         :ms 99000}]
+                              :plan-ms {"f" 99000}
+                              :trace {:steps [{:jvm 1
+                                               :kind :jvm-start
+                                               :ms 500}
+                                              {:jvm 1
+                                               :kind :baseline
+                                               :ms 1000}
+                                              {:jvm 1
+                                               :kind :plan-check
+                                               :def "f"
+                                               :ms 2000
+                                               :slowest-test {:test 'a/check
+                                                              :ms 1500}}
+                                              {:jvm 2
+                                               :kind :mutant
+                                               :def "f"
+                                               :ms 3000
+                                               :slowest-test {:test 'b/check
+                                                              :ms 2500}}]
+                                      :small-steps {[2 :mutant "f"] {:count 3
+                                                                     :ms 900
+                                                                     :slowest-test {:test 'c/check
+                                                                                    :ms 300}}}}})]
+    (is (str/includes? text "| Definition | Plan checks | Slowest plan test | Mutants | Slowest mutant test |"))
+    (is (str/includes? text "| `app/f` | 2 s | `a/check` 2 s | 4 s | `b/check` 3 s |"))
+    (is (str/includes? text "Time no step or named phase explains:"))
+    (is (str/includes? text "- `app`: 1000 ms"))))
+
+(deftest summary-ranks-only-ten-definitions-across-targets-with-stable-ties
+  (let [text (summary-output {:targets [{:target 'a
+                                         :duration-ms 1
+                                         :trace {:small-steps {[1 :mutant "small"] {:count 1
+                                                                                    :ms 10}}}}
+                                        {:target 'b
+                                         :trace {:steps (mapv (fn [i] {:kind :plan-check
+                                                                       :def (str "f" i)
+                                                                       :ms (* 1000 i)}) (range 1 12))}}]})
+        rows (last (str/split text #"### Slowest definitions, plan checks and mutants"))]
+    (is (= 10 (count (re-seq #"\| `b/f" rows))))
+    (is (not (str/includes? rows "`b/f1`")))
+    (is (not (str/includes? rows "`a/small`")))
+    (is (< (str/index-of rows "`b/f11`") (str/index-of rows "`b/f10`")))
+    (is (str/includes? text "- `a`: 0 ms"))))
+
+(deftest summary-reads-old-definition-times-without-a-trace
+  (let [text (summary-output {:target 'app
+                              :duration-ms 100
+                              :mutants [{:def "f"
+                                         :ms 4} {:def "f"
+                                                 :ms 3} {:def "unused"}]
+                              :plan-ms {"f" 5
+                                        "g" 12}})]
+    (is (str/includes? text "| `app/f` | 5 ms |  | 7 ms |  |"))
+    (is (< (str/index-of text "`app/f`") (str/index-of text "`app/g`")))
+    (is (not (str/includes? text "Time no step or named phase explains:")))))

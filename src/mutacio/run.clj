@@ -9,6 +9,7 @@
    [mutacio.forms :as forms]
    [mutacio.guard :as guard]
    [mutacio.parser :as parser]
+   [mutacio.report :as report]
    [rewrite-clj.zip :as z])
   (:import
    (java.io ByteArrayOutputStream OutputStream PrintStream Writer)
@@ -277,6 +278,13 @@
   Leave nil for other runs."
   nil)
 
+(defn- observed-test-times
+  [completed starts now]
+  (reduce-kv (fn [times test clocks]
+               (if (seq clocks)
+                 (update times test (fnil + 0) (long (/ (- now (last clocks)) 1e6)))
+                 times)) completed starts))
+
 (defn run-tests
   "Run the test namespaces quietly in a thread of their own, and return {:outcome … :killed-by … :output … :thread …}.
 
@@ -307,6 +315,7 @@
          killed-by (atom nil)
          test-starts (atom {})
          test-ms (atom {})
+         test-count (atom 0)
          output (ByteArrayOutputStream.)
          stream (PrintStream. output true StandardCharsets/UTF_8)
          writer (output-writer stream)
@@ -322,7 +331,9 @@
                   (case type
                     :begin-test-ns (test-start! (ns-name (:ns event)))
                     :begin-test-var (let [test-sym (symbol (:var event))]
-                                      (when (empty? (get @test-starts test-sym)) (test-start! test-sym))
+                                      (when (empty? (get @test-starts test-sym))
+                                        (swap! test-count inc)
+                                        (test-start! test-sym))
                                       (swap! test-starts update test-sym conj (System/nanoTime)))
                     :end-test-var (let [test-sym (symbol (:var event))
                                         starts (get @test-starts test-sym)]
@@ -359,10 +370,13 @@
                (if (realized? result)
                  {:outcome @result
                   :killed-by @killed-by
-                  :test-ms @test-ms
+                  :test-count @test-count
+                  :test-ms (observed-test-times @test-ms @test-starts (System/nanoTime))
                   :output (.toString output StandardCharsets/UTF_8)}
                  (let [run {:outcome (if @failed :failed :timeout)
                             :killed-by @killed-by
+                            :test-count @test-count
+                            :test-ms (observed-test-times @test-ms @test-starts (System/nanoTime))
                             :output (.toString output StandardCharsets/UTF_8)
                             :thread thread
                             :watched watched
@@ -374,10 +388,16 @@
          (run-thread)
          (with-process-streams stream stream run-thread))))))
 
+(defn- observed-tests
+  [& args]
+  (let [result (apply run-tests args)]
+    ((or report/*test-observer* report/observe-tests!) result)
+    result))
+
 (defn- run-job [job timeout-ms watched-nss]
   (if (and (= :namespaces (:type job)) (seq (:namespaces job)))
-    (run-tests (:namespaces job) timeout-ms nil nil watched-nss)
-    (run-tests (:test-nss job) timeout-ms job nil watched-nss)))
+    (observed-tests (:namespaces job) timeout-ms nil nil watched-nss)
+    (observed-tests (:test-nss job) timeout-ms job nil watched-nss)))
 
 (defonce ^:private instrument-options
   (atom {}))
@@ -761,10 +781,10 @@
             prefix)))
       tests)))
 
-(defn- check-stage
+(defn- check-stage*
   [{:keys [target test-nss timeout-ms fixed-timeout? covered plan-ms plan-stages]} def-name tests]
   (let [{:keys [outcome ms]
-         :as run} (timed #(run-tests test-nss timeout-ms tests target))
+         :as run} (timed #(observed-tests test-nss timeout-ms tests target))
         baseline-ms (reduce + 0 (keep #(get-in covered [:test-ms %]) tests))
         checked (cond
                   (stuck? run) {:kind :stuck}
@@ -780,6 +800,15 @@
                                                          :ms ms
                                                          :kind (:kind checked)}))
     checked))
+
+(defn- check-stage
+  [{:keys [trace trace-origin-ms]
+    :as context} def-name tests]
+  (if trace
+    (report/trace-step! trace trace-origin-ms {:kind :plan-check
+                                               :def def-name}
+                        #(check-stage* context def-name tests))
+    (check-stage* context def-name tests)))
 
 (defn test-plan
   "Check the fast prefix of a definition's ordered tests before loading its first mutant.
@@ -868,24 +897,24 @@
   [{:keys [target test-nss]} own-ns tests timeout-ms]
   (if tests
     (if-let [own-tests (seq (filter #(= own-ns (ns-of-test %)) tests))]
-      (run-tests test-nss timeout-ms own-tests target)
+      (observed-tests test-nss timeout-ms own-tests target)
       {:outcome :passed})
-    (run-tests [own-ns] timeout-ms nil target test-nss)))
+    (observed-tests [own-ns] timeout-ms nil target test-nss)))
 
 (defn- run-stage
   [{:keys [target test-nss fixed-timeout?]} plan continuation]
-  (let [first-run (run-tests test-nss (:timeout-ms plan) (:tests plan) target)
+  (let [first-run (observed-tests test-nss (:timeout-ms plan) (:tests plan) target)
         continued? (and continuation (= :passed (:outcome first-run)))
         selected-plan (if continued? continuation plan)
-        selected-run (if continued? (run-tests test-nss (:timeout-ms continuation) (:tests continuation) target) first-run)
+        selected-run (if continued? (observed-tests test-nss (:timeout-ms continuation) (:tests continuation) target) first-run)
         first-stuck (stuck? selected-run)
         retry? (and (= :timeout (:outcome selected-run)) (not fixed-timeout?) (not first-stuck))
         retry-plan (if continuation (assoc continuation :tests (:retry-tests continuation)) plan)
         limit (if retry? (* 3 (:timeout-ms retry-plan)) (:timeout-ms selected-plan))
-        run (if retry? (run-tests test-nss limit (:tests retry-plan) target) selected-run)]
+        run (if retry? (observed-tests test-nss limit (:tests retry-plan) target) selected-run)]
     (assoc run :stuck? (if retry? (stuck? run) first-stuck) :retried? retry? :timeout-ms limit)))
 
-(defn- run-mutant-stage
+(defn- run-mutant-stage*
   "Apply a mutant, run the tests, restore the namespace, and return the mutant with its :outcome and :ms.
 
   The time runs from loading the mutant through restoring the original, rounded to whole milliseconds.
@@ -963,6 +992,16 @@
   [context plan mutant]
   (when (and (:trust-coverage context) (= :uncovered (:kind plan)))
     (timed #(assoc mutant :outcome :no-coverage :tests-run? false))))
+
+(defn- run-mutant-stage
+  [{:keys [trace trace-origin-ms]
+    :as context} mutant]
+  (if (and trace (not= :stuck (get-in context [:active-plan :kind])))
+    (report/trace-step! trace trace-origin-ms {:kind :mutant
+                                               :def (:def mutant)
+                                               :mutant (:id mutant)}
+                        #(run-mutant-stage* context mutant))
+    (run-mutant-stage* context mutant)))
 
 (defn- run-mutant
   [context mutant]

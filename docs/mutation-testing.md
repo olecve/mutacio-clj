@@ -158,7 +158,8 @@ the target. The first bug that needs the full plan replays the prefix after the 
 state. Later bugs run the remaining tests directly after a passing first stage. A survivor passes both stages. Each
 definition checks its own stages. A retry after expansion runs the whole selected plan so the prefix prepares state for
 the rest. The EDN report keeps the total check time in `:plan-ms` and each stage's tests, time and decision in
-`:plan-stages`.
+`:plan-stages`. These times and each mutant's time survive a restart in a new JVM. Reused outcomes from an earlier
+command have no time.
 
 To save a full test run for each mutant that no test reached in the baseline, add `--trust-coverage`. A mutant with an
 `:uncovered` plan is then reported as `:no-coverage` at once, without loading it or running a test. Without the option,
@@ -236,9 +237,11 @@ run finishes with exit 0 when there are no gaps, or 1 when there are gaps. Its t
 JVM exits. When other bugs are left, a stuck bug costs a new JVM, which reuses the caught timeout and the other finished
 outcomes from the cache. Each target may start at most 5 new JVMs after stuck bugs. Tests that loop with no planted bug
 start no new JVM. If it still stops after that limit, its exit code is 2. The console says how many new JVMs each target
-started and names the bugs. The target report keeps their ids in `:restarts`. A failed restore starts no new JVM. If two
-JVMs get stuck on the same bug, the target stops with exit 2 and says the run made no progress, such as when the cache
-could not be written.
+started and names the bugs. Before each replacement, it names the stuck bug, says its loop counts as caught, and gives
+the number of bugs left in that target. It prints one full summary per target at the end, with all finished outcomes. A
+target that really stops keeps its summary and "Stopped early" with the reason. The target report keeps the same fields,
+including the replacement ids in `:restarts`. A failed restore starts no new JVM. If two JVMs get stuck on the same bug,
+the target stops with exit 2 and says the run made no progress, such as when the cache could not be written.
 
 With no `-t`, the run loads every test namespace under `test/`; `-t` names them instead. The run exits 1 when there is a
 test gap; the [reference](reference.md#exit-codes) lists every exit code. Every option, what is not mutated, and when
@@ -341,9 +344,13 @@ not matter for this comparison. It tags each gap that the last run also had as n
 page, also after you edit other functions, and counts the gaps closed since:
 
 ```text
-Since the last run: 1 gap closed, 0 new, 3 still open.
+Since the last run: 1 gap closed, 0 new, 3 still open, 7 open now were not run last time.
   Closed: holds-focus?/490:43/remove->filter
 ```
+
+"New" counts bugs that ran last time without a gap and are open now. "Still open" counts bugs open in both runs. "7 open
+now were not run last time" means those seven bugs have no earlier outcome to compare. The console and the page use the
+same words. The EDN fields stay the same.
 
 If the tests or `-a` differ, the console and the page say "Not compared with the last run: it ran other tests." No gap
 is tagged new or still open, and none is listed as closed. The EDN report records
@@ -525,8 +532,11 @@ jobs:
 - **Each run starts fresh.** CI keeps no `.mutate-cache/` between runs, so every mutant and the baseline run again.
 - **Where to look:** a failed run sends GitHub's mail. The log lists the survivors of each target, and the artifact
   `mutation-reports` holds `run.edn` and a page for each target.
-- **The time:** `run.edn` has `:duration-ms`, `:baseline-ms` and `:jvms` for each target, so a slower run shows where
-  its time went. See [the reference](reference.md) for every key.
+- **The time:** `run.edn` keeps each JVM's plan and mutant times. Its `:trace` names each slow execution's JVM, start,
+  elapsed time and slowest test. Steps over one second stay individual; shorter steps keep counts and totals per
+  definition, kind and JVM. Worker baseline work stays separate from elapsed wall time. The job summary lists the ten
+  slowest definitions, with plan checks and mutants apart, their slowest tests and the time no step or named phase
+  explains. See [the reference](reference.md) for every key.
 - **A long run:** raise `timeout-minutes`. A target that stops early, such as after a file change, makes the job fail
   with exit 2.
 - **A quiet repository:** GitHub turns a schedule off after 60 days with no activity in the repository. Turn it on again

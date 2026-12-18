@@ -473,7 +473,7 @@
     [:p {:class "lead"}
      (report/progress-sentence progress)
      (if (seq closed)
-       (list ": " (interpose ", " (map (fn [id] [:code id]) closed)) ".")
+       (list ". Closed: " (interpose ", " (map (fn [id] [:code id]) closed)) ".")
        ".")]))
 
 (defn- header [{:keys [target file test-nss since]} {:keys [totals score stopped unreached note ignored progress mutants]} cards]
