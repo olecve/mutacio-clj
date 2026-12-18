@@ -6,7 +6,7 @@ labels: ["run", "cli"]
 dependencies: []
 created_date: "2026-12-16"
 updated_date: "2026-12-18"
-references: ["https://github.com/olecve/mutacio-clj/pull/67", "https://github.com/olecve/mutacio-clj/pull/67"]
+references: ["https://github.com/olecve/mutacio-clj/pull/67"]
 ---
 
 ## Description

@@ -7,7 +7,7 @@ priority: medium
 dependencies: []
 created_date: "2026-12-17"
 updated_date: "2026-12-18"
-references: ["https://github.com/olecve/mutacio-clj/pull/65", "https://github.com/olecve/mutacio-clj/pull/65"]
+references: ["https://github.com/olecve/mutacio-clj/pull/65"]
 ---
 
 ## Description
