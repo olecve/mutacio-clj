@@ -1,12 +1,12 @@
 ---
 id: MC-0114
 title: "Run the nightly check one job per target"
-status: Next
+status: Done
 labels: ["ci", "speed"]
 dependencies: []
 created_date: "2026-12-18"
 updated_date: "2026-12-18"
-references: []
+references: ["https://github.com/olecve/mutacio-clj/pull/68"]
 ---
 
 ## Description
