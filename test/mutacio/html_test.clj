@@ -467,7 +467,7 @@
         "each swap tagged")
     (is (str/includes? text "unused never run New since the last run"))
     (is (str/includes? text "label : 2 gaps, line 5 (new)"))
-    (is (str/includes? text "Since the last run: 1 gap closed, 2 new, 1 still open: label/7:8/first-&gt;last ."))))
+    (is (str/includes? text "Since the last run: 1 gap closed, 2 new, 1 still open. Closed: label/7:8/first-&gt;last ."))))
 
 (deftest page-tags-nothing-without-last-run
   (let [text (-> mutants summary page text-of)]
@@ -488,7 +488,7 @@
                                                           :new 0
                                                           :still-open 0
                                                           :not-run-before 3})))
-                       "Since the last run: 0 gaps closed, 0 new, 0 still open, 3 not run then."))
+                       "Since the last run: 0 gaps closed, 0 new, 0 still open, 3 open now were not run last time."))
     (is (str/includes? text "label : 1 gap, line 5 unused"))
     (is (not (str/includes? text "(new)")))
     (is (not (str/includes? text "never run New")))))

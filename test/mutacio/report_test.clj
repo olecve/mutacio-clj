@@ -624,7 +624,7 @@
                                               :new 0
                                               :still-open 1
                                               :not-run-before 2}})
-                       "Since the last run: 0 gaps closed, 0 new, 1 still open, 2 not run then.\n"))
+                       "Since the last run: 0 gaps closed, 0 new, 1 still open, 2 open now were not run last time.\n"))
     (is (not (str/includes? output "Closed:"))))
   (is (str/includes? (report-of {:progress {:closed ["f/1:1/when->when-not"]
                                             :new 0
@@ -642,3 +642,16 @@
 
 (deftest serial-test-times-allow-a-baseline-rounded-to-zero-milliseconds
   (is (= "" (with-out-str (report/print-test-times '{fast-test 0} 0)))))
+
+(deftest comparison-explains-one-and-several-gaps-not-run-last-time
+  (doseq [[n words] [[1 "1 open now was not run last time"] [7 "7 open now were not run last time"]]]
+    (is (= (str "Since the last run: 0 gaps closed, 0 new, 0 still open, " words)
+           (report/progress-sentence {:closed []
+                                      :new 0
+                                      :still-open 0
+                                      :not-run-before n}))))
+  (is (= "Since the last run: 0 gaps closed, 0 new, 0 still open"
+         (report/progress-sentence {:closed []
+                                    :new 0
+                                    :still-open 0
+                                    :not-run-before 0}))))

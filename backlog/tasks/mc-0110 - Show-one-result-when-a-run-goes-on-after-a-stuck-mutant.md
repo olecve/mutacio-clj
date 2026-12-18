@@ -6,7 +6,7 @@ labels: ["report", "run"]
 priority: medium
 dependencies: []
 created_date: "2026-12-17"
-updated_date: "2026-12-17"
+updated_date: "2026-12-18"
 references: []
 ---
 
@@ -44,13 +44,31 @@ The line that compares with the last run is also unclear: `0 new, 0 still open, 
 
 ### Acceptance checks
 
-- [ ] A run with one stuck mutant, and one with two, print one summary each, and it covers all mutants.
-- [ ] The line for each stuck mutant names its place and says that the run goes on.
-- [ ] A run that stops at the restart limit or makes no progress prints its summary and the reason.
-- [ ] The new wording of the comparison is the same in the console, the page and the reference.
+- [x] A run with one stuck mutant, and one with two, print one summary each, and it covers all mutants.
+- [x] The line for each stuck mutant names its place and says that the run goes on.
+- [x] A run that stops at the restart limit or makes no progress prints its summary and the reason.
+- [x] The new wording of the comparison is the same in the console, the page and the reference.
 
 ### Origin
 
 Feedback on v0.1.8 from cljs-patrol, 2026-12-17.
 
 <!-- SECTION:DESCRIPTION:END -->
+
+## Implementation notes
+
+- The parent prints each target's final summary. A child leaves that printing to its parent.
+- The restart loop prints the stuck mutant id, the caught-loop note and the number left in that target.
+- Keep ADR 0016's limit of five replacements, no-progress rule and final restart line.
+- Keep the code's baseline reuse and timing paths. Move and rename no existing function.
+- Keep EDN unchanged. Store the extra console limit reason in metadata.
+- Reuse the comparison formatter already shared by the console and page. Explain every count in both guides.
+- Fast tests cover both paths with one and two stuck mutants, the limit and no progress. Fake child JVMs also prove
+  final stops, source context and remaining counts of zero, one and several.
+- Add no test that starts a process or thread.
+- Thirty-one chosen bugs each fail a named fast test. Every restore matches the saved source hashes.
+- The test-project run with two stuck mutants changes from three summaries to one, with the same four outcomes.
+- All three changed test namespaces pass. Formatting and lint pass.
+- The comparison line keeps "0 new, 3 still open" and only replaces "not run then", such as "7 open now were not run
+  last time".
+- The full suite passes: 1093 tests, 0 failures.

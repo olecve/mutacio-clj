@@ -1253,9 +1253,21 @@
                          (is (= 2 (mutate/mutate-in-children {} '[a b c e d f] '[a-test] {:cache-dir (str (io/file dir "cache"))}))))]
             (is (= '[a b c e d] (map (comp symbol first) @ran))
                 "f does not run after the file change of d")
-            (is (= (str "a ran\nb ran\nc ran\n"
-                        "The run of c stopped: its JVM ended with exit code 3 and wrote no report.\n"
-                        "e ran\nThe run of e stopped: its JVM ended with exit code 0 and wrote no report.\nd ran\n"
+            (is (= (str "a ran\n"
+                        "\n2 mutants: 1 killed, 1 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
+                        "Score n/a, covered score n/a.\n"
+                        "b ran\n\n1 mutants: 0 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
+                        "Score n/a, covered score n/a.\n\nStopped early: stuck\n"
+                        "c ran\nThe run of c stopped: its JVM ended with exit code 3 and wrote no report.\n"
+                        "\n0 mutants: 0 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
+                        "Score n/a, covered score n/a.\n"
+                        "\nStopped early: its JVM ended with exit code 3 and wrote no report\n"
+                        "e ran\nThe run of e stopped: its JVM ended with exit code 0 and wrote no report.\n"
+                        "\n0 mutants: 0 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
+                        "Score n/a, covered score n/a.\n"
+                        "\nStopped early: its JVM ended with exit code 0 and wrote no report\n"
+                        "d ran\n\n1 mutants: 1 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
+                        "Score n/a, covered score n/a.\n\nStopped early: changed files\n"
                         "\nTotals of 5 targets:\n"
                         "  a: 2 mutants: 1 killed, 1 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
                         "  b: 1 mutants: 0 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out. Stopped early.\n"
@@ -1297,7 +1309,10 @@
         (fn [_]
           (let [output (with-out-str
                          (is (= 2 (mutate/mutate-in-children {} '[a] '[a-test] {:cache-dir (str (io/file dir "cache"))}))))]
-            (is (= "a ran\nThe run of a stopped: its JVM ended with exit code 2 after it wrote its report.\n" output))))))))
+            (is (= (str "a ran\nThe run of a stopped: its JVM ended with exit code 2 after it wrote its report.\n"
+                        "\n1 mutants: 1 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
+                        "Score n/a, covered score n/a.\n"
+                        "\nStopped early: its JVM ended with exit code 2 after it wrote its report\n") output))))))))
 
 (deftest mutate-in-children-stops-when-it-cannot-delete-an-earlier-report
   (fixtures/with-temp-dir
@@ -1403,7 +1418,12 @@
                      (with-out-str
                        (is (= 2 (mutate/mutate-in-children (fake-child-jvm dir) '[slow stays] '[a-test] {:cache-dir (str (io/file dir "cache"))})))))]
         (is (= (str "wrote\n"
+                    "\n1 mutants: 1 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
+                    "Score n/a, covered score n/a.\n"
                     "wrote\nThe run of stays stopped: its JVM still ran 0.5 s after it wrote its report, so the run ended it.\n"
+                    "\n1 mutants: 1 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
+                    "Score n/a, covered score n/a.\n"
+                    "\nStopped early: its JVM still ran 0.5 s after it wrote its report, so the run ended it\n"
                     "\nTotals of 2 targets:\n"
                     "  slow: 1 mutants: 1 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
                     "  stays: 1 mutants: 1 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out. Stopped early.\n"
@@ -1441,7 +1461,9 @@
           (spit (io/file dir "release.txt") "")
           (is (deref copied 30000 false) "the copy ends once the process ends")
           (is (= (str "wrote\nA process that the child JVM started still holds its output, so the run goes on without the"
-                      " rest of it.\n")
+                      " rest of it.\n"
+                      "\n1 mutants: 1 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
+                      "Score n/a, covered score n/a.\n")
                  (str output))
               "what the process prints after the run went on does not come through"))))))
 
@@ -1450,7 +1472,9 @@
     (fn [dir]
       (let [jvm (update (fake-child-jvm dir) :jvm-options conj "-Dfile.encoding=ISO-8859-1" "-Dstdout.encoding=ISO-8859-1"
                         "-Dstderr.encoding=ISO-8859-1")]
-        (is (= #{"caf\u00e9" "na\u00efve" "r\u00e9sum\u00e9" "fa\u00e7ade" "wrote"}
+        (is (= #{"caf\u00e9" "na\u00efve" "r\u00e9sum\u00e9" "fa\u00e7ade" "wrote" ""
+                 "1 mutants: 1 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out."
+                 "Score n/a, covered score n/a."}
                (set (str/split-lines (with-out-str (mutate/mutate-in-children jvm '[accent] '[a-test] {:cache-dir (str (io/file dir "cache"))})))))
             "the output and the error, from Java and from Clojure, in any order")))))
 
@@ -1808,7 +1832,8 @@
                 summary (edn/read-string (slurp (io/file dir "mutacio.fixtures.target.edn")))]
             (is (= 2 code) output)
             (is (= :stuck (:stop-reason summary)))
-            (is (str/includes? output "Stopped early:"))
+            (is (string? (:stopped summary)))
+            (is (not (str/includes? output "Stopped early:")))
             (is (not (.exists (io/file dir "mutacio.fixtures.other.edn"))))))))))
 
 (deftest last-mutant-of-last-target-finishes-the-run
@@ -6096,3 +6121,173 @@
                                                                              :connection connection}] (fn []) {})]
     (is (seq (:baseline-stages result)))
     (is (every? nat-int? (vals (:baseline-stages result))))))
+
+(defn- summary-run-output [stops mode]
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (fixtures/with-project "middle-loop"
+        (fn []
+          (let [_ (fixtures/write! dir "target.clj" (fixtures/target-of "middle-loop"))
+                file (io/file dir "target.clj")
+                attempts (atom 0)
+                written (atom nil)
+                run-options {::mutate/folder-lock :held
+                             :defs ["before" "loop1" "loop2" "after"]}]
+            (with-redefs [mutate/source-file (constantly file)
+                          mutate/load-namespaces (constantly {})
+                          cache/project-cache (constantly nil)
+                          mutate/shared-baseline (constantly {})
+                          mutate/write-target-report (fn [summary _] (reset! written summary))
+                          run/run-all (fn [_ mutants]
+                                        (let [at (get stops (swap! attempts inc))
+                                              n (or at (count mutants))
+                                              caught-loops (set (vals (select-keys stops (range 1 (inc @attempts)))))
+                                              results (mapv (fn [i mutant]
+                                                              (if (contains? caught-loops (inc i))
+                                                                (assoc mutant :outcome :timeout :stuck? true)
+                                                                (assoc mutant :outcome :failed)))
+                                                            (range) (take n mutants))]
+                                          (cond-> {:results results
+                                                   :unreached (drop n mutants)}
+                                            at (assoc :results (update results (dec n) assoc :outcome :timeout :stuck? true)
+                                                      :stopped "its tests still run"
+                                                      :stop-reason :stuck
+                                                      :stuck-mutant (:id (nth mutants (dec n)))))))
+                          mutate/mutate-in-child (fn [_ target tests options _]
+                                                   (when (> @attempts 8)
+                                                     (throw (ex-info "Too many attempts." {})))
+                                                   (mutate/mutate [target] tests (assoc options :in-child? true))
+                                                   @written)]
+              (let [out (with-out-str
+                          (if (= :children mode)
+                            (mutate/mutate-in-children {} '[mutacio.fixtures.target] [] run-options)
+                            (mutate/mutate '[mutacio.fixtures.target] [] (assoc run-options :in-child? (= :child mode)))))]
+                {:out out
+                 :summary @written
+                 :attempts @attempts}))))))))
+
+(deftest resumed-runs-print-one-complete-summary
+  (doseq [mode [:plain :children]
+          stops [{1 2} {1 2,
+                        2 3}]]
+    (let [{:keys [out summary attempts]} (summary-run-output stops mode)]
+      (is (= (inc (count stops)) attempts))
+      (is (= 1 (count (re-seq #"(?m)^4 mutants:" out))) out)
+      (is (= 1 (count (re-seq #"(?m)^Score " out))) out)
+      (is (not (str/includes? out "Stopped early:")) out)
+      (is (= 4 (get-in summary [:totals :mutants])))
+      (is (= (count stops) (get-in summary [:totals :timeout])))
+      (is (= (count stops) (count (:restarts summary))))
+      (is (str/includes? out (str "The mutant at loop1/4:16/body->nil is stuck. Its loop counts as caught."
+                                  " Going on in a new JVM with 2 mutants left.\n")))
+      (is (= (count stops) (count (re-seq #"Going on in a new JVM" out))))
+      (when (= 2 (count stops))
+        (is (str/includes? out (str "The mutant at loop2/5:16/body->nil is stuck. Its loop counts as caught."
+                                    " Going on in a new JVM with 1 mutant left.\n")))))))
+
+(deftest a-child-leaves-the-console-summary-to-its-parent
+  (let [{:keys [out summary attempts]} (summary-run-output {1 2} :child)]
+    (is (= 1 attempts))
+    (is (= :stuck (:stop-reason summary)))
+    (is (not (str/includes? out "Score ")))
+    (is (not (str/includes? out "Stopped early:")))
+    (is (not (str/includes? out "Going on in a new JVM")))))
+
+(deftest no-progress-prints-one-summary-and-the-final-reason
+  (doseq [mode [:plain :children]]
+    (let [{:keys [out summary attempts]} (summary-run-output {1 2,
+                                                              2 2} mode)]
+      (is (= 2 attempts))
+      (is (= 1 (count (re-seq #"(?m)^Score " out))))
+      (is (= 1 (count (re-seq #"Stopped early: the run made no progress" out))))
+      (is (= 1 (count (re-seq #"Going on in a new JVM" out))))
+      (is (str/includes? (:stopped summary) "made no progress"))
+      (is (= 2 (:exit summary)))
+      (is (not (str/includes? out "reached the limit"))))))
+
+(deftest restart-limit-prints-a-summary-without-changing-the-edn-stop
+  (doseq [mode [:plain :children]]
+    (fixtures/with-temp-dir
+      (fn [dir]
+        (let [calls (atom 0)
+              stopped {:totals (totals-of 6 0 0)
+                       :stopped "its tests still run"
+                       :stop-reason :stuck
+                       :unreached [{:mutants 2} {:mutants 3}]}
+              next-summary (fn [& _]
+                             (when (> (swap! calls inc) 6)
+                               (throw (ex-info "Too many attempts." {})))
+                             (assoc stopped :stuck-mutant (str "loop" @calls)))
+              final (atom nil)
+              file (io/file dir "target.clj")
+              _ (spit file "(ns a)")
+              out (with-out-str
+                    (with-redefs [mutate/source-file (constantly file)
+                                  mutate/load-namespaces (constantly {})
+                                  mutate/prepare-source (constantly {})
+                                  mutate/mutate-source next-summary
+                                  mutate/mutate-in-child next-summary
+                                  mutate/write-target-report (fn [summary _] (reset! final summary))]
+                      (if (= :plain mode)
+                        (mutate/mutate '[a] [] {::mutate/folder-lock :held})
+                        (mutate/mutate-in-children {} '[a] [] {::mutate/folder-lock :held}))))]
+          (is (= 6 @calls))
+          (is (= 5 (count (:restarts @final))))
+          (is (= "its tests still run" (:stopped @final)))
+          (is (= 1 (count (re-seq #"(?m)^Score " out))))
+          (is (= 5 (count (re-seq #"Going on in a new JVM with 5 mutants left" out))))
+          (is (str/includes? out "Stopped early: its tests still run The run reached the limit of 5 new JVMs for this target.")))))))
+
+(deftest final-summary-keeps-its-context-and-console-options
+  (let [summary (with-meta {:stopped "EDN reason"} {:page-context {:target 'app.core
+                                                                   :since "main"
+                                                                   :source "one\ntwo"}
+                                                    ::mutate/console-stop "console reason"})
+        received (atom nil)]
+    (with-redefs [report/print-report (fn [summary options] (reset! received [summary options]))]
+      (@#'mutate/print-target-summary summary {:target 'wrong
+                                               :since "wrong"
+                                               :html "page.html"
+                                               :report "run.edn"})
+      (is (= [{:stopped "console reason"} {:target 'app.core
+                                           :since "main"
+                                           :source-lines ["one" "two"]
+                                           :html "page.html"
+                                           :report "run.edn"}] @received))
+      (@#'mutate/print-target-summary {:stopped "original"} {})
+      (is (= [{:stopped "original"} {:source-lines [""]}] @received))
+      (@#'mutate/print-target-summary {} {:target 'app.other})
+      (is (= [{:stopped nil} {:target 'app.other
+                              :source-lines [""]}] @received)))))
+
+(deftest final-stops-keep-their-summary-without-a-continuation-line
+  (doseq [stop [{:stop-reason :plan-stuck
+                 :stuck-mutant "plan"
+                 :stopped "a stuck plan"}
+                {:stop-reason :files-changed
+                 :stopped "changed file"}
+                {:stop-reason :stuck
+                 :stuck-mutant "mutant"
+                 :restore-error "restore failed"
+                 :stopped "restore failed"}]]
+    (with-children {'a (assoc stop :totals (totals-of 1 0 0))}
+      (fn [ran]
+        (let [out (with-out-str (mutate/mutate-in-children {} '[a] [] {::mutate/folder-lock :held}))]
+          (is (= 1 (count @ran)))
+          (is (= 1 (count (re-seq #"(?m)^Score " out))))
+          (is (str/includes? out (str "Stopped early: " (:stopped stop))))
+          (is (not (str/includes? out "Going on in a new JVM"))))))))
+
+(deftest continuation-counts-all-mutants-left-in-the-target
+  (doseq [[unreached words] [[[] "0 mutants"]
+                             [[{:mutants 1}] "1 mutant"]
+                             [[{:mutants 2} {:mutants 3}] "5 mutants"]]]
+    (with-redefs [mutate/mutate-in-child (fn [& _] {:totals (totals-of 1 1 0)})]
+      (is (= (str "The mutant at f/8:9/if->if-not is stuck. Its loop counts as caught."
+                  " Going on in a new JVM with " words " left.\n")
+             (with-out-str
+               (@#'mutate/resume-target {} 'a [] {} true
+                                        {:stopped "stuck"
+                                         :stop-reason :stuck
+                                         :stuck-mutant "f/8:9/if->if-not"
+                                         :unreached unreached})))))))
