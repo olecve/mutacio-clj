@@ -2741,6 +2741,46 @@
                                   a-test/two 1.9
                                   b-test/one 0.9}))))
 
+(deftest trust-coverage-skips-only-uncovered-mutants
+  (fixtures/with-project "retry-timeout"
+    (fn []
+      (doseq [[options kind expected calls]
+              [[{:trust-coverage true} :uncovered :no-coverage 0]
+               [{} :uncovered :no-coverage 1]
+               [{:trust-coverage false} :uncovered :no-coverage 1]
+               [{:trust-coverage true} :every :passed 1]
+               [{:trust-coverage true} :subset :passed 1]]]
+        (let [runs (atom [])
+              loads (atom 0)
+              load-text run/load-text
+              mutant (assoc (retry-mutant :body) :id "width/body")
+              context (retry-context (assoc options :plans (atom {"width" {:kind kind}})))
+              result (with-redefs [run/load-text (fn [& args] (swap! loads inc) (apply load-text args))]
+                       (with-redefs-fn {#'run/run-stage (fn [_ plan _]
+                                                          (swap! runs conj (:kind plan))
+                                                          {:outcome :passed
+                                                           :timeout-ms 1000})}
+                         #(first (:results (run/run-batch context [mutant])))))]
+          (is (= expected (:outcome result)) (str options kind))
+          (is (= (repeat calls kind) @runs))
+          (is (= (* 2 calls) @loads))
+          (is (= "width/body" (:id result)))
+          (is (nat-int? (:ms result)))
+          (if (zero? calls)
+            (do (is (false? (:tests-run? result)))
+                (is (< (:ms result) 1000)))
+            (is (not (contains? result :tests-run?)))))))))
+
+(deftest trust-coverage-records-the-measured-time
+  (let [calls (atom 0)]
+    (with-redefs-fn {#'run/timed (fn [f] (swap! calls inc) (assoc (f) :ms 42))}
+      #(is (= {:id "one"
+               :outcome :no-coverage
+               :tests-run? false
+               :ms 42}
+              (@#'run/uncovered-result {:trust-coverage true} {:kind :uncovered} {:id "one"}))))
+    (is (= 1 @calls))))
+
 (deftest trace-test-times-include-active-outer-calls-and-whole-milliseconds
   (is (= {'done 7
           'active 5

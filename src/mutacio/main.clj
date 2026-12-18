@@ -677,6 +677,7 @@
                  :timeout-ms timeout-ms
                  :fixed-timeout? (some? timeout)
                  :select? (not all-tests)
+                 :trust-coverage (:trust-coverage options)
                  :covered covered
                  :plans plans
                  :plan-ms plan-ms
@@ -736,7 +737,7 @@
                                                                     sort)
                                                    :since since}})]
     (when-not defer-output?
-      (print-target-summary summary options))
+      (print-target-summary summary (assoc options :defer-coverage-note? (:in-child? options))))
     (cache/finish! store (into {} (map (juxt (comp places :id) :outcome)) (:mutants summary)) report-plans)
     (let [summary (-> summary
                       (report/with-duration started)
@@ -816,7 +817,7 @@
 
 (defn- finish-run
   "Write the combined report when requested, print the totals, and return the run's exit code."
-  [summaries report started one-target? lock-ms resource-locks & [state]]
+  [summaries report started one-target? lock-ms resource-locks & [state in-child?]]
   (let [summary (combined-summary summaries started lock-ms resource-locks state)]
     (when report
       (output/write! report #(with-out-str (pprint/pprint summary)) state)
@@ -825,6 +826,8 @@
             :when (seq restarts)]
       (println (str target ": started " (counted (count restarts) "new JVM")
                     " after stuck mutants: " (str/join ", " restarts) ".")))
+    (when-not in-child?
+      (some-> (report/coverage-note (mapcat (comp :mutants second) summaries)) println))
     (when-not one-target?
       (print-totals summaries))
     (:exit summary)))
@@ -955,7 +958,7 @@
                                                                                            (run/test-vars-of test-nss))
                                                                           :since (:since options)})))
                                       _ (when-not (:in-child? options)
-                                          (print-target-summary summary job-options))
+                                          (print-target-summary summary (assoc job-options :defer-coverage-note? true)))
                                       done (conj done [target summary])
                                       _ (when-not one-target?
                                           (write-target-report summary (output/ready-options job-options false))
@@ -967,7 +970,7 @@
               (doseq [[_ summary] summaries]
                 (write-target-report summary (cond-> (:output-options (meta summary))
                                                (not one-target?) (output/ready-options true))))
-              (finish-run summaries combined-report started one-target? (:lock-ms options) (:resource-locks options) (:report-state options)))))))))
+              (finish-run summaries combined-report started one-target? (:lock-ms options) (:resource-locks options) (:report-state options) (:in-child? options)))))))))
 
 ;; One JVM for each target
 
@@ -999,7 +1002,7 @@
 
 (defn child-args
   "Return the command-line arguments that run `target` alone against `test-nss`, as a run with `options` would, with its EDN report in `report`."
-  [target test-nss {:keys [defs since timeout baseline-timeout jobs all-tests fresh iterate show-test-output]} report]
+  [target test-nss {:keys [defs since timeout baseline-timeout jobs trust-coverage all-tests fresh iterate show-test-output]} report]
   (vec (concat [(str target)]
                (mapcat #(vector "-t" (str %)) test-nss)
                (mapcat #(vector "-d" %) defs)
@@ -1007,6 +1010,7 @@
                (when timeout ["--timeout" (str timeout)])
                (when baseline-timeout ["--baseline-timeout" (str baseline-timeout)])
                (when jobs ["--jobs" (str jobs)])
+               (when trust-coverage ["--trust-coverage"])
                ["-r" report]
                (when all-tests ["-a"])
                (when fresh ["--fresh"])
@@ -1296,7 +1300,7 @@
                                                                                           (get (:defs-by-target options) target)))
                                                              one-target? nil)
                                       done (conj done [target summary])
-                                      _ (print-target-summary summary options)
+                                      _ (print-target-summary summary (assoc options :defer-coverage-note? true))
                                       target-options (assoc options
                                                             :report (output-file (:report options) target ".edn" one-target?)
                                                             :html (output-file (:html options) target ".html" one-target?))
@@ -1313,7 +1317,7 @@
                                                       :report (output-file (:report options) target ".edn" one-target?)
                                                       :html (output-file (:html options) target ".html" one-target?))
                                          (not one-target?) (output/ready-options true))))
-        (finish-run summaries combined-report started one-target? (:lock-ms options) (:resource-locks options) (:report-state options))))))
+        (finish-run summaries combined-report started one-target? (:lock-ms options) (:resource-locks options) (:report-state options) (:in-child? options))))))
 
 (def ^:private default-test-dirs ["test"])
 
@@ -1422,6 +1426,7 @@
    ["-r" "--report PATH" "Write EDN; with several targets, one file for a path ending in .edn, else a folder"]
    [nil "--html FILE" "Write the report as an HTML page that leads with the test gaps and how to close them"]
    ["-a" "--all-tests" "Run every test for each mutant, as for a test that only reads state another test wrote"]
+   [nil "--trust-coverage" "Report uncovered mutants without running tests; test selection can miss calls"]
    [nil "--show-test-output" "Print what the tests write to the console as they run, not only when the baseline fails"]
    [nil "--jvm-per-target" "Run each target in a JVM of its own, one after the other, so one cannot change the next"]
    [nil "--fresh" "Run every mutant again, and replace the outcomes the last run cached"]
@@ -1432,7 +1437,7 @@
 (def ^:private usage
   (str "Usage: clojure -M:test:mutate [TARGET … | --src-dir DIR …] [-t TEST-NS … | --test-dir DIR … --test-regex REGEX]"
        " [-d DEF …]"
-       " [-s REF] [--timeout MS] [--baseline-timeout MS] [--jobs N]"
+       " [-s REF] [--timeout MS] [--baseline-timeout MS] [--jobs N] [--trust-coverage]"
        " [-r PATH] [--html FILE] [-a] [--show-test-output] [--jvm-per-target] [--fresh | --iterate] [-h]\n"
        "       clojure -M:test:mutate TARGET-NS --apply 'ROW:COL:OPERATOR'\n"
        "       clojure -M:test:mutate --restore\n"
@@ -1466,7 +1471,7 @@
                         test-search?
                         (seq (:src-dir options))
                         (seq (:def options))
-                        (some #(some? (get options %)) [:since :timeout :baseline-timeout :jobs :report :html :all-tests :jvm-per-target
+                        (some #(some? (get options %)) [:since :timeout :baseline-timeout :jobs :trust-coverage :report :html :all-tests :jvm-per-target
                                                         :fresh :iterate :show-test-output]))]
     (cond-> []
       (and (:apply options) (:restore options))
@@ -1474,7 +1479,7 @@
 
       (and editing? run-option?)
       (conj (str "--apply and --restore run no tests, so they take no -t, --test-dir, --test-regex, --src-dir, -d, -s,"
-                 " --timeout, --baseline-timeout, --jobs, -r, --html, -a, --show-test-output, --jvm-per-target, --fresh or --iterate."))
+                 " --timeout, --baseline-timeout, --jobs, --trust-coverage, -r, --html, -a, --show-test-output, --jvm-per-target, --fresh or --iterate."))
 
       (and (:fresh options) (:iterate options))
       (conj "Give --fresh or --iterate, not both.")
@@ -1584,6 +1589,7 @@
                                         :timeout (:timeout options)
                                         :baseline-timeout (:baseline-timeout options)
                                         :jobs (:jobs options)
+                                        :trust-coverage (:trust-coverage options)
                                         :report (:report options)
                                         :html (:html options)
                                         :all-tests (:all-tests options)

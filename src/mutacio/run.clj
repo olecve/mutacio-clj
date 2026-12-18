@@ -987,6 +987,12 @@
                    (assoc result :restore-error (ex-message e))))
                :ms (Math/round (/ (- (System/nanoTime) started) 1e6)))))))
 
+(defn- uncovered-result
+  "Report an uncovered mutant without loading it when coverage is trusted."
+  [context plan mutant]
+  (when (and (:trust-coverage context) (= :uncovered (:kind plan)))
+    (timed #(assoc mutant :outcome :no-coverage :tests-run? false))))
+
 (defn- run-mutant-stage
   [{:keys [trace trace-origin-ms]
     :as context} mutant]
@@ -1002,8 +1008,9 @@
   (let [plan (test-plan context (:def mutant))
         first-stage (:first-stage plan)
         full-stage (:full-stage plan)
-        result (run-mutant-stage (cond-> (assoc context :active-plan (or first-stage plan) :own-plan plan)
-                                   full-stage (assoc :continuation (assoc full-stage :tests (vec (drop (count (:tests first-stage)) (:tests plan))) :retry-tests (:tests plan)))) mutant)]
+        result (or (uncovered-result context plan mutant)
+                   (run-mutant-stage (cond-> (assoc context :active-plan (or first-stage plan) :own-plan plan)
+                                       full-stage (assoc :continuation (assoc full-stage :tests (vec (drop (count (:tests first-stage)) (:tests plan))) :retry-tests (:tests plan)))) mutant))]
     (if (and first-stage (not full-stage) (= :passed (:outcome result)) (not (:restore-error result)))
       (let [full (full-test-plan context (:def mutant) plan)]
         (if (= :stuck (:kind full))

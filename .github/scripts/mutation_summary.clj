@@ -16,6 +16,11 @@
 (defn- row [cells]
   (str "| " (str/join " | " cells) " |"))
 
+(defn- no-tests-note [mutants]
+  (let [n (count (filter #(false? (:tests-run? %)) mutants))]
+    (when (pos? n)
+      (str n (if (= 1 n) " mutant" " mutants") " had no test that calls their function, so no test ran for them."))))
+
 (defn- trace-steps [{:keys [trace]}]
   (concat (:steps trace)
           (map (fn [[[jvm kind def-name] value]] (assoc value :jvm jvm :kind kind :def def-name))
@@ -80,6 +85,12 @@
                         :when (gaps (:outcome m))]
                     [target m])]
     (println "\n### Survivors\n")
+    (when-let [note (no-tests-note (mapcat :mutants targets))]
+      (println (str "Total: " note "\n"))
+      (doseq [{:keys [target mutants]} targets]
+        (when-let [note (no-tests-note mutants)]
+          (println (str "- `" target "`: " note))))
+      (println))
     (if (seq survivors)
       (doseq [[target {:keys [id outcome]}] survivors]
         (println (str "- `" target "` `" id "`: " (name outcome))))

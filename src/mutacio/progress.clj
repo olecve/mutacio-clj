@@ -56,8 +56,7 @@
 
 (defn- end-line! [state]
   (let [{:keys [def outcomes by-def marks-width done total reached]} @state
-        counted (cond->> (get by-def def)
-                  (contains? reached def) (replace {:no-coverage :passed}))]
+        counted (map #(report/reported-outcome reached %) (get by-def def))]
     (when def
       (println (str (str/join (repeat (- marks-width (count outcomes)) " "))
                     "  " (counts-text counted) "  [" done "/" total "]")))))
@@ -69,7 +68,8 @@
   definition that comes back on a later line, such as for a stuck mutant that runs last, ends
   with the counts of the report. They follow the report too: in a definition that the tests
   reach, a mutant with no coverage survived. Its mark stays `N`: a later mutant may show that the
-  tests reach the definition only after the mark is printed."
+  tests reach the definition only after the mark is printed. A mutant reported without tests
+  keeps no coverage."
   [state {:keys [def outcome]
           :as result}]
   (when (not= def (:def @state))
@@ -80,7 +80,7 @@
   (flush)
   (swap! state #(-> %
                     (update :outcomes conj outcome)
-                    (update-in [:by-def def] (fnil conj []) outcome)
+                    (update-in [:by-def def] (fnil conj []) result)
                     (update :done inc)
                     (update :reached into (report/reached-defs [result])))))
 

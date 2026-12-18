@@ -545,3 +545,11 @@
     (is (< (.indexOf html "<code>z-test</code>") (.indexOf html "<code>a-test</code>")) "slowest first"))
   (is (not (str/includes? (page (summary mutants)) "Test namespace times")))
   (is (not (str/includes? (page (summary mutants :test-namespace-ms {})) "Test namespace times"))))
+
+(deftest page-explains-once-how-many-mutants-ran-no-tests
+  (let [note "2 mutants had no test that calls their function, so no test ran for them (--trust-coverage)."
+        skipped (mapv #(assoc % :tests-run? false) (rest mutants))
+        html (page (summary skipped))]
+    (is (str/includes? html (str "<p class=\"banner\">" note "</p>")))
+    (is (= 1 (count (re-seq #"2 mutants had no test that calls their function" html))))
+    (is (not (str/includes? (page (summary mutants)) "--trust-coverage")))))

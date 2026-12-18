@@ -1346,3 +1346,29 @@
                              :runner "runner"
                              :test-nss '[app-test]
                              :baseline-timeout 250}))))))
+
+(deftest outcomes-without-tests-are-never-reused
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [file (io/file dir "cache.edn")
+            options {:make-key (key-of "s1")}
+            store (open file options)
+            skipped (outcome "skip" "skip-place" :outcome :no-coverage :tests-run? false)
+            ordinary (outcome "ordinary" "ordinary-place" :outcome :no-coverage)
+            tested (outcome "tested" "tested-place" :outcome :failed :tests-run? true)]
+        (cache/record! store ordinary {} nil)
+        (cache/record! store tested {} nil)
+        (cache/record! store (dissoc skipped :tests-run?) {} nil)
+        (cache/record! store skipped {"unused" {:kind :uncovered}} nil)
+        (is (= #{"ordinary" "tested"} (set (keys (:results (read-cache file))))))
+        (cache/finish! store {"skip-place" :no-coverage} {})
+        (let [next-store (open file options)
+              plan (cache/plan-run next-store [skipped ordinary tested])]
+          (is (= [skipped] (:to-run plan)))
+          (is (= {"ordinary" {:outcome :no-coverage
+                              :place "ordinary-place"}
+                  "tested" {:outcome :failed
+                            :place "tested-place"}}
+                 (:reused plan)))
+          (is (= (:key store) (:key next-store)))
+          (is (= {"skip-place" :no-coverage} (:previous next-store))))))))

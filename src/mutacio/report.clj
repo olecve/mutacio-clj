@@ -174,20 +174,26 @@
   (set (keep #(when (and (contains? #{:failed :timeout} (:outcome %)) (not (:at-load? %))) (:def %))
              results)))
 
+(defn reported-outcome
+  "Count a passing mutant as survived when tests reached its definition."
+  [reached {:keys [outcome def tests-run?]}]
+  (if (and (= :no-coverage outcome) (not (false? tests-run?)) (contains? reached def))
+    :passed
+    outcome))
+
 (defn summarize
   "Return the report of a run: each definition's counts, the definitions not mutated or with no coverage, and every outcome.
 
   A definition is reached by the tests when a test kills one of its mutants or times out on one,
-  so its other passing mutants survived, even when the coverage pass saw no call. A mutant that threw
+  so its other passing mutants survived, even when the coverage pass saw no call. A mutant reported
+  without running tests keeps no coverage. A mutant that threw
   while it loaded shows nothing about the tests. The score is killed over killed,
   survived and no-coverage mutants; the covered score leaves the mutants no test reaches out, so it
   shows how well the tests check the code they run. Each definition names the tests its mutants
   ran, from its plan in `plans`, or :every when they ran every test."
   [{:keys [defs-in-scope loaded-once const-defs other-forms unreached results ignored stopped note plans]}]
   (let [reached (reached-defs results)
-        results (map #(cond-> %
-                        (and (= :no-coverage (:outcome %)) (contains? reached (:def %))) (assoc :outcome :passed))
-                     results)
+        results (map #(assoc % :outcome (reported-outcome reached %)) results)
         by-def (group-by :def results)
         counts (outcome-counts results)
         covered (+ (:killed counts) (:survived counts))
@@ -225,7 +231,7 @@
      :covered-score (when (pos? covered) (double (/ (:killed counts) covered)))
      :mutants (mapv #(-> %
                          (select-keys [:id :def :row :col :end-row :end-col :from :swap :at-load? :own-tests-passed?
-                                       :retried? :timeout-ms :ms :restore-error])
+                                       :retried? :timeout-ms :ms :restore-error :tests-run?])
                          (assoc :to (pr-str (:to %))
                                 :outcome (outcome-key (:outcome %)))
                          (cond->
@@ -357,6 +363,14 @@
         retried?
         (str "Its tests ran again after the default timeout, with a limit of " timeout-ms " ms.")))))
 
+(defn coverage-note
+  "Describe how many mutants trusted coverage and ran no test."
+  [mutants]
+  (let [n (count (filter #(false? (:tests-run? %)) mutants))]
+    (when (pos? n)
+      (str n (if (= 1 n) " mutant" " mutants") " had no test that calls their function, so no test ran for them"
+           " (--trust-coverage)."))))
+
 (defn print-report
   "Print the console report of `summary`: the counts, what was not mutated, the survivors, far kills, and the score.
 
@@ -365,7 +379,7 @@
   `html` are the files of `-r` and `--html`, or nil."
   [{:keys [definitions not-mutated not-covered loaded-once const-defs other-forms unreached totals score
            covered-score mutants ignored stopped note progress]}
-   {:keys [source-lines since target]
+   {:keys [source-lines since target defer-coverage-note?]
     :as options}]
   (let [survivors (filter #(= :survived (:outcome %)) mutants)
         def-tag (fn [def-name]
@@ -417,6 +431,8 @@
       (println (str (progress-sentence progress) "."))
       (when (seq closed)
         (println (str "  Closed: " (str/join ", " closed)))))
+    (when-not defer-coverage-note?
+      (some-> (coverage-note mutants) println))
     (when note
       (println (str "\nNote: " note)))
     (when stopped

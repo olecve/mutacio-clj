@@ -476,7 +476,7 @@
        (list ". Closed: " (interpose ", " (map (fn [id] [:code id]) closed)) ".")
        ".")]))
 
-(defn- header [{:keys [target file test-nss since]} {:keys [totals score stopped unreached note ignored progress]} cards]
+(defn- header [{:keys [target file test-nss since]} {:keys [totals score stopped unreached note ignored progress mutants]} cards]
   (let [{:keys [killed survived no-coverage timeout unviable]} totals
         scored (+ killed survived no-coverage)
         gaps (+ survived no-coverage)]
@@ -488,6 +488,8 @@
           (str " " (plural (reduce + (map :mutants unreached)) "planted bug" "planted bugs") " in "
                (str/join ", " (map :def unreached)) " did not run, so the numbers below are partial."))])
      (when note [:p {:class "banner"} note])
+     (when-let [coverage-note (report/coverage-note mutants)]
+       [:p {:class "banner"} coverage-note])
      (when since
        [:p {:class "banner"} "This run planted bugs only in the lines changed since " [:code since]
         ". Code that the change affects only through other functions was not checked."])

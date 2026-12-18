@@ -644,6 +644,56 @@
 (deftest serial-test-times-allow-a-baseline-rounded-to-zero-milliseconds
   (is (= "" (with-out-str (report/print-test-times '{fast-test 0} 0)))))
 
+(deftest coverage-note-counts-only-mutants-that-ran-no-test
+  (is (nil? (report/coverage-note [])))
+  (is (nil? (report/coverage-note [{:outcome :no-coverage} {:tests-run? true}])))
+  (is (= "1 mutant had no test that calls their function, so no test ran for them (--trust-coverage)."
+         (report/coverage-note [{:tests-run? false} {:tests-run? true} {}])))
+  (is (= "2 mutants had no test that calls their function, so no test ran for them (--trust-coverage)."
+         (report/coverage-note [{:tests-run? false} {:tests-run? false} {}]))))
+
+(deftest report-keeps-the-no-test-marker-and-prints-one-note
+  (let [results [{:id "one"
+                  :def "unused"
+                  :outcome :no-coverage
+                  :tests-run? false
+                  :ms 0}
+                 {:id "two"
+                  :def "unused"
+                  :outcome :no-coverage
+                  :tests-run? false
+                  :ms 1}
+                 {:id "three"
+                  :def "other"
+                  :outcome :no-coverage}]
+        summary (report/summarize {:defs-in-scope ["unused" "other"]
+                                   :results results})
+        note "2 mutants had no test that calls their function, so no test ran for them (--trust-coverage)."]
+    (is (= [false false nil] (map :tests-run? (:mutants summary))))
+    (is (= [0 1 nil] (map :ms (:mutants summary))))
+    (is (= 3 (get-in summary [:totals :no-coverage])))
+    (is (= 1 (count (filter #{note} (str/split-lines (with-out-str (report/print-report summary {})))))))
+    (is (not (str/includes? (with-out-str (report/print-report summary {:defer-coverage-note? true})) note)))))
+
+(deftest coverage-only-results-stay-uncovered-when-a-cached-kill-reached-the-definition
+  (let [summary (report/summarize
+                 {:defs-in-scope ["f" "g"]
+                  :results [{:def "f"
+                             :outcome :failed}
+                            {:def "f"
+                             :outcome :no-coverage
+                             :tests-run? false}
+                            {:def "f"
+                             :outcome :no-coverage
+                             :tests-run? true}
+                            {:def "f"
+                             :outcome :no-coverage}
+                            {:def "g"
+                             :outcome :no-coverage}]})]
+    (is (= [:killed :no-coverage :survived :survived :no-coverage] (map :outcome (:mutants summary))))
+    (is (= 2 (get-in summary [:totals :no-coverage])))
+    (is (= 2 (get-in summary [:totals :survived])))))
+
 (deftest trace-selects-the-slowest-test-and-keeps-ties
   (is (= {:test 'a
           :ms 5} (report/slowest-test {:test 'a

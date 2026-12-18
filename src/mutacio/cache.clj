@@ -486,6 +486,13 @@
     timeout-ms (assoc :timeout-ms timeout-ms)
     own-tests-passed? (assoc :own-tests-passed? true)))
 
+(defn- record-result
+  "Keep only outcomes that ran tests or loaded the mutant."
+  [results result]
+  (if (false? (:tests-run? result))
+    (dissoc results (:id result))
+    (assoc results (:id result) (result-entry result))))
+
 (defn- plan-entries [plans]
   (update-vals plans (fn [{:keys [kind tests]}]
                        (cond-> {:kind kind}
@@ -496,7 +503,8 @@
 
   The file is written again after each outcome, so a run that stops early, or is killed, keeps
   every outcome it finished. The last run's outcomes stay as they were until [[finish!]]. Only
-  the plans that changed since the last outcome are turned into test names."
+  the plans that changed since the last outcome are turned into test names. A result marked
+  :tests-run? false is left out of the reusable outcomes."
   [{:keys [entry previous previous-tests seen-plans recorded?]
     :as store}
    result
@@ -505,7 +513,7 @@
   (let [changed (into {} (remove (fn [[def-name plan]] (identical? plan (get @seen-plans def-name)))) plans)]
     (reset! seen-plans plans)
     (swap! entry #(-> %
-                      (assoc-in [:results (:id result)] (result-entry result))
+                      (update :results record-result result)
                       (update :plans merge (plan-entries changed))
                       (cond-> note (assoc-in [:notes (:def result)] note)))))
   (reset! recorded? true)

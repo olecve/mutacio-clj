@@ -103,6 +103,7 @@ search finds, the console says how many. A gap may be one that a left-out test c
 | `-r PATH`, `--report PATH`   | Write EDN. With several targets: one file if the path ends in `.edn`, else a folder of reports.                 |
 | `--html FILE`                | Write the report as an HTML page that leads with the test gaps.                                                 |
 | `-a`, `--all-tests`          | Run every test for each mutant in the usual order, without stages. Use when namespaces share setup or cleanup.  |
+| `--trust-coverage`           | Report mutants with an `:uncovered` plan as no coverage without running tests. Test selection can miss calls.   |
 | `--show-test-output`         | Print what the tests write as they run.                                                                         |
 | `--jvm-per-target`           | Run each target in a JVM of its own, one after the other.                                                       |
 | `--fresh`                    | Run every mutant again, replace the cached outcomes, and reuse only baselines recorded by this command.         |
@@ -204,6 +205,15 @@ Every test runs instead in these cases:
 - the selected tests fail on their own;
 - `-a` is given. It still stops at the first failure.
 
+With `--trust-coverage`, a mutant whose plan is `:uncovered` gets `:no-coverage` at once. The runner does not load it or
+run a test. Without the option, it runs every test as before. A plan of `:every` still runs every test with the option,
+including when recording could not track the definition or a fixture called it. Child JVMs and replacements after a
+stuck mutant get the option too.
+
+Test selection can miss a call, such as through a function value that a `def` captures at load time. With this option,
+the runner can report no coverage for a mutant that a test would kill. That is a false alarm, never a false kill. Omit
+`--trust-coverage` to check such mutants with every test.
+
 A test that only reads what another test wrote is not selected for the function that wrote it. A call that a background
 thread makes after its test ended counts for the test running then. Use `-a` for such a namespace.
 
@@ -284,10 +294,10 @@ Each mutant ends as one of:
 - **killed**: a test failed, or the mutated form threw while it loaded. A failure is recorded before the run is cut
   short, so an assertion that catches exceptions, such as `thrown?`, cannot hide it.
 - **no coverage**: the baseline recorded no call of the function, in a test or in a fixture, and every test passes with
-  the mutant. The report names these functions once, under "No coverage", instead of a survivor for each operator. A
-  function the tests call only through a value stored when the namespace loaded, such as a `partial`, shows here too.
-  When another mutant of the same function is killed or times out, the tests do reach it, so its passing mutants count
-  as survivors.
+  the mutant. With `--trust-coverage`, an `:uncovered` plan is enough, and no test runs. The report names these
+  functions once, under "No coverage", instead of a survivor for each operator. A function the tests call only through a
+  value stored when the namespace loaded, such as a `partial`, shows here too. When another mutant of the same function
+  is killed or times out, the tests do reach it, so its passing mutants count as survivors.
 - **survived**: every test passed, so no test pins that branch. It may also be an equivalent mutant, such as `first` for
   `last` on a one-element list.
 - **unviable**: the mutated form could not be read or compiled. Not scored.
@@ -378,13 +388,17 @@ the time went" table shows the JVM count and the sum of their baseline steps, in
 at the target level describe the last JVM, except for `:plan-ms` and `:plan-stages`, which keep every attempt. Each
 mutant that ran in this command has `:ms`, from loading it through putting the original back, rounded to whole
 milliseconds. Its time survives a handoff, even when a later JVM reuses its outcome. An outcome reused from an earlier
-command has no `:ms`. When a baseline ran, each target report has `:baseline-ms`, the actual elapsed time of the full
-baseline or reuse step in whole milliseconds, including key preparation, file guard snapshots and cache work. Stored
-test time does not count. `:baseline-reused?` is true when the whole record was reused, false after a full baseline.
-Both keys are absent when every outcome was cached and no baseline was needed. When a matching record is found,
-`:baseline-write-check-ms` gives the time to check its guard status, allowed files and created folders, in whole
-milliseconds and included in `:baseline-ms`. The coverage record stays in the cache, outside the EDN report. A full
-baseline records the scan time as `:capture-scan-ms` inside `:baseline-stages`, included in `:baseline-ms`. Its
+command has no `:ms`. A mutant skipped by `--trust-coverage` has `:tests-run? false` and a whole-number `:ms` near 0.
+The console gives one count for the command, and each page gives one count for its target, saying no tests ran for these
+mutants. The CI job summary shows this count beside the survivors, per target and in total, such as "12 mutants had no
+test that calls their function, so no test ran for them." It counts mutants with `:tests-run? false`, omits zero counts,
+and reads older reports without this field. When a baseline ran, each target report has `:baseline-ms`, the actual
+elapsed time of the full baseline or reuse step in whole milliseconds, including key preparation, file guard snapshots
+and cache work. Stored test time does not count. `:baseline-reused?` is true when the whole record was reused, false
+after a full baseline. Both keys are absent when every outcome was cached and no baseline was needed. When a matching
+record is found, `:baseline-write-check-ms` gives the time to check its guard status, allowed files and created folders,
+in whole milliseconds and included in `:baseline-ms`. The coverage record stays in the cache, outside the EDN report. A
+full baseline records the scan time as `:capture-scan-ms` inside `:baseline-stages`, included in `:baseline-ms`. Its
 top-level `:captured-functions` is a sorted vector of `[holder wrapped]` qualified symbol pairs, such as
 `[[app.handlers/saved app.core/handle]]`. It includes direct root copies and copies in map keys or values, sets and
 vectors one level deep; the wrapped var itself is excluded. These copies hide calls from test selection and can change
@@ -784,6 +798,10 @@ The key is a hash of:
   one reads;
 - a hash of the runner's own sources: `mutacio/main.clj` and the other `mutacio/*.clj` files but the page, `html.clj`;
 - `-a` and `--timeout`.
+
+An outcome marked `:tests-run? false` by `--trust-coverage` is not stored among the reusable outcomes. A later run
+without the option runs that mutant. The cache key and all other outcomes stay as they are. The last run's gap history
+can still include it for progress comparisons.
 
 A run with the same key reuses each cached outcome, timeouts with or without stuck threads included, and runs only the
 other mutants. `-d` and `-s` runs share one cache. When every mutant in scope of every target is cached under the same
