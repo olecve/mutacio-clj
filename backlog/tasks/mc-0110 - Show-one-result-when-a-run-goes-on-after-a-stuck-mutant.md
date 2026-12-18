@@ -1,13 +1,13 @@
 ---
 id: MC-0110
 title: "Show one result when a run goes on after a stuck mutant"
-status: Next
+status: Done
 labels: ["report", "run"]
 priority: medium
 dependencies: []
 created_date: "2026-12-17"
 updated_date: "2026-12-18"
-references: []
+references: ["https://github.com/olecve/mutacio-clj/pull/65", "https://github.com/olecve/mutacio-clj/pull/65"]
 ---
 
 ## Description

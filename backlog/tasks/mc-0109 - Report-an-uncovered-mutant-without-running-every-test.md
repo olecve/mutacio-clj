@@ -1,12 +1,12 @@
 ---
 id: MC-0109
 title: "Report an uncovered mutant without running every test"
-status: Next
+status: Done
 labels: ["run", "cli"]
 dependencies: []
 created_date: "2026-12-16"
 updated_date: "2026-12-18"
-references: []
+references: ["https://github.com/olecve/mutacio-clj/pull/67", "https://github.com/olecve/mutacio-clj/pull/67"]
 ---
 
 ## Description

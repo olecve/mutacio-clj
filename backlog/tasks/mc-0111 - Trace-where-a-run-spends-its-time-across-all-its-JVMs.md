@@ -1,13 +1,13 @@
 ---
 id: MC-0111
 title: "Trace where a run spends its time, across all its JVMs"
-status: Review
+status: Done
 labels: ["report", "run", "ci"]
 priority: high
 dependencies: []
 created_date: "2026-12-17"
 updated_date: "2026-12-18"
-references: ["https://github.com/olecve/mutacio-clj/actions/runs/50024923113"]
+references: ["https://github.com/olecve/mutacio-clj/pull/66", "https://github.com/olecve/mutacio-clj/actions/runs/50024923113"]
 ---
 
 ## Description
