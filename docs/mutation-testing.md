@@ -225,9 +225,11 @@ run finishes with exit 0 when there are no gaps, or 1 when there are gaps. Its t
 JVM exits. When other bugs are left, a stuck bug costs a new JVM, which reuses the caught timeout and the other finished
 outcomes from the cache. Each target may start at most 5 new JVMs after stuck bugs. Tests that loop with no planted bug
 start no new JVM. If it still stops after that limit, its exit code is 2. The console says how many new JVMs each target
-started and names the bugs. The target report keeps their ids in `:restarts`. A failed restore starts no new JVM. If two
-JVMs get stuck on the same bug, the target stops with exit 2 and says the run made no progress, such as when the cache
-could not be written.
+started and names the bugs. Before each replacement, it names the stuck bug, says its loop counts as caught, and gives
+the number of bugs left in that target. It prints one full summary per target at the end, with all finished outcomes. A
+target that really stops keeps its summary and "Stopped early" with the reason. The target report keeps the same fields,
+including the replacement ids in `:restarts`. A failed restore starts no new JVM. If two JVMs get stuck on the same bug,
+the target stops with exit 2 and says the run made no progress, such as when the cache could not be written.
 
 With no `-t`, the run loads every test namespace under `test/`; `-t` names them instead. The run exits 1 when there is a
 test gap; the [reference](reference.md#exit-codes) lists every exit code. Every option, what is not mutated, and when
@@ -330,9 +332,13 @@ not matter for this comparison. It tags each gap that the last run also had as n
 page, also after you edit other functions, and counts the gaps closed since:
 
 ```text
-Since the last run: 1 gap closed, 0 new, 3 still open.
+Since the last run: 1 gap closed, 0 new, 3 still open, 7 open now were not run last time.
   Closed: holds-focus?/490:43/remove->filter
 ```
+
+"New" counts bugs that ran last time without a gap and are open now. "Still open" counts bugs open in both runs. "7 open
+now were not run last time" means those seven bugs have no earlier outcome to compare. The console and the page use the
+same words. The EDN fields stay the same.
 
 If the tests or `-a` differ, the console and the page say "Not compared with the last run: it ran other tests." No gap
 is tagged new or still open, and none is listed as closed. The EDN report records
