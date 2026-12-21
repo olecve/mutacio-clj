@@ -861,6 +861,8 @@
                                :mutate-in-child mutate-in-child
                                :run-child run-child
                                :handoff-stop handoff-stop
+                               :look guard/look
+                               :files-changed-stop run/files-changed-stop
                                :forget! cache/forget!
                                :write-whole apply/write-whole}
             resume-target (:resume-target handoff-functions)
@@ -1211,16 +1213,18 @@
   tries it again. The stop is marked in its metadata, so it is not checked a second time."
   [summary target {:keys [handoff-guard handoff-mutant handoff-target cache-dir]
                    :as options}]
-  (when-let [changed (some-> handoff-guard guard/look)]
-    (let [stop (run/files-changed-stop handoff-guard {:id handoff-mutant
-                                                      :stuck? true} changed)]
-      (when cache-dir
-        (let [forget! (get-in options [::handoff-functions :forget!] cache/forget!)]
-          (forget! {:entry (atom {})
-                    :write-whole (get-in options [::handoff-functions :write-whole] apply/write-whole)
-                    :file (atom (cache/cache-file cache-dir (or handoff-target target)))}
-                   {:id handoff-mutant})))
-      (vary-meta (merge summary stop {:exit 2}) assoc ::guard-stop true))))
+  (let [look (get-in options [::handoff-functions :look] #'guard/look)
+        files-changed-stop (get-in options [::handoff-functions :files-changed-stop] #'run/files-changed-stop)]
+    (when-let [changed (some-> handoff-guard look)]
+      (let [stop (files-changed-stop handoff-guard {:id handoff-mutant
+                                                    :stuck? true} changed)]
+        (when cache-dir
+          (let [forget! (get-in options [::handoff-functions :forget!] cache/forget!)]
+            (forget! {:entry (atom {})
+                      :write-whole (get-in options [::handoff-functions :write-whole] apply/write-whole)
+                      :file (atom (cache/cache-file cache-dir (or handoff-target target)))}
+                     {:id handoff-mutant})))
+        (vary-meta (merge summary stop {:exit 2}) assoc ::guard-stop true)))))
 
 (defn- resume-target
   "Run `target` in children until it finishes, stops for another reason, or reaches [[max-target-restarts]].
