@@ -1,13 +1,14 @@
 ---
 id: MC-0116
 title: "Keep lock files out of the project when lock-dir breaks"
-status: Next
+status: Done
 labels: ["tests", "ci"]
 priority: high
 dependencies: []
 created_date: "2026-12-18"
 updated_date: "2026-12-21"
-references: ["https://github.com/olecve/mutacio-clj/actions/runs/50311274957"]
+references:
+  ["https://github.com/olecve/mutacio-clj/actions/runs/50311274957", "https://github.com/olecve/mutacio-clj/pull/71"]
 ---
 
 ## Description
