@@ -22,8 +22,9 @@ Another mutacio run uses this folder: /path/to/project. Wait for it, or run in a
 
 Locks live outside the project in `~/.cache/mutacio/locks/<host>/`, so separate hosts with a shared home folder stay
 apart and a read-only project works. The system property `mutacio.lock-dir` takes priority over the environment variable
-`MUTACIO_LOCK_DIR`. Either override names the complete lock folder, for example a local folder shared by containers on
-one host. Use a file system that supports shared and exclusive `FileChannel` locks between processes.
+`MUTACIO_LOCK_DIR`. Either override must be an absolute path and names the complete lock folder, for example a local
+folder shared by containers on one host. Use a file system that supports shared and exclusive `FileChannel` locks
+between processes.
 
 Each canonical project path is hashed with SHA-256 to name `<hash>.lock` and `<hash>.live`. The command holds the first
 file exclusively. Every process in its run holds the second file shared. A new command must take both files exclusively,

@@ -142,7 +142,7 @@
               (is (nil? (:stopped (edn/read-string (slurp report)))))))))
       (is (= ["target.clj"] (vec (.list *project*))))
       (is (= fixtures/target-source (slurp source)))
-      (is (= 5 (count (.listFiles (lock/lock-dir)))))
+      (is (= 5 (count (.listFiles (io/file *root* "locks")))))
       (finally (Files/setPosixFilePermissions path permissions)))))
 
 (deftest same-jvm-contention-never-opens-another-channel
@@ -361,7 +361,35 @@
                             :core-wait-ms 0
                             :machine-wait-ms 0})
 
-(defn- machine-file [] (.getCanonicalPath (io/file (lock/lock-dir) "machine.lock")))
+(deftest relative-lock-folder-stops-before-writing-files
+  (let [folder (io/file (.getName *root*))
+        opened (atom [])]
+    (System/setProperty "mutacio.lock-dir" (str folder))
+    (with-redefs [lock/open-channel (fn [path]
+                                      (swap! opened conj path)
+                                      (throw (ex-info "Unexpected lock file open." {})))]
+      (is (= folder (lock/lock-dir)))
+      (let [failure (try (lock/with-resources (resource-options) identity)
+                         nil
+                         (catch clojure.lang.ExceptionInfo e e))]
+        (is (true? (::error/setup (ex-data failure))))
+        (is (= (str "The lock folder must be an absolute path: " folder ".") (ex-message failure)))))
+    (is (empty? @opened))))
+
+(deftest nil-lock-folder-stops-before-writing-files
+  (let [opened (atom [])]
+    (with-redefs [lock/lock-dir (constantly nil)
+                  lock/open-channel (fn [path]
+                                      (swap! opened conj path)
+                                      (throw (ex-info "Unexpected lock file open." {})))]
+      (let [failure (try (lock/with-resources (assoc (resource-options) :cores 1) identity)
+                         nil
+                         (catch clojure.lang.ExceptionInfo e e))]
+        (is (true? (::error/setup (ex-data failure))))
+        (is (= "The lock folder must be an absolute path: nil." (ex-message failure)))))
+    (is (empty? @opened))))
+
+(defn- machine-file [] (.getCanonicalPath (io/file *root* "locks" "machine.lock")))
 
 (deftest resource-locks-count-shared-holders-and-reject-exclusive-probes
   (let [opened (atom []) open @#'lock/open-channel]
@@ -454,14 +482,14 @@
                                 :until-exit? true
                                 :machine-wait-ms 0}
             (fn [_] (reset! child-release #(do (run! @#'lock/release-file! core-paths) (@#'lock/release-file! (machine-file))))))))
-      (lock/with-resources (resource-options) #(is (= [(.getCanonicalPath (io/file (lock/lock-dir) "core-1.lock"))] (:core-paths %))))
+      (lock/with-resources (resource-options) #(is (= [(.getCanonicalPath (io/file *root* "locks" "core-1.lock"))] (:core-paths %))))
       (is (nil? (@#'lock/take-file! (machine-file) false)))
       (finally (when @child-release (@child-release))))))
 
 (deftest inherited-core-contention-cleans-up-earlier-child-leases
   (lock/with-resources (assoc (resource-options) :shares 2)
     (fn [{:keys [core-paths]}]
-      (let [other (.getCanonicalPath (io/file (lock/lock-dir) "other.lock"))]
+      (let [other (.getCanonicalPath (io/file *root* "locks" "other.lock"))]
         (@#'lock/take-file! other false)
         (try
           (is (thrown-with-msg? Exception #"reservation is unavailable"
@@ -493,7 +521,7 @@
                                     (is (= 1 (get-in options [:resource-locks :core-count])))
                                     (is (nil? (acquire (machine-file) false)))
                                     (doseq [path (@#'lock/core-files 1)] (is (nil? (acquire path false))))
-                                    (is (= [(.getCanonicalPath (io/file (lock/lock-dir) "cores.lock"))]
+                                    (is (= [(.getCanonicalPath (io/file *root* "locks" "cores.lock"))]
                                            (mapv second (filter #(= :release (first %)) @events)))))))
       (is (= 5 (count (filter #(= :release (first %)) @events)))))))
 
@@ -558,7 +586,7 @@
     (is (= before @@#'lock/registry))))
 
 (deftest a-busy-core-gate-waits-without-probing-cores-and-can-fall-back
-  (let [gate (.getCanonicalPath (io/file (lock/lock-dir) "cores.lock"))
+  (let [gate (.getCanonicalPath (io/file *root* "locks" "cores.lock"))
         take @#'lock/take-file! clock (atom 0) waits (atom [])]
     (take gate false)
     (try
