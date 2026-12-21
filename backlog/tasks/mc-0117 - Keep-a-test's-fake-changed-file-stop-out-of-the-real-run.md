@@ -49,8 +49,11 @@ test hang.
 - `resume-target` and `handoff-stop` take the guard's `look` and `files-changed-stop` from `::handoff-functions` in
   their options, as they already take `forget!`, `mutate-in-child` and `handoff-stop`.
 - The tests of `resume-target` pass their fakes there, not with `with-redefs`.
-- A regression test runs `resume-target` with a fake that never stops, ends it, and checks that `guard/look` and
-  `run/files-changed-stop` are still the real functions.
+- The command puts the real `guard/look` and `run/files-changed-stop` into `::handoff-functions` when it starts.
+- Regression tests: `a-handoff-checks-the-guard-of-its-options-not-the-var` leaves fakes on the vars, as a stuck test
+  would, and checks that `handoff-stop` uses the functions of its options.
+  `every-handoff-gets-the-real-guard-functions-from-the-command` checks that each handoff of a command gets the real
+  functions.
 
 ### Acceptance checks
 
