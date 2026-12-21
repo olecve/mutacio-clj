@@ -361,6 +361,32 @@
                             :core-wait-ms 0
                             :machine-wait-ms 0})
 
+(deftest relative-lock-folder-stops-before-writing-files
+  (let [folder (io/file (.getName *root*))]
+    (System/setProperty "mutacio.lock-dir" (str folder))
+    (try
+      (is (= folder (lock/lock-dir)))
+      (let [failure (try (lock/with-resources (resource-options) identity)
+                         nil
+                         (catch clojure.lang.ExceptionInfo e e))]
+        (is (true? (::error/setup (ex-data failure))))
+        (is (= (str "The lock folder must be an absolute path: " folder ".") (ex-message failure))))
+      (is (not (.exists folder)))
+      (finally (temp-dir/delete-dir! folder)))))
+
+(deftest nil-lock-folder-stops-before-writing-files
+  (let [files (mapv io/file ["machine.lock" "cores.lock" "core-0.lock"])
+        existing (set (filter #(.exists %) files))]
+    (try
+      (with-redefs [lock/lock-dir (constantly nil)]
+        (let [failure (try (lock/with-resources (assoc (resource-options) :cores 1) identity)
+                           nil
+                           (catch clojure.lang.ExceptionInfo e e))]
+          (is (true? (::error/setup (ex-data failure))))
+          (is (= "The lock folder must be an absolute path: nil." (ex-message failure)))))
+      (doseq [file files] (is (not (.exists file)) (str file)))
+      (finally (run! #(io/delete-file % true) (remove existing files))))))
+
 (defn- machine-file [] (.getCanonicalPath (io/file (lock/lock-dir) "machine.lock")))
 
 (deftest resource-locks-count-shared-holders-and-reject-exclusive-probes

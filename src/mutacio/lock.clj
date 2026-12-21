@@ -29,16 +29,21 @@
                (str (io/file (System/getProperty "user.home") ".cache" "mutacio" "locks"
                              (.getHostName (InetAddress/getLocalHost)))))))
 
+(defn- lock-file [filename]
+  (let [dir (lock-dir)]
+    (when-not (and dir (.isAbsolute (io/file dir)))
+      (throw (error/setup-error (str "The lock folder must be an absolute path: " (or dir "nil") "."))))
+    (.getCanonicalPath (io/file dir filename))))
+
 (defn folder-files
   "Return the two lock file paths for the canonical project `folder`."
   [folder]
   (let [canonical (.getCanonicalPath (io/file folder))
         digest (.digest (MessageDigest/getInstance "SHA-256") (.getBytes canonical "UTF-8"))
-        hash (format "%064x" (BigInteger. 1 digest))
-        dir (lock-dir)]
+        hash (format "%064x" (BigInteger. 1 digest))]
     {:folder canonical
-     :owner (.getCanonicalPath (io/file dir (str hash ".lock")))
-     :liveness (.getCanonicalPath (io/file dir (str hash ".live")))}))
+     :owner (lock-file (str hash ".lock"))
+     :liveness (lock-file (str hash ".live"))}))
 
 (defn- open-channel [path]
   (let [path (.toPath (io/file path))]
@@ -208,11 +213,11 @@
             {:ms (long (/ (- (nano-time) started) 1e6))}))))))
 
 (defn- core-files [cores]
-  (mapv #(.getCanonicalPath (io/file (lock-dir) (str "core-" % ".lock"))) (range cores)))
+  (mapv #(lock-file (str "core-" % ".lock")) (range cores)))
 
 (defn- take-cores! [paths n]
   (locking registry
-    (let [gate (.getCanonicalPath (io/file (lock-dir) "cores.lock"))]
+    (let [gate (lock-file "cores.lock")]
       (when (take-file! gate false)
         (let [held (atom [])]
           (try
@@ -238,7 +243,7 @@
     :or {shares 1
          cores (.availableProcessors (Runtime/getRuntime))}} f]
   (let [times (atom {})
-        machine (.getCanonicalPath (io/file (lock-dir) "machine.lock"))
+        machine (lock-file "machine.lock")
         machine-result (wait-for! #(take-file! machine true) (or machine-wait-ms *wait-ms*))]
     (swap! times assoc :machine-wait-ms (:ms machine-result))
     (when-not (:held machine-result)
