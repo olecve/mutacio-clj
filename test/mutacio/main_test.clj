@@ -3890,15 +3890,16 @@
 
 (deftest a-handoff-checks-the-guard-of-its-options-not-the-var
   (with-redefs [guard/look (constantly ["changed.txt"])
-                run/files-changed-stop (fn [& _] {:stop-reason :files-changed})]
+                run/files-changed-stop (fn [& _] (throw (ex-info "The var's stop should not run." {})))]
     (is (nil? (@#'mutate/handoff-stop {} 'a {:handoff-guard :guard
                                              ::mutate/handoff-functions {:look (constantly nil)}}))
         "a fake left on the var by a stuck test does not stop the run")
-    (is (= :files-changed
-           (:stop-reason (@#'mutate/handoff-stop {} 'a {:handoff-guard :guard
-                                                        ::mutate/handoff-functions
-                                                        {:look (constantly ["real.txt"])
-                                                         :files-changed-stop (fn [& _] {:stop-reason :files-changed})}}))))))
+    (is (= "from the options"
+           (:stopped (@#'mutate/handoff-stop {} 'a {:handoff-guard :guard
+                                                    ::mutate/handoff-functions
+                                                    {:look (constantly ["real.txt"])
+                                                     :files-changed-stop (fn [& _] {:stopped "from the options"
+                                                                                    :stop-reason :files-changed})}}))))))
 
 (deftest a-child-reports-when-the-cache-folder-cannot-be-written
   (fixtures/with-temp-dir
@@ -4161,6 +4162,14 @@
       (is (= '[b c d] (mapv first children)))
       (doseq [[_ options] children]
         (is (identical? (second references) (:handoff-guard options)))))))
+
+(deftest every-handoff-gets-the-real-guard-functions-from-the-command
+  (with-stuck-second-target
+    (fn [_ _ children]
+      (is (= '[b c d] (mapv first children)))
+      (doseq [[_ options] children]
+        (is (identical? guard/look (get-in options [::mutate/handoff-functions :look])))
+        (is (identical? run/files-changed-stop (get-in options [::mutate/handoff-functions :files-changed-stop])))))))
 
 (deftest later-targets-keep-the-target-that-handed-off
   (with-stuck-second-target
