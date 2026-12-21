@@ -5405,7 +5405,7 @@
                                                       (throw (ex-info "captured" {})))]
         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"captured"
                               (@#'mutate/run-child (assoc (@#'mutate/this-jvm) :folder-lock folder-lock :core-paths ["reserved"]) [] (io/file "unused.edn")))))
-      (is (= [(str "-Dmutacio.lock-dir=" (.getCanonicalPath (lock/lock-dir)))]
+      (is (= [(str "-Dmutacio.lock-dir=" (.getCanonicalPath (io/file (System/getProperty "mutacio.lock-dir"))))]
              (vec (filter #(str/starts-with? % "-Dmutacio.lock-dir=") @command))))
       (is (= (if folder-lock ["-Dmutacio.core-paths=[\"reserved\"]"] [])
              (vec (filter #(str/starts-with? % "-Dmutacio.core-paths=") @command)))))))
@@ -5417,7 +5417,7 @@
          (let [source (io/file root "target.clj")
                _ (spit source (fixtures/target-of "baseline-jobs"))
                started (atom 0) checked (atom 0)
-               machine (.getCanonicalPath (io/file (lock/lock-dir) "machine.lock"))
+               machine (.getCanonicalPath (io/file (System/getProperty "mutacio.lock-dir") "machine.lock"))
                check! (fn [] (is (nil? (@#'lock/take-file! machine false))))
                options {:core-wait-ms 0
                         :machine-wait-ms 0
