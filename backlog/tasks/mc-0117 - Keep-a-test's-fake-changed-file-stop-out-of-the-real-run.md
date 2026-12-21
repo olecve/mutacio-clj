@@ -1,13 +1,14 @@
 ---
 id: MC-0117
 title: "Keep a test's fake changed-file stop out of the real run"
-status: Next
+status: Done
 labels: ["tests", "ci"]
 priority: high
 dependencies: []
 created_date: "2026-12-18"
 updated_date: "2026-12-18"
-references: ["https://github.com/olecve/mutacio-clj/actions/runs/50311274957"]
+references:
+  ["https://github.com/olecve/mutacio-clj/actions/runs/50311274957", "https://github.com/olecve/mutacio-clj/pull/70"]
 ---
 
 ## Description
