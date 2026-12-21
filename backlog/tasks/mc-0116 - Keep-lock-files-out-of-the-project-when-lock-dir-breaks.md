@@ -62,13 +62,14 @@ for nil or a relative path before a file is opened. Keep `lock-dir`'s configured
 property and environment override must name an absolute path, as the reference now states. No existing tests or docs
 were found to rely on a relative override.
 
-The two new `with-resources` regression tests ran against the original implementation in the scratch working folder:
-`relative-lock-folder-stops-before-writing-files` had 3 failed assertions, and
-`nil-lock-folder-stops-before-writing-files` had 5. Both lacked the setup error and detected writes. Their `finally`
-blocks removed the files. Neither test had an error.
+Tests no longer build lock paths from `lock-dir`: they take them from their own folder, so a mutant of `lock-dir` cannot
+send their files into the project. With `lock-dir` returning nil, all of `lock-test` and the lock tests of `main-test`
+ran in a scratch working folder and left no file there.
 
-With the fix, both tests passed: 2 tests, 9 assertions, no failures or errors. A fresh JVM with
-`MUTACIO_LOCK_DIR=relative-environment-locks` also threw the setup error and left its working folder empty.
+The regression tests `relative-lock-folder-stops-before-writing-files` and `nil-lock-folder-stops-before-writing-files`
+replace `open-channel` with a fake that records each path and throws. They check the setup error and that no lock file
+was opened. They fail on the code before the fix and pass with it. A fresh JVM with
+`MUTACIO_LOCK_DIR=relative-environment-locks` and `--help` exits with code 2 and the setup error.
 
 ### Acceptance checks
 
