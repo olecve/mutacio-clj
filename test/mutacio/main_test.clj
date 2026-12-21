@@ -3389,24 +3389,24 @@
                  :handoff-mutant "a"
                  :cache-dir "unused-cache"
                  ::mutate/handoff-functions
-                 {:forget! (fn [_ mutant]
+                 {:look (fn [_]
+                          (Thread/sleep 150)
+                          [["changed.txt" :added]])
+                  :forget! (fn [_ mutant]
                              (Thread/sleep 100)
                              (swap! forgotten conj mutant))
-                  :mutate-in-child (fn [& _] (swap! children inc))}}]
-    (with-redefs [guard/look (fn [_]
-                               (Thread/sleep 150)
-                               [["changed.txt" :added]])]
-      (let [summary (binding [*out* (StringWriter.)]
-                      (@#'mutate/resume-target :jvm 'a '[a-test] options true stuck))
-            [entry] (:jvms summary)]
-        (is (= :files-changed (:stop-reason summary)))
-        (is (= [{:id "a"}] @forgotten))
-        (is (zero? @children))
-        (is (= [] (:restarts summary)))
-        (is (= 1 (count (:jvms summary))))
-        (is (= jvm (assoc entry :ms 120)))
-        (is (<= 370 (:ms entry)))
-        (is (= (:ms entry) (:duration-ms summary)))))))
+                  :mutate-in-child (fn [& _] (swap! children inc))}}
+        summary (binding [*out* (StringWriter.)]
+                  (@#'mutate/resume-target :jvm 'a '[a-test] options true stuck))
+        [entry] (:jvms summary)]
+    (is (= :files-changed (:stop-reason summary)))
+    (is (= [{:id "a"}] @forgotten))
+    (is (zero? @children))
+    (is (= [] (:restarts summary)))
+    (is (= 1 (count (:jvms summary))))
+    (is (= jvm (assoc entry :ms 120)))
+    (is (<= 370 (:ms entry)))
+    (is (= (:ms entry) (:duration-ms summary)))))
 
 (deftest a-handoff-counts-parent-checks-without-counting-the-child-wait-again
   (let [parent {:ms 120
@@ -3466,28 +3466,29 @@
                      :iterate true
                      :timeout 42
                      :defs ["f"]
-                     :report (str (io/file dir "report.edn"))}]
-        (with-redefs [mutate/mutate-in-child (fn [& args]
-                                               (swap! calls conj args)
-                                               (when (empty? @reports)
-                                                 (throw (ex-info "No child report left in this test." {})))
-                                               (let [summary (first @reports)]
-                                                 (swap! reports rest)
-                                                 summary))]
-          (let [summary (@#'mutate/resume-target :jvm 'a '[a-test] options true nil)]
-            (is (= (assoc finished :restarts ["a" "b"] :duration-ms 270 :jvms [(first (:jvms stuck)) (assoc (first (:jvms stuck-again)) :start :stuck-mutant) (assoc (first (:jvms finished)) :start :stuck-mutant)]) summary))
-            (is (not (.exists (io/file (:report options)))) "resuming returns a result; the caller writes it")
-            (is (= 1 (report/exit-code summary)))
-            (is (= [[:jvm 'a '[a-test] options true]
-                    [:jvm 'a '[a-test] (dissoc options :fresh) true]
-                    [:jvm 'a '[a-test] (dissoc options :fresh) true]] @calls)))
-          (reset! calls [])
-          (reset! reports (conj (mapv #(assoc stuck :stuck-mutant (str %)) (range 6)) finished))
-          (let [summary (@#'mutate/resume-target :jvm 'a '[a-test] options true nil)]
-            (is (= 6 (count @calls)))
-            (is (= ["0" "1" "2" "3" "4"] (:restarts summary)))
-            (is (= "5" (:stuck-mutant summary)))
-            (is (= 2 (report/exit-code summary)))))))))
+                     :report (str (io/file dir "report.edn"))
+                     ::mutate/handoff-functions
+                     {:mutate-in-child (fn [& args]
+                                         (swap! calls conj args)
+                                         (when (empty? @reports)
+                                           (throw (ex-info "No child report left in this test." {})))
+                                         (let [summary (first @reports)]
+                                           (swap! reports rest)
+                                           summary))}}]
+        (let [summary (@#'mutate/resume-target :jvm 'a '[a-test] options true nil)]
+          (is (= (assoc finished :restarts ["a" "b"] :duration-ms 270 :jvms [(first (:jvms stuck)) (assoc (first (:jvms stuck-again)) :start :stuck-mutant) (assoc (first (:jvms finished)) :start :stuck-mutant)]) summary))
+          (is (not (.exists (io/file (:report options)))) "resuming returns a result; the caller writes it")
+          (is (= 1 (report/exit-code summary)))
+          (is (= [[:jvm 'a '[a-test] options true]
+                  [:jvm 'a '[a-test] (dissoc options :fresh) true]
+                  [:jvm 'a '[a-test] (dissoc options :fresh) true]] @calls)))
+        (reset! calls [])
+        (reset! reports (conj (mapv #(assoc stuck :stuck-mutant (str %)) (range 6)) finished))
+        (let [summary (@#'mutate/resume-target :jvm 'a '[a-test] options true nil)]
+          (is (= 6 (count @calls)))
+          (is (= ["0" "1" "2" "3" "4"] (:restarts summary)))
+          (is (= "5" (:stuck-mutant summary)))
+          (is (= 2 (report/exit-code summary))))))))
 
 ;; Tests that loop with no mutation loop again in a new JVM, so a new JVM would only repeat the stop.
 (deftest a-stuck-plan-starts-no-new-jvm
@@ -3497,12 +3498,13 @@
                    :stopped "plan"
                    :stop-reason :plan-stuck
                    :stuck-mutant "plan-id"}
-            calls (atom 0)]
-        (with-redefs [mutate/mutate-in-child (fn [& _] (swap! calls inc) stuck)]
-          (let [summary (@#'mutate/resume-target {} 'a [] {:cache-dir (str dir)} false stuck)]
-            (is (= 0 @calls))
-            (is (= [] (:restarts summary)))
-            (is (= 2 (report/exit-code summary)))))))))
+            calls (atom 0)
+            summary (@#'mutate/resume-target {} 'a [] {:cache-dir (str dir)
+                                                       ::mutate/handoff-functions
+                                                       {:mutate-in-child (fn [& _] (swap! calls inc) stuck)}} false stuck)]
+        (is (= 0 @calls))
+        (is (= [] (:restarts summary)))
+        (is (= 2 (report/exit-code summary)))))))
 
 (deftest a-crashed-child-with-a-stuck-report-is-not-restarted
   (fixtures/with-temp-dir
@@ -3808,56 +3810,59 @@
 (deftest a-target-stopped-before-its-new-jvm-keeps-its-report-fields
   (fixtures/with-temp-dir
     (fn [dir]
-      (with-redefs [guard/look (constantly ["changed.txt"])
-                    run/files-changed-stop (fn [_ _ changed] {:stopped (str "changed " changed)
-                                                              :stop-reason :files-changed})
-                    mutate/mutate-in-child (fn [& _] (throw (ex-info "No new JVM should start." {})))]
-        (let [summary (binding [*out* (java.io.StringWriter.)]
-                        (@#'mutate/resume-target {} 'a '[a-test]
-                                                 {:cache-dir (str (io/file dir "cache"))
-                                                  :since "main"
-                                                  :handoff-guard :guard
-                                                  :handoff-mutant "a/1:1/if->if-not"}
-                                                 false nil))]
-          (is (= :files-changed (:stop-reason summary)))
-          (is (= 2 (:exit summary)))
-          (is (= 'a (:target summary)))
-          (is (= '[a-test] (:tests summary)))
-          (is (= "main" (:since summary)))
-          (is (nat-int? (:duration-ms summary))))))))
+      (let [summary (binding [*out* (java.io.StringWriter.)]
+                      (@#'mutate/resume-target {} 'a '[a-test]
+                                               {:cache-dir (str (io/file dir "cache"))
+                                                :since "main"
+                                                :handoff-guard :guard
+                                                :handoff-mutant "a/1:1/if->if-not"
+                                                ::mutate/handoff-functions
+                                                {:look (constantly ["changed.txt"])
+                                                 :files-changed-stop (fn [_ _ changed] {:stopped (str "changed " changed)
+                                                                                        :stop-reason :files-changed})
+                                                 :mutate-in-child (fn [& _] (throw (ex-info "No new JVM should start." {})))}}
+                                               false nil))]
+        (is (= :files-changed (:stop-reason summary)))
+        (is (= 2 (:exit summary)))
+        (is (= 'a (:target summary)))
+        (is (= '[a-test] (:tests summary)))
+        (is (= "main" (:since summary)))
+        (is (nat-int? (:duration-ms summary)))))))
 
 (deftest a-guard-stop-after-a-handoff-drops-the-cached-stuck-mutant
   (fixtures/with-temp-dir
     (fn [dir]
       (let [forgotten (atom [])]
-        (with-redefs [guard/look (constantly ["changed.txt"])
-                      run/files-changed-stop (fn [_ _ changed] {:stopped (str "changed " changed)
-                                                                :stop-reason :files-changed})
-                      cache/forget! (fn [store mutant] (swap! forgotten conj [@(:file store) mutant]))
-                      mutate/mutate-in-child (fn [& _] (throw (ex-info "No new JVM should start." {})))]
-          (binding [*out* (java.io.StringWriter.)]
-            (@#'mutate/resume-target {} 'a '[a-test] {:cache-dir (str (io/file dir "cache"))
-                                                      :handoff-guard :guard
-                                                      :handoff-mutant "a/1:1/if->if-not"}
-                                     false nil))
-          (is (= [[(io/file dir "cache" "a.edn") {:id "a/1:1/if->if-not"}]] @forgotten)))))))
+        (binding [*out* (java.io.StringWriter.)]
+          (@#'mutate/resume-target {} 'a '[a-test] {:cache-dir (str (io/file dir "cache"))
+                                                    :handoff-guard :guard
+                                                    :handoff-mutant "a/1:1/if->if-not"
+                                                    ::mutate/handoff-functions
+                                                    {:look (constantly ["changed.txt"])
+                                                     :files-changed-stop (fn [_ _ changed] {:stopped (str "changed " changed)
+                                                                                            :stop-reason :files-changed})
+                                                     :forget! (fn [store mutant] (swap! forgotten conj [@(:file store) mutant]))
+                                                     :mutate-in-child (fn [& _] (throw (ex-info "No new JVM should start." {})))}}
+                                   false nil))
+        (is (= [[(io/file dir "cache" "a.edn") {:id "a/1:1/if->if-not"}]] @forgotten))))))
 
 (deftest a-guard-stop-drops-the-stuck-mutant-from-its-own-target
   (fixtures/with-temp-dir
     (fn [dir]
       (let [forgotten (atom [])]
-        (with-redefs [guard/look (constantly ["changed.txt"])
-                      run/files-changed-stop (fn [_ _ changed] {:stopped (str "changed " changed)
-                                                                :stop-reason :files-changed})
-                      cache/forget! (fn [store mutant] (swap! forgotten conj [@(:file store) mutant]))
-                      mutate/mutate-in-child (fn [& _] (throw (ex-info "No new JVM should start." {})))]
-          (binding [*out* (java.io.StringWriter.)]
-            (@#'mutate/resume-target {} 'b '[a-test] {:cache-dir (str (io/file dir "cache"))
-                                                      :handoff-guard :guard
-                                                      :handoff-mutant "f/1:1/if->if-not"
-                                                      :handoff-target 'a}
-                                     false nil))
-          (is (= [[(io/file dir "cache" "a.edn") {:id "f/1:1/if->if-not"}]] @forgotten)))))))
+        (binding [*out* (java.io.StringWriter.)]
+          (@#'mutate/resume-target {} 'b '[a-test] {:cache-dir (str (io/file dir "cache"))
+                                                    :handoff-guard :guard
+                                                    :handoff-mutant "f/1:1/if->if-not"
+                                                    :handoff-target 'a
+                                                    ::mutate/handoff-functions
+                                                    {:look (constantly ["changed.txt"])
+                                                     :files-changed-stop (fn [_ _ changed] {:stopped (str "changed " changed)
+                                                                                            :stop-reason :files-changed})
+                                                     :forget! (fn [store mutant] (swap! forgotten conj [@(:file store) mutant]))
+                                                     :mutate-in-child (fn [& _] (throw (ex-info "No new JVM should start." {})))}}
+                                   false nil))
+        (is (= [[(io/file dir "cache" "a.edn") {:id "f/1:1/if->if-not"}]] @forgotten))))))
 
 ;; The child's guard can see a file that the stuck thread of the command's JVM wrote.
 (deftest a-child-file-change-stop-still-checks-the-command-guard
@@ -3865,22 +3870,36 @@
     (fn [dir]
       (let [forgotten (atom [])
             looks (atom 0)]
-        (with-redefs [guard/look (fn [_] (when (< 1 (swap! looks inc)) ["changed.txt"]))
-                      run/files-changed-stop (fn [_ _ changed] {:stopped (str "changed " changed)
-                                                                :stop-reason :files-changed})
-                      cache/forget! (fn [store mutant] (swap! forgotten conj [@(:file store) mutant]))
-                      mutate/mutate-in-child (fn [& _] {:target 'a
-                                                        :totals (totals-of 0 0 0)
-                                                        :stopped "a child saw changed.txt"
-                                                        :stop-reason :files-changed
-                                                        :exit 2})]
-          (binding [*out* (java.io.StringWriter.)]
-            (@#'mutate/resume-target {} 'a '[a-test] {:cache-dir (str (io/file dir "cache"))
-                                                      :handoff-guard :guard
-                                                      :handoff-mutant "f/1:1/if->if-not"
-                                                      :handoff-target 'a}
-                                     false nil))
-          (is (= [[(io/file dir "cache" "a.edn") {:id "f/1:1/if->if-not"}]] @forgotten)))))))
+        (binding [*out* (java.io.StringWriter.)]
+          (@#'mutate/resume-target {} 'a '[a-test] {:cache-dir (str (io/file dir "cache"))
+                                                    :handoff-guard :guard
+                                                    :handoff-mutant "f/1:1/if->if-not"
+                                                    :handoff-target 'a
+                                                    ::mutate/handoff-functions
+                                                    {:look (fn [_] (when (< 1 (swap! looks inc)) ["changed.txt"]))
+                                                     :files-changed-stop (fn [_ _ changed] {:stopped (str "changed " changed)
+                                                                                            :stop-reason :files-changed})
+                                                     :forget! (fn [store mutant] (swap! forgotten conj [@(:file store) mutant]))
+                                                     :mutate-in-child (fn [& _] {:target 'a
+                                                                                 :totals (totals-of 0 0 0)
+                                                                                 :stopped "a child saw changed.txt"
+                                                                                 :stop-reason :files-changed
+                                                                                 :exit 2})}}
+                                   false nil))
+        (is (= [[(io/file dir "cache" "a.edn") {:id "f/1:1/if->if-not"}]] @forgotten))))))
+
+(deftest a-handoff-checks-the-guard-of-its-options-not-the-var
+  (with-redefs [guard/look (constantly ["changed.txt"])
+                run/files-changed-stop (fn [& _] (throw (ex-info "The var's stop should not run." {})))]
+    (is (nil? (@#'mutate/handoff-stop {} 'a {:handoff-guard :guard
+                                             ::mutate/handoff-functions {:look (constantly nil)}}))
+        "a fake left on the var by a stuck test does not stop the run")
+    (is (= "from the options"
+           (:stopped (@#'mutate/handoff-stop {} 'a {:handoff-guard :guard
+                                                    ::mutate/handoff-functions
+                                                    {:look (constantly ["real.txt"])
+                                                     :files-changed-stop (fn [& _] {:stopped "from the options"
+                                                                                    :stop-reason :files-changed})}}))))))
 
 (deftest a-child-reports-when-the-cache-folder-cannot-be-written
   (fixtures/with-temp-dir
@@ -4143,6 +4162,14 @@
       (is (= '[b c d] (mapv first children)))
       (doseq [[_ options] children]
         (is (identical? (second references) (:handoff-guard options)))))))
+
+(deftest every-handoff-gets-the-real-guard-functions-from-the-command
+  (with-stuck-second-target
+    (fn [_ _ children]
+      (is (= '[b c d] (mapv first children)))
+      (doseq [[_ options] children]
+        (is (identical? guard/look (get-in options [::mutate/handoff-functions :look])))
+        (is (identical? run/files-changed-stop (get-in options [::mutate/handoff-functions :files-changed-stop])))))))
 
 (deftest later-targets-keep-the-target-that-handed-off
   (with-stuck-second-target
@@ -6175,10 +6202,11 @@
                :stop-reason :stuck
                :stuck-mutant "id"}
         done {:totals (totals-of 2 2 0)}]
-    (with-redefs [mutate/mutate-in-child (fn [_ target tests options _]
-                                           (swap! calls conj (mutate/child-args target tests options "report.edn"))
-                                           (if (= 1 (count @calls)) stuck done))]
-      (@#'mutate/resume-target {} 'app [] {:trust-coverage true} true nil))
+    (@#'mutate/resume-target {} 'app [] {:trust-coverage true
+                                         ::mutate/handoff-functions
+                                         {:mutate-in-child (fn [_ target tests options _]
+                                                             (swap! calls conj (mutate/child-args target tests options "report.edn"))
+                                                             (if (= 1 (count @calls)) stuck done))}} true nil)
     (is (= (repeat 2 ["app" "--trust-coverage" "-r" "report.edn"]) @calls))))
 
 (deftest finish-run-prints-one-coverage-note-across-targets-and-skips-child-output
@@ -6270,17 +6298,18 @@
         b (assoc-in (attempt "b" 11 5) [:mutants 1 :ms] 11)
         c (-> (attempt "c" 13 17) (dissoc :stopped :stop-reason :stuck-mutant)
               (assoc-in [:mutants 2 :ms] 13))
-        children (atom [b c])]
-    (with-redefs [mutate/handoff-stop (fn [& _] nil)
-                  mutate/mutate-in-child (fn [& _] (let [next (first @children)] (swap! children rest) next))]
-      (let [summary (@#'mutate/resume-target {} 'app [] {} true a)]
-        (is (= [7 11 13] (mapv :ms (:mutants summary))))
-        (is (= [:killed :killed :survived] (mapv :outcome (:mutants summary))))
-        (is (= {"f" 25} (:plan-ms summary)))
-        (is (= [{:ms 3} {:ms 5} {:ms 17}] (get-in summary [:plan-stages "f"])))
-        (is (= ["a" "b" "c"] (mapv :mutant (get-in summary [:trace :steps]))))
-        (is (= 3 (count (:jvms summary))))
-        (is (empty? @children))))))
+        children (atom [b c])
+        options {::mutate/handoff-functions
+                 {:handoff-stop (fn [& _] nil)
+                  :mutate-in-child (fn [& _] (let [next (first @children)] (swap! children rest) next))}}
+        summary (@#'mutate/resume-target {} 'app [] options true a)]
+    (is (= [7 11 13] (mapv :ms (:mutants summary))))
+    (is (= [:killed :killed :survived] (mapv :outcome (:mutants summary))))
+    (is (= {"f" 25} (:plan-ms summary)))
+    (is (= [{:ms 3} {:ms 5} {:ms 17}] (get-in summary [:plan-stages "f"])))
+    (is (= ["a" "b" "c"] (mapv :mutant (get-in summary [:trace :steps]))))
+    (is (= 3 (count (:jvms summary))))
+    (is (empty? @children))))
 
 (deftest child-traces-share-the-command-clock-across-targets
   (let [options {:trace-origin-ms 1000
@@ -6842,12 +6871,12 @@
   (doseq [[unreached words] [[[] "0 mutants"]
                              [[{:mutants 1}] "1 mutant"]
                              [[{:mutants 2} {:mutants 3}] "5 mutants"]]]
-    (with-redefs [mutate/mutate-in-child (fn [& _] {:totals (totals-of 1 1 0)})]
-      (is (= (str "The mutant at f/8:9/if->if-not is stuck. Its loop counts as caught."
-                  " Going on in a new JVM with " words " left.\n")
-             (with-out-str
-               (@#'mutate/resume-target {} 'a [] {} true
-                                        {:stopped "stuck"
-                                         :stop-reason :stuck
-                                         :stuck-mutant "f/8:9/if->if-not"
-                                         :unreached unreached})))))))
+    (is (= (str "The mutant at f/8:9/if->if-not is stuck. Its loop counts as caught."
+                " Going on in a new JVM with " words " left.\n")
+           (with-out-str
+             (@#'mutate/resume-target {} 'a [] {::mutate/handoff-functions
+                                                {:mutate-in-child (fn [& _] {:totals (totals-of 1 1 0)})}} true
+                                      {:stopped "stuck"
+                                       :stop-reason :stuck
+                                       :stuck-mutant "f/8:9/if->if-not"
+                                       :unreached unreached}))))))

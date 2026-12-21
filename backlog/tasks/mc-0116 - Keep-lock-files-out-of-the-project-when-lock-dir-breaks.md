@@ -30,6 +30,10 @@ takes the folder from `lock-dir` then writes the lock files into the project. It
 which takes the machine and core locks through the same code while the mutant is loaded. The other 83 mutants of the
 target did not run.
 
+The same mutant did not stop the nightly runs of 2026-12-19 and 2026-12-20, on the same code: all 84 mutants ran. So it
+depends on timing or order. A likely cause is the runner itself: while the mutant is loaded, it takes its machine and
+core locks through the mutated `lock-dir`. MC-0117 found the same kind of problem.
+
 ### Fix
 
 Find which code wrote the files. A test takes its lock folder from the JDK, such as `Files/createTempDirectory`, through
