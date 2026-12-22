@@ -587,14 +587,33 @@
 (deftest default-timeout-retries-a-slow-survivor-with-its-selected-tests
   (fixtures/with-project "retry-timeout"
     (fn []
-      (let [result (run-slow-once {:slow-runs #{1}}
-                                  {:plans (atom {"width" {:kind :subset
-                                                          :tests ['mutacio.fixtures.target-test/checks-width]
-                                                          :timeout-ms 1000}})})]
-        (is (= :passed (:outcome result)))
-        (is (true? (:retried? result)))
-        (is (nil? (:killed-by result)))
-        (is (= 2 @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))))))
+      (intern 'mutacio.fixtures.target-test (with-meta 'unrelated {:test #(is true)}) (fn []))
+      (let [tests '[mutacio.fixtures.target-test/checks-width]
+            context (retry-context {:select? true
+                                    :covered {:tests {"width" (set tests)}
+                                              :recorded #{"width"}
+                                              :test-count 2
+                                              :test-ms {'mutacio.fixtures.target-test/checks-width 1
+                                                        'mutacio.fixtures.target-test/unrelated 1}}})
+            plan (with-redefs [run/default-timeout-ms (constantly 200)]
+                   (run/test-plan context "width"))
+            calls (atom [])
+            run-tests run/run-tests]
+        (is (= [tests] (mapv :tests (:stages plan))))
+        (is (= 1 (:checked-count plan)))
+        (reset! @(ns-resolve 'mutacio.fixtures.target-test 'runs) 0)
+        (reset! @(ns-resolve 'mutacio.fixtures.target-test 'settings) {:slow-runs #{1}})
+        (let [result (with-redefs [run/run-tests (fn [& args]
+                                                   (when (= 4 (count args))
+                                                     (swap! calls conj [(nth args 2) (second args)]))
+                                                   (apply run-tests args))]
+                       (first (:results (run/run-batch context [(retry-mutant :body)]))))]
+          (is (= :passed (:outcome result)))
+          (is (true? (:retried? result)))
+          (is (nil? (:killed-by result)))
+          (is (= 600 (:timeout-ms result)))
+          (is (= [[tests 200] [tests 600]] @calls))
+          (is (= 2 @@(ns-resolve 'mutacio.fixtures.target-test 'runs))))))))
 
 (deftest default-timeout-retry-keeps-no-coverage-for-a-pass
   (fixtures/with-project "retry-timeout"
@@ -2899,6 +2918,7 @@
     (is (= '[[a/a] [b/b c/c] [d/d e/e]] (split [10000 20000 30000 1 1])))
     (is (= '[[a/a] [b/b] [c/c] [d/d e/e]] (split [2000 20000 200000 1 1])))
     (is (= [tests] (split [1 1 1 1 1])))
+    (is (= [tests] (split [1000 9000 50000 120000])))
     (is (= [tests] (mapv :tests (@#'run/test-stages tests {'a/a 1}))))
     (is (= '[[a/a b/b] [c/c d/d e/e]] (split [1000 0 9000 0 0])))))
 

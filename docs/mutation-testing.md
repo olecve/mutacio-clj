@@ -161,11 +161,11 @@ tests from the start through that stage. A failed check falls back to every test
 target. After a new check, the bug replays all checked tests so its later tests see its own state. Later bugs run the
 checked stages in order, each test once. A survivor passes every stage. Each definition checks its own stages. A timeout
 retry runs all checked tests with three times the last check's limit, then continues to the next stage if it passes. A
-fixed timeout or a stuck run gets no retry. After a fallback, a retry runs every test with three times the baseline
-limit. A middle stage's shorter limit can catch a bug that only slows a test. The report names it as timed out. The EDN
-report keeps the total check time in `:plan-ms` and each check's tests, time, decision and number from 1 in
-`:plan-stages`. Each mutant's `:ms` sums every stage, replay and retry. These times and each mutant's time survive a
-restart in a new JVM. Reused outcomes from an earlier command have no time.
+fixed timeout or a stuck run gets no retry. After a fallback, a retry runs every test. Its limit is three times the
+all-tests mutant limit calculated from the measured baseline. A middle stage's shorter limit can catch a bug that only
+slows a test. The report names it as timed out. The EDN report keeps the total check time in `:plan-ms` and each check's
+tests, time, decision and number from 1 in `:plan-stages`. Each mutant's `:ms` sums every stage, replay and retry. These
+times and each mutant's time survive a restart in a new JVM. Reused outcomes from an earlier command have no time.
 
 To save a full test run for each mutant that no test reached in the baseline, add `--trust-coverage`. A mutant with an
 `:uncovered` plan is then reported as `:no-coverage` at once, without loading it or running a test. Without the option,
@@ -223,9 +223,9 @@ time and the sum of baseline times for its checked tests to set that stage's lim
 limit. After a new check, the mutant replays all checked tests with the new check's limit. A mutant run past its limit
 gets one retry if its threads end within the half-second grace. The retry runs all checked tests with three times the
 last check's limit, even when an earlier stage timed out. A successful retry can lead to more checks, replays and
-retries. After a failed check falls back to every test, a retry runs every test with three times the baseline limit. A
-stuck run gets no retry. When a stuck mutant leaves work in this target or a later one, the run continues in child JVMs.
-`--timeout MS` sets an exact limit and gives a mutant no retry.
+retries. After a failed check falls back to every test, a retry runs every test. Its limit is three times the all-tests
+mutant limit calculated from the measured baseline. A stuck run gets no retry. When a stuck mutant leaves work in this
+target or a later one, the run continues in child JVMs. `--timeout MS` sets an exact limit and gives a mutant no retry.
 
 The baseline may take up to 10 minutes by default. Use `--baseline-timeout MS` to give its recording attempts and plain
 fallback more time. It takes a positive whole number of milliseconds. It leaves mutant limits, their second run and plan

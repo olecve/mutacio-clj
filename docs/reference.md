@@ -174,10 +174,11 @@ large unit skips the budgets it passes. A short plan has fewer stages. A plan wi
 
 The runner checks the first stage once without a mutation. It checks a later stage only when a mutant passed all the
 earlier stages. Each check runs every test from the start of the list through that stage, in order. A failed check falls
-back to every test for this and later mutants of the definition. A check whose threads stay stuck stops the target with
-`:plan-stuck`. A restore error stops the target before another check. The first mutant that needs a new check replays
-all checked tests afterward, since the check may have changed test state. Later mutants run the checked stages in order
-while the mutant stays loaded, each test once. A survivor passes every stage.
+back to every test for this and the rest of the definition's mutants in that JVM. A replacement JVM after a stuck mutant
+checks the plan again. A check whose threads stay stuck stops the target with `:plan-stuck`. A restore error stops the
+target before another check. The first mutant that needs a new check replays all checked tests afterward, since the
+check may have changed test state. Later mutants run the checked stages in order while the mutant stays loaded, each
+test once. A survivor passes every stage.
 
 Each definition checks its own stages. Checks are not shared across definitions: a mutant can leave shared test state
 dirty between them, even when their ordered test lists are equal.
@@ -256,11 +257,13 @@ runs an unchecked test. A test failure kills the mutant, another timeout stays a
 next stage or survives when every stage passed. A successful retry can lead to more checks and retries. The report and
 cache keep the final outcome, whether any run retried, and the limit that applies: a later timeout's limit, or otherwise
 the latest retry's limit. An explicit `--timeout` or a stuck run gets no retry. After a failed check falls back to every
-test, a retry runs every test with three times the baseline's limit.
+test, a retry runs every test. Its limit is three times the all-tests mutant limit calculated from the measured
+baseline.
 
 The check for a kill by only another namespace's tests runs all own tests in the full selected list. Until the last
-stage is checked, its limit is the larger of the mutant run's limit and the baseline's limit, including fixtures. After
-the last check, it is the larger of the mutant run's limit and that check's limit. An explicit timeout stays fixed.
+stage is checked, its limit is the larger of the mutant run's limit and the all-tests mutant limit. The runner
+calculates the all-tests mutant limit from the measured baseline, including fixtures. After the last check, it is the
+larger of the mutant run's limit and that check's limit. An explicit timeout stays fixed.
 
 For a timeout whose threads ended, the console's "Timed out" section and the page's source view show the limit the tests
 passed and a `--timeout` value three times as large. For example: "Its tests ran past 2400 ms. --timeout 7200 gives them

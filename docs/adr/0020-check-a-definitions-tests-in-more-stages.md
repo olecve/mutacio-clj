@@ -105,7 +105,7 @@ flowchart TD
   restore -- yes --> check[Check the tests from the start to the end of this stage]
   check --> result{Check result?}
   result -- passed --> replay[Load the mutant again and run the checked tests]
-  result -- failed --> every[This and later mutants of the definition run every test]
+  result -- failed --> every[This and the rest of the definition's mutants in this JVM run every test]
   result -- loops --> stuck([Stop with :plan-stuck])
   run --> k{Killed?}
   replay --> k
@@ -115,6 +115,8 @@ flowchart TD
   last -- no --> s
   last -- yes --> surv([Survivor])
 ```
+
+A replacement JVM after a stuck mutant checks the plan again.
 
 - **Stages.** The list keeps its order. The stages end at 1 s, 10 s, 60 s and 180 s of baseline time, counted from the
   start of the list. The last stage holds the rest. A unit is a test, or a namespace group that its once-fixtures keep
@@ -129,12 +131,13 @@ flowchart TD
   of the list to the end of the last checked stage. Its limit is three times the limit of that check. This is what the
   runner does today after the full check, with the full list. A retry never runs a test that no check passed. When the
   retry passes, the mutant goes on with the next stage. A fixed `--timeout` or a stuck run gets no retry, as today.
-  After a failed check falls back to every test, a retry runs every test with three times the limit from the baseline,
-  as today.
+  After a failed check falls back to every test, a retry runs every test, as today. Its limit is three times the
+  all-tests mutant limit calculated from the measured baseline.
 - **Timeouts.** A mutant run uses the limit of its stage's check. The run of the own test namespace, after a kill by
   another namespace, keeps the rule of ADR 0017. It runs all the own tests of the full list. So until the last stage is
-  checked, its limit is the larger of the mutant run's limit and the baseline's limit. After that, it is the larger of
-  the mutant run's limit and the limit of the last check. All limits include fixture time.
+  checked, its limit is the larger of the mutant run's limit and the all-tests mutant limit. The runner calculates the
+  all-tests mutant limit from the measured baseline. After that, it is the larger of the mutant run's limit and the
+  limit of the last check. All limits include fixture time.
 - **Time of a mutant.** A mutant's `:ms` is the sum of all its runs: each stage, each replay and each retry.
 - **Report.** `:plan-ms` stays the total check time of a definition. `:plan-stages` keeps one entry per check, in order,
   with `:tests`, `:ms`, `:kind` and a new `:stage`, counted from 1. The entries of all JVMs of a target are joined, as
