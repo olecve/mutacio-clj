@@ -852,7 +852,8 @@
                               :outcome :killed} {:id "b"
                                                  :outcome :killed}]
                    :plan-ms {"f" 3}
-                   :plan-stages {"f" [{:ms 3}]}
+                   :plan-stages {"f" [{:ms 3
+                                       :stage 1}]}
                    :trace {:steps [{:ms 4}]}}
         second-run {:mutants [{:id "c"
                                :ms 6
@@ -861,8 +862,10 @@
                                                                        :outcome :killed}]
                     :plan-ms {"f" 5
                               "g" 7}
-                    :plan-stages {"f" [{:ms 5}]
-                                  "g" [{:ms 7}]}
+                    :plan-stages {"f" [{:ms 5
+                                        :stage 1}]
+                                  "g" [{:ms 7
+                                        :stage 1}]}
                     :trace {:steps [{:ms 6}]}}
         third-run {:mutants [{:id "b"
                               :outcome :killed} {:id "a"
@@ -877,8 +880,11 @@
                                                               :outcome :survived}]
             :plan-ms {"f" 8
                       "g" 7}
-            :plan-stages {"f" [{:ms 3} {:ms 5}]
-                          "g" [{:ms 7}]}
+            :plan-stages {"f" [{:ms 3
+                                :stage 1} {:ms 5
+                                           :stage 1}]
+                          "g" [{:ms 7
+                                :stage 1}]}
             :trace {:steps [{:ms 4} {:ms 6}]}}
            (report/merge-run-times (report/merge-run-times first-run second-run) third-run)))
     (is (= third-run (report/merge-run-times nil third-run)))
@@ -916,3 +922,21 @@
                                     :new 0
                                     :still-open 0
                                     :not-run-before 0}))))
+
+(deftest plan-check-traces-keep-stage-details-and-combine-small-stages
+  (let [step {:jvm 1
+              :kind :plan-check
+              :def "f"
+              :test-count 1
+              :ms 1001}
+        trace (-> {}
+                  (report/add-trace-step (assoc step :stage 1))
+                  (report/add-trace-step (assoc step :stage 2))
+                  (report/add-trace-step (assoc step :stage 3 :ms 2))
+                  (report/add-trace-step (assoc step :stage 4 :ms 3)))]
+    (is (= [1 2] (mapv :stage (:steps trace))))
+    (is (= {[1 :plan-check "f"] {:count 2
+                                 :ms 5
+                                 :test-count 2
+                                 :slowest-test nil}}
+           (:small-steps trace)))))

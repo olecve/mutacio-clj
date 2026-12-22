@@ -25,9 +25,10 @@ self-contained. Their links to code point to cljs-patrol, mostly at the last com
 | [0014](0014-keep-mutation-runs-apart.md)                      | Keep Mutation Runs Apart                                                | Proposed                                               | 2026-12-04 |                  |
 | [0015](0015-write-the-reports-of-a-run-of-several-targets.md) | Write The Reports Of A Run Of Several Targets                           | Accepted                                               | 2026-12-07 |                  |
 | [0016](0016-keep-a-run-going-after-a-stuck-mutant.md)         | Keep A Run Going After A Stuck Mutant                                   | Accepted                                               | 2026-12-07 |                  |
-| [0017](0017-check-a-definitions-tests-in-stages.md)           | Check A Definition's Tests In Stages                                    | Accepted                                               | 2026-12-08 |                  |
+| [0017](0017-check-a-definitions-tests-in-stages.md)           | Check A Definition's Tests In Stages                                    | Accepted, partially superseded by 0020                 | 2026-12-08 |                  |
 | [0018](0018-reuse-the-baseline-when-no-file-changed.md)       | Reuse The Baseline When No File Changed                                 | Accepted                                               | 2026-12-08 |                  |
 | [0019](0019-record-the-baseline-in-parallel-worker-jvms.md)   | Record The Baseline In Parallel Worker JVMs                             | Proposed                                               | 2026-12-11 |                  |
+| [0020](0020-check-a-definitions-tests-in-more-stages.md)      | Check A Definition's Tests In More Stages                               | Proposed                                               | 2026-12-22 |                  |
 
 ## Format
 

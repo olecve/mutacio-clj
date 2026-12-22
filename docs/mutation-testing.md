@@ -151,15 +151,21 @@ the whole run is. The legend explains the marks. A planted bug that the cache al
 mark.
 
 The selected tests of a planted bug run fastest first, by their times in the baseline, so a fast test that catches it
-saves the slow ones. The runner first checks a fast prefix without a mutation. It holds the fastest tests that fit in 1
-second of baseline time, at least one test. A namespace with once-fixtures stays whole. Only a planted bug that passes
-this stage needs the full selected plan checked. A failed check falls back to every test. A check that stays stuck stops
-the target. The first bug that needs the full plan replays the prefix after the check, so its later tests see its own
-state. Later bugs run the remaining tests directly after a passing first stage. A survivor passes both stages. Each
-definition checks its own stages. A retry after expansion runs the whole selected plan so the prefix prepares state for
-the rest. The EDN report keeps the total check time in `:plan-ms` and each stage's tests, time and decision in
-`:plan-stages`. These times and each mutant's time survive a restart in a new JVM. Reused outcomes from an earlier
-command have no time.
+saves the slow ones. The stages end at 1, 10, 60 and 180 seconds of baseline time from the start of the ordered list,
+then the rest. A unit is a test, or a whole namespace with once-fixtures. Each stage holds at least one unit and ends
+before the next unit would pass its budget. A large unit skips the budgets it passes. A short plan has fewer stages, and
+missing test times keep one stage.
+
+The runner checks each stage without a mutation only when a planted bug passes the earlier stages. Each check runs all
+tests from the start through that stage. A failed check falls back to every test. A check that stays stuck stops the
+target. After a new check, the bug replays all checked tests so its later tests see its own state. Later bugs run the
+checked stages in order, each test once. A survivor passes every stage. Each definition checks its own stages. A timeout
+retry runs all checked tests with three times the last check's limit, then continues to the next stage if it passes. A
+fixed timeout or a stuck run gets no retry. After a fallback, a retry runs every test. Its limit is three times the
+all-tests mutant limit calculated from the measured baseline. A middle stage's shorter limit can catch a bug that only
+slows a test. The report names it as timed out. The EDN report keeps the total check time in `:plan-ms` and each check's
+tests, time, decision and number from 1 in `:plan-stages`. Each mutant's `:ms` sums every stage, replay and retry. These
+times and each mutant's time survive a restart in a new JVM. Reused outcomes from an earlier command have no time.
 
 To save a full test run for each mutant that no test reached in the baseline, add `--trust-coverage`. A mutant with an
 `:uncovered` plan is then reported as `:no-coverage` at once, without loading it or running a test. Without the option,
@@ -212,13 +218,14 @@ The console lists each survivor by line and column, the swap, and its function. 
 it shows the line before the swaps (`-`) once, and the line after each swap (`+`) under that swap, cut around the swap
 when the line is long. For more, read the page that `--html FILE` writes.
 
-The default timeout is 1.5 times the unmutated test time, plus 2 s. For selected tests, it uses the larger of their plan
-check and the sum of their times in the baseline. The first stage uses its own time. Once the full plan is checked, the
-remaining tests get the full plan's limit. This gives tests whose time varies, such as tests that start JVMs, more room.
-A mutant that passes that limit gets one more run with three times as long, if its threads end within the half-second
-grace. The second run decides whether it was caught, passed, or still timed out. When a stuck mutant leaves work in this
-target or a later one, the run continues in child JVMs. `--timeout MS` sets an exact limit and gives a mutant no second
-run.
+The default timeout is 1.5 times the unmutated test time, plus 2 s. Each stage's check uses the larger of its measured
+time and the sum of baseline times for its checked tests to set that stage's limit. A continuation uses its own stage's
+limit. After a new check, the mutant replays all checked tests with the new check's limit. A mutant run past its limit
+gets one retry if its threads end within the half-second grace. The retry runs all checked tests with three times the
+last check's limit, even when an earlier stage timed out. A successful retry can lead to more checks, replays and
+retries. After a failed check falls back to every test, a retry runs every test. Its limit is three times the all-tests
+mutant limit calculated from the measured baseline. A stuck run gets no retry. When a stuck mutant leaves work in this
+target or a later one, the run continues in child JVMs. `--timeout MS` sets an exact limit and gives a mutant no retry.
 
 The baseline may take up to 10 minutes by default. Use `--baseline-timeout MS` to give its recording attempts and plain
 fallback more time. It takes a positive whole number of milliseconds. It leaves mutant limits, their second run and plan
@@ -228,8 +235,9 @@ both cache keys.
 
 The console and the page's source view say which planted bugs ran again. A timeout whose threads ended shows its limit
 and a larger value to try, such as "Its tests ran past 2400 ms. --timeout 7200 gives them more time." Run again with
-that value and `--fresh` to tell a slow test from a loop. The cache keeps the second run's outcome, limit and retry
-flag. Updating the runner invalidates old cached timeouts, also with `--iterate`.
+that value and `--fresh` to tell a slow test from a loop. The cache and report keep the final outcome, whether any run
+retried, and the limit that applies: a later timeout's limit, or otherwise the latest retry's limit. Updating the runner
+invalidates old cached timeouts, also with `--iterate`.
 
 An endless loop in a planted bug is expected and counts as caught. Raise `--timeout` only if the tests are slow. A bug
 whose tests keep running after the timeout is listed under "Timed out". If it is the last bug left in the whole run, the
