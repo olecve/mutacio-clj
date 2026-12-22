@@ -1005,7 +1005,7 @@
                  (load! (in-wrapper original))
                  result
                  (catch Throwable e
-                   (assoc result :restore-error (ex-message e))))
+                   (assoc result :restore-error (or (ex-message e) (.getName (class e))))))
                :ms (Math/round (/ (- (System/nanoTime) started) 1e6)))))))
 
 (defn- uncovered-result
