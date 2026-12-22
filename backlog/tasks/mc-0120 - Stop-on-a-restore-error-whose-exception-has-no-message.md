@@ -1,13 +1,13 @@
 ---
 id: MC-0120
 title: "Stop on a restore error whose exception has no message"
-status: Next
+status: Done
 labels: ["run", "bug"]
 priority: high
 dependencies: []
 created_date: "2026-12-22"
 updated_date: "2026-12-22"
-references: ["https://github.com/olecve/mutacio-clj/pull/72"]
+references: ["https://github.com/olecve/mutacio-clj/pull/72", "https://github.com/olecve/mutacio-clj/pull/73"]
 ---
 
 ## Description
