@@ -588,7 +588,8 @@
          (cache/stop-note :plan-stuck true)))
   (is (= " The next run stops here again until these tests stop looping." (cache/stop-note :plan-stuck false))
       "nothing recorded, nothing kept")
-  (is (str/includes? (cache/stop-note :restore-error true) "this one too, so the next run runs the rest"))
+  (is (= " The cache keeps the mutants that finished, so the next run runs any unfinished mutants again."
+         (cache/stop-note :restore-error true)))
   (is (= " The cache has no outcome of this mutant, so the next run runs it again." (cache/stop-note :files-changed false)))
   (is (nil? (cache/stop-note nil true))))
 

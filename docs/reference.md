@@ -279,8 +279,10 @@ each new JVM runs only what is left. A stuck plan, whose tests loop with no muta
 loop there too. It stops the target with exit 2, as before.
 
 A failed restore also stops the target, even when the mutant is stuck. The summary keeps the failure in
-`:restore-error`. If two JVMs in a row stop on the same stuck mutant, the target stops with exit 2 and names the mutant.
-The run made no progress, such as when the cache could not be written.
+`:restore-error`. A mutant that passed only some stages before its restore failed has no outcome. It stays unreached, is
+not counted as a survivor or cached, and runs again on the next run. A mutant that passed every stage keeps its survivor
+outcome even if its restore failed. If two JVMs in a row stop on the same stuck mutant, the target stops with exit 2 and
+names the mutant. The run made no progress, such as when the cache could not be written.
 
 In a plain run, the command keeps its file guard from its own baseline. It checks before the first new JVM, after each
 new JVM ends, and before the next target starts. A changed file stops the whole run with exit 2.
@@ -737,18 +739,18 @@ child JVM that writes no report has zero counts and `:stopped` in the combined f
 the reason in words. A target that stopped during mutation also has `:stop-reason`: `:stuck`, `:plan-stuck`,
 `:restore-error` or `:files-changed`. A stuck stop remains when the new JVM limit is reached, two JVMs stop on the same
 mutant, or the restore failed. A stuck stop also has `:stuck-mutant`, the id where it stopped. A failed restore has
-`:restore-error` on the mutant and the target summary. Each target report has `:restarts`, a vector of the mutant ids
-that made the runner start a new JVM. The console prints one short line per restarted target with the count and these
-ids. When a stuck mutant leaves work in the target, the console names its place, says its loop counts as caught, and
-says the run goes on in a new JVM with the number of mutants left in that target. It prints no summary for that attempt.
-Each target prints one full summary at the end, from its last JVM, including the reused outcomes. A run that really
-stops keeps its summary and "Stopped early" with the reason, including the restart limit or no progress. Only the
-command's JVM writes user reports and pages, once from each final summary. Children write EDN reports under `reports/`
-in the cache folder and get no `--html`. A plain JVM that hands off writes no report or page. It writes them when the
-whole run ends, for every target, so no file of the run changes the cache key or the file guard while it runs. The page
-includes a file-change stop found after a child ends. Each mutant has an `:id` in the EDN report and the cache, such as
-`holds-focus?/490:43/remove->filter`: its definition, line, column and swap. It also has a place: the hash of its
-top-level definition's text, its line and column inside that definition, and its swap.
+`:restore-error` on the target summary, and on the mutant when it has a complete outcome. Each target report has
+`:restarts`, a vector of the mutant ids that made the runner start a new JVM. The console prints one short line per
+restarted target with the count and these ids. When a stuck mutant leaves work in the target, the console names its
+place, says its loop counts as caught, and says the run goes on in a new JVM with the number of mutants left in that
+target. It prints no summary for that attempt. Each target prints one full summary at the end, from its last JVM,
+including the reused outcomes. A run that really stops keeps its summary and "Stopped early" with the reason, including
+the restart limit or no progress. Only the command's JVM writes user reports and pages, once from each final summary.
+Children write EDN reports under `reports/` in the cache folder and get no `--html`. A plain JVM that hands off writes
+no report or page. It writes them when the whole run ends, for every target, so no file of the run changes the cache key
+or the file guard while it runs. The page includes a file-change stop found after a child ends. Each mutant has an `:id`
+in the EDN report and the cache, such as `holds-focus?/490:43/remove->filter`: its definition, line, column and swap. It
+also has a place: the hash of its top-level definition's text, its line and column inside that definition, and its swap.
 
 `--html FILE` writes a page that leads with the test gaps: each one's line before and after the change, a likely reason
 no test caught it, and the tests that run for it. Then come tables by function and by test, and the source. The function

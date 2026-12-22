@@ -35,8 +35,8 @@ the cache, so the next run runs it again.
 
 ### Acceptance checks
 
-- [ ] A regression test with a later killing stage fails without the fix.
-- [ ] The next run runs the mutant again and kills it.
+- [x] A regression test with a later killing stage fails without the fix.
+- [x] The next run runs the mutant again and kills it.
 
 ### Origin
 

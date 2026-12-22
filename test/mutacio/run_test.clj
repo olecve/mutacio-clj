@@ -3266,3 +3266,39 @@
         (is (= :restore-error (:stop-reason result)))
         (is (= "restore failed" (:restore-error result)))
         (is (= [1 2] (mapv :stage (get @(:plan-stages context) "width"))))))))
+
+(defn- run-with-restore-failure
+  "Run `mutants` and fail the restore of `width` at the `n`th load of its original."
+  [context mutants n]
+  (let [restores (atom 0)
+        recorded (atom [])
+        load-text run/load-text
+        result (with-redefs [run/load-text (fn [target text options]
+                                             (when (and (str/includes? text "80") (= n (swap! restores inc)))
+                                               (throw (ex-info "restore failed" {})))
+                                             (load-text target text options))]
+                 (quietly-run (assoc context :on-result #(swap! recorded conj %)) mutants))]
+    (assoc result :recorded @recorded)))
+
+(deftest a-restore-error-before-the-killing-stage-leaves-the-mutant-unreached
+  (with-more-stages {:kill-at :c}
+    (fn [context mutant]
+      (let [later (assoc mutant :id "later")
+            result (run-with-restore-failure context [mutant later] 2)]
+        (is (= :restore-error (:stop-reason result)))
+        (is (= "restore failed" (:restore-error result)))
+        (is (empty? (:results result)) "a partial pass is no survivor")
+        (is (empty? (:recorded result)) "so the cache gets no outcome")
+        (is (= [mutant later] (:unreached result)) "and the next run runs it again")
+        (is (= [1 2] (mapv :stage (get @(:plan-stages context) "width"))))))))
+
+(deftest a-restore-error-after-the-last-stage-keeps-the-survivor
+  (with-more-stages {}
+    (fn [context mutant]
+      (let [later (assoc mutant :id "later")
+            result (run-with-restore-failure context [mutant later] 5)]
+        (is (= :restore-error (:stop-reason result)))
+        (is (= [1 2 3 4 5] (mapv :stage (get @(:plan-stages context) "width"))))
+        (is (= [:passed] (mapv :outcome (:results result))))
+        (is (= (:results result) (:recorded result)))
+        (is (= [later] (:unreached result)))))))

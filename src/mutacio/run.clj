@@ -1044,12 +1044,14 @@
                          (update :timeout-ms #(or % (:timeout-ms previous)))))
                    result)]
       (if (and (:stages plan) (< (:checked-count plan) (count (:stages plan)))
-               (= :passed (:outcome result)) (not (:restore-error result)))
-        (let [expanded (next-test-plan context (:def mutant) plan)]
-          (if (= :stuck (:kind expanded))
-            (assoc mutant :plan-stuck? true :ms (:ms result))
-            ;; A check can change test state. Replay the checked prefix on the mutant.
-            (recur expanded true result)))
+               (= :passed (:outcome result)))
+        (if (:restore-error result)
+          (-> result (dissoc :outcome) (assoc :incomplete? true))
+          (let [expanded (next-test-plan context (:def mutant) plan)]
+            (if (= :stuck (:kind expanded))
+              (assoc mutant :plan-stuck? true :ms (:ms result))
+              ;; A check can change test state. Replay the checked prefix on the mutant.
+              (recur expanded true result))))
         result))))
 
 (def ^:private baseline-limit-ms 600000)
@@ -1368,7 +1370,8 @@
   "Run each mutant of `batch`, the mutants of one definition, in turn, and stop at the first whose tests keep looping, whose restore fails, or that changes a file.
 
   The context's :on-result, when given, gets each result as soon as it is known, also the one
-  the run stops at, but not one that changed a file. A run that stops says why as
+  the run stops at, but not one that changed a file or has unchecked stages after a failed
+  restore. The latter has no outcome and is first in :unreached. A run that stops says why as
   :stop-reason: :plan-stuck, when the tests of a definition keep running without a mutation,
   :stuck, when those of a mutant do, :restore-error, or :files-changed, when the snapshot of
   the context's :guard after a mutant that loaded differs from the reference, the last
@@ -1383,7 +1386,7 @@
          results []]
     (if (nil? mutant)
       {:results results}
-      (let [{:keys [stuck? restore-error plan-stuck? outcome]
+      (let [{:keys [stuck? restore-error plan-stuck? incomplete? outcome]
              :as result} (run-mutant context mutant)
             changed (when (and guard (not plan-stuck?) (not= :unviable outcome))
                       (guard/look guard))]
@@ -1404,9 +1407,10 @@
                      :unreached more))
 
           :else
-          (let [results (conj results result)]
-            (when-let [on-result (:on-result context)]
-              (on-result result))
+          (let [results (cond-> results (not incomplete?) (conj result))]
+            (when-not incomplete?
+              (when-let [on-result (:on-result context)]
+                (on-result result)))
             (cond
               (and stuck? (or (seq more) more-mutants?))
               {:results results
@@ -1422,7 +1426,7 @@
                                (str "\nAlso, restoring " (:def result) " failed, so the namespace stays mutated: "
                                     restore-error)))}
               restore-error {:results results
-                             :unreached more
+                             :unreached (if incomplete? (cons mutant more) more)
                              :stop-reason :restore-error
                              :restore-error restore-error
                              :stopped (str "restoring " (:def result) " failed, so the namespace stays mutated: "

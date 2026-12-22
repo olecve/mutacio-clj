@@ -167,6 +167,10 @@ slows a test. The report names it as timed out. The EDN report keeps the total c
 tests, time, decision and number from 1 in `:plan-stages`. Each mutant's `:ms` sums every stage, replay and retry. These
 times and each mutant's time survive a restart in a new JVM. Reused outcomes from an earlier command have no time.
 
+A failed restore stops the target. A planted bug that passed only some stages before that failure has no outcome: it is
+not counted as a survivor or cached, and runs again on the next run. A bug that passed every stage keeps its survivor
+outcome even if its restore failed.
+
 To save a full test run for each mutant that no test reached in the baseline, add `--trust-coverage`. A mutant with an
 `:uncovered` plan is then reported as `:no-coverage` at once, without loading it or running a test. Without the option,
 the runner checks it with every test. A plan of `:every` still runs every test with the option. The flag also reaches
