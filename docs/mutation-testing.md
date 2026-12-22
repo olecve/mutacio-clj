@@ -222,10 +222,10 @@ The default timeout is 1.5 times the unmutated test time, plus 2 s. Each stage's
 time and the sum of baseline times for its checked tests to set that stage's limit. A continuation uses its own stage's
 limit. After a new check, the mutant replays all checked tests with the new check's limit. A mutant run past its limit
 gets one retry if its threads end within the half-second grace. The retry runs all checked tests with three times the
-last check's limit, even when an earlier stage timed out. A successful retry can reach another check and replay. After a
-failed check falls back to every test, a retry runs every test with three times the baseline limit. A stuck run gets no
-retry. When a stuck mutant leaves work in this target or a later one, the run continues in child JVMs. `--timeout MS`
-sets an exact limit and gives a mutant no retry.
+last check's limit, even when an earlier stage timed out. A successful retry can lead to more checks, replays and
+retries. After a failed check falls back to every test, a retry runs every test with three times the baseline limit. A
+stuck run gets no retry. When a stuck mutant leaves work in this target or a later one, the run continues in child JVMs.
+`--timeout MS` sets an exact limit and gives a mutant no retry.
 
 The baseline may take up to 10 minutes by default. Use `--baseline-timeout MS` to give its recording attempts and plain
 fallback more time. It takes a positive whole number of milliseconds. It leaves mutant limits, their second run and plan
@@ -235,8 +235,9 @@ both cache keys.
 
 The console and the page's source view say which planted bugs ran again. A timeout whose threads ended shows its limit
 and a larger value to try, such as "Its tests ran past 2400 ms. --timeout 7200 gives them more time." Run again with
-that value and `--fresh` to tell a slow test from a loop. The cache keeps the second run's outcome, limit and retry
-flag. Updating the runner invalidates old cached timeouts, also with `--iterate`.
+that value and `--fresh` to tell a slow test from a loop. The cache and report keep the final outcome, whether any run
+retried, and the limit that applies: a later timeout's limit, or otherwise the latest retry's limit. Updating the runner
+invalidates old cached timeouts, also with `--iterate`.
 
 An endless loop in a planted bug is expected and counts as caught. Raise `--timeout` only if the tests are slow. A bug
 whose tests keep running after the timeout is listed under "Timed out". If it is the last bug left in the whole run, the

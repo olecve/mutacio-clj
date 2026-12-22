@@ -945,8 +945,10 @@
   that [[with-instrument-recording]] recorded. A mutant that only a test of another namespace than
   the target's own test namespace, [[own-test-ns]], kills is returned with :own-tests-passed?, so
   the report can tell a far kill from a near one. A default timeout whose threads end within
-  the grace gets one more run with three times the limit. That run decides the outcome and
-  sets :retried? and :timeout-ms. A stuck run or an explicit timeout gets no retry."
+  the grace gets one more run with three times the last checked limit. A successful retry can
+  lead to more checks and retries. The final result keeps the outcome, whether any run retried
+  in :retried?, and the applicable :timeout-ms: a later timeout's limit, or otherwise the latest
+  retry's limit. A stuck run or an explicit timeout gets no retry."
   [{:keys [target file timeout-ms active-plan continuation own-plan]
     :as context}
    {:keys [form-loc wrapper]

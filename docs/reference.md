@@ -253,9 +253,10 @@ limit, or `--timeout` when that option alone set it. Child JVMs, including repla
 When a mutant run passes its default limit and its threads end within the half-second grace, it retries once. The retry
 runs all checked tests, from the start through the last checked stage, with three times that check's limit. It never
 runs an unchecked test. A test failure kills the mutant, another timeout stays a timeout, and a pass continues with the
-next stage or survives when every stage passed. The report and cache keep that it retried and the second limit. An
-explicit `--timeout` or a stuck run gets no retry. After a failed check falls back to every test, a retry runs every
-test with three times the baseline's limit.
+next stage or survives when every stage passed. A successful retry can lead to more checks and retries. The report and
+cache keep the final outcome, whether any run retried, and the limit that applies: a later timeout's limit, or otherwise
+the latest retry's limit. An explicit `--timeout` or a stuck run gets no retry. After a failed check falls back to every
+test, a retry runs every test with three times the baseline's limit.
 
 The check for a kill by only another namespace's tests runs all own tests in the full selected list. Until the last
 stage is checked, its limit is the larger of the mutant run's limit and the baseline's limit, including fixtures. After
@@ -817,9 +818,10 @@ key, no test runs, the baseline included. If any target needs a baseline, one ba
 targets. The baseline record can be reused only with an exact key match. `--fresh` runs every mutant again and refreshes
 the full baseline once per command.
 
-An outcome found by the second run is cached as that outcome, with its second limit and retry flag. A second timeout is
-cached as a timeout. The hash of the runner's sources changes with the timeout rule, so timeouts cached by an older
-runner cannot skip the second run, also with `--iterate`.
+A successful retry can lead to more checks and retries. The cache and report keep the final outcome, whether any run
+retried, and the limit that applies: a later timeout's limit, or otherwise the latest retry's limit. The hash of the
+runner's sources changes with the timeout rule, so timeouts cached by an older runner cannot skip the retry, also with
+`--iterate`.
 
 ### Baseline reuse
 
