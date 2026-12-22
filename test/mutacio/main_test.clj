@@ -3055,6 +3055,7 @@
             (is (= (:plan-ms ran) (:plan-ms written)))
             (is (= (:plan-stages ran) (:plan-stages written)))
             (doseq [[def-name stages] (:plan-stages written)]
+              (is (= (vec (range 1 (inc (count stages)))) (mapv :stage stages)))
               (is (= (get-in written [:plan-ms def-name]) (reduce + (map :ms stages)))))
             (is (= #{"positive?" "negative?"} (set (keys (:plan-stages written)))))))))))
 

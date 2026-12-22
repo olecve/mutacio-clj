@@ -151,15 +151,21 @@ the whole run is. The legend explains the marks. A planted bug that the cache al
 mark.
 
 The selected tests of a planted bug run fastest first, by their times in the baseline, so a fast test that catches it
-saves the slow ones. The runner first checks a fast prefix without a mutation. It holds the fastest tests that fit in 1
-second of baseline time, at least one test. A namespace with once-fixtures stays whole. Only a planted bug that passes
-this stage needs the full selected plan checked. A failed check falls back to every test. A check that stays stuck stops
-the target. The first bug that needs the full plan replays the prefix after the check, so its later tests see its own
-state. Later bugs run the remaining tests directly after a passing first stage. A survivor passes both stages. Each
-definition checks its own stages. A retry after expansion runs the whole selected plan so the prefix prepares state for
-the rest. The EDN report keeps the total check time in `:plan-ms` and each stage's tests, time and decision in
-`:plan-stages`. These times and each mutant's time survive a restart in a new JVM. Reused outcomes from an earlier
-command have no time.
+saves the slow ones. The stages end at 1, 10, 60 and 180 seconds of baseline time from the start of the ordered list,
+then the rest. A unit is a test, or a whole namespace with once-fixtures. Each stage holds at least one unit and ends
+before the next unit would pass its budget. A large unit skips the budgets it passes. A short plan has fewer stages, and
+missing test times keep one stage.
+
+The runner checks each stage without a mutation only when a planted bug passes the earlier stages. Each check runs all
+tests from the start through that stage. A failed check falls back to every test. A check that stays stuck stops the
+target. After a new check, the bug replays all checked tests so its later tests see its own state. Later bugs run the
+checked stages in order, each test once. A survivor passes every stage. Each definition checks its own stages. A timeout
+retry runs all checked tests with three times the last check's limit, then continues to the next stage if it passes. A
+fixed timeout or a stuck run gets no retry. After a fallback, a retry runs every test with three times the baseline
+limit. A middle stage's shorter limit can catch a bug that only slows a test. The report names it as timed out. The EDN
+report keeps the total check time in `:plan-ms` and each check's tests, time, decision and number from 1 in
+`:plan-stages`. Each mutant's `:ms` sums every stage, replay and retry. These times and each mutant's time survive a
+restart in a new JVM. Reused outcomes from an earlier command have no time.
 
 To save a full test run for each mutant that no test reached in the baseline, add `--trust-coverage`. A mutant with an
 `:uncovered` plan is then reported as `:no-coverage` at once, without loading it or running a test. Without the option,

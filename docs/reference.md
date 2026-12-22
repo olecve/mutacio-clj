@@ -167,17 +167,17 @@ a test that passes only after another test can fail without the mutant, and the 
 that runs tests in a random order finds such tests. Until a suite is isolated, `-a` runs every test for each mutant in
 the usual order, without stages.
 
-A selected plan has a fast first stage and, when needed, a second stage. The first stage takes the first tests in their
-selected order whose baseline times fit in 1 second, with at least one test. Only namespaces with `:once` fixtures stay
-whole, even when the first group exceeds the budget; namespaces without them can split between stages, including those
-with `:each` fixtures. A plan with missing test times stays in one stage.
+A selected plan keeps the order of its tests and splits at 1, 10, 60 and 180 seconds of baseline time, counted from the
+start of the list, then the rest. A unit is one test, or a namespace group with `:once` fixtures. Namespaces with only
+`:each` fixtures can split. A stage ends before the unit that would pass its budget, but holds at least one unit. A
+large unit skips the budgets it passes. A short plan has fewer stages. A plan with missing test times keeps one stage.
 
-The runner checks the first stage once without a mutation. A failure falls back to every test. A check whose threads
-stay stuck stops the target with `:plan-stuck`. Each mutant then runs the first stage. A failure kills it. Only a mutant
-that passes needs the full plan checked without a mutation. That check uses the same fallback and stuck rules. The first
-mutant that needs it runs the full plan afterward. This replays its prefix because the check ran on the original
-definition and may have changed test state. Later mutants that pass the first stage run only the remaining tests, while
-the mutant stays loaded. A survivor passes both stages.
+The runner checks the first stage once without a mutation. It checks a later stage only when a mutant passed all the
+earlier stages. Each check runs every test from the start of the list through that stage, in order. A failed check falls
+back to every test for this and later mutants of the definition. A check whose threads stay stuck stops the target with
+`:plan-stuck`. A restore error stops the target before another check. The first mutant that needs a new check replays
+all checked tests afterward, since the check may have changed test state. Later mutants run the checked stages in order
+while the mutant stays loaded, each test once. A survivor passes every stage.
 
 Each definition checks its own stages. Checks are not shared across definitions: a mutant can leave shared test state
 dirty between them, even when their ordered test lists are equal.
@@ -236,26 +236,30 @@ baseline error.
 ### Timeouts
 
 A mutant's tests may run 1.5 times as long as the same tests ran without a mutation, plus 2 s. For every test, that time
-comes from the baseline. For the first stage of a function's selected tests, it is the larger of that stage's unmutated
-check and the sum of its tests' baseline times. After expansion, the full plan sets the limit in the same way. Each
-remaining-stage run gets that full limit. The first expanded mutant's replay also gets the full limit. A test with no
-recorded time adds nothing to that sum, so the plan check still sets a lower bound. The baseline itself may take up to
-10 minutes. `--timeout MS` replaces both limits with exactly MS. `--baseline-timeout MS` sets only the baseline's limit,
-for each recording attempt and the plain fallback. With both options, `--baseline-timeout` sets the baseline's limit and
-`--timeout` sets mutant and plan limits. Both options take a positive whole number of milliseconds.
+comes from the baseline. For each stage of selected tests, it is the larger of that stage's unmutated check time and the
+sum of the baseline times of all tests through that stage. A mutant run uses its stage's limit. A replay uses the new
+check's limit. A middle stage can time out a mutant that only slows a test, even if the full plan's longer limit would
+let it pass. This outcome is reported as a timeout. A test with no recorded time adds nothing to that sum, so the plan
+check still sets a lower bound. The baseline itself may take up to 10 minutes. `--timeout MS` replaces both limits with
+exactly MS. `--baseline-timeout MS` sets only the baseline's limit, for each recording attempt and the plain fallback.
+With both options, `--baseline-timeout` sets the baseline's limit and `--timeout` sets mutant and plan limits. Both
+options take a positive whole number of milliseconds.
 
 `--baseline-timeout` leaves mutant limits, their second run and plan checks unchanged. The default mutant timeout still
 comes from the accepted baseline's measured time. A baseline timeout message names `--baseline-timeout` to raise the
 limit, or `--timeout` when that option alone set it. Child JVMs, including replacements after a stuck mutant, get
 `--baseline-timeout`. It stays out of both the outcome and baseline cache keys.
 
-When a mutant passes the default limit and its threads end within the half-second grace, its tests run once more with
-three times that limit. The second run decides the outcome: a test failure kills it, a pass survives (or has no
-coverage), and another timeout stays a timeout. The report and cache keep that it ran again and the second limit. An
-explicit `--timeout` gives a mutant no second run. After expansion, a retry runs the whole selected plan, including the
-first stage that prepares test state. The check for a kill by only another namespace's tests uses the full checked
-plan's timeout, including fixture time, or the mutant run's limit if larger. Before the full plan is checked, it uses
-the baseline's timeout, which includes fixtures. An explicit timeout stays fixed.
+When a mutant run passes its default limit and its threads end within the half-second grace, it retries once. The retry
+runs all checked tests, from the start through the last checked stage, with three times that check's limit. It never
+runs an unchecked test. A test failure kills the mutant, another timeout stays a timeout, and a pass continues with the
+next stage or survives when every stage passed. The report and cache keep that it retried and the second limit. An
+explicit `--timeout` or a stuck run gets no retry. After a failed check falls back to every test, a retry runs every
+test with three times the baseline's limit.
+
+The check for a kill by only another namespace's tests runs all own tests in the full selected list. Until the last
+stage is checked, its limit is the larger of the mutant run's limit and the baseline's limit, including fixtures. After
+the last check, it is the larger of the mutant run's limit and that check's limit. An explicit timeout stays fixed.
 
 For a timeout whose threads ended, the console's "Timed out" section and the page's source view show the limit the tests
 passed and a `--timeout` value three times as large. For example: "Its tests ran past 2400 ms. --timeout 7200 gives them
@@ -442,17 +446,19 @@ can inspect its resource times in the setup exception.
 Each target report has `:prepare-ms` for reading its source and building its scope and cache data, and `:load-ms` for
 loading its namespace when the runner loads it, both in whole milliseconds. Its `:plan-ms` map gives each definition's
 name and the total whole milliseconds of its stage checks without a mutation. Its `:plan-stages` map gives each
-definition a vector in check order. Each entry has `:tests`, the ordered test symbols, `:ms`, the check time, `:kind`,
-the decision (`:subset`, `:every` or `:stuck`). Each definition has its own checks. The entries' times sum to
-`:plan-ms`. Definitions with no stage check in this run have no entry. Both keys are absent when no check ran. The cache
-stores no plan times. One target with `-r run.edn` keeps this report at the top level.
+definition a vector in check order. Each entry has `:stage`, counted from 1, `:tests`, all ordered test symbols through
+that stage, `:ms`, the check time, and `:kind`, the decision (`:subset`, `:every` or `:stuck`). Each definition has its
+own checks. The entries' times sum to `:plan-ms`. Definitions with no stage check in this run have no entry. Both keys
+are absent when no check ran. The cache stores no plan times. One target with `-r run.edn` keeps this report at the top
+level.
 
 Each target also has a `:trace` and `:trace-origin-ms`. The origin is the command's start as epoch milliseconds, so a
 parent can place a child's local times on the same clock. `:trace` has two parts:
 
 - `:steps` is a vector in start order. It keeps baseline and JVM start steps, and each definition step over 1000 ms.
 - `:small-steps` groups definition steps of 0 through 1000 ms under `[jvm kind definition]`. Each group has `:count`,
-  `:ms`, `:test-count` and `:slowest-test`. It preserves totals without a row for each fast execution.
+  `:ms`, `:test-count` and `:slowest-test`. It preserves totals without a row for each fast execution. Stages stay
+  combined in each group.
 
 Each detailed step has these keys. All times are whole milliseconds.
 
@@ -463,6 +469,7 @@ Each detailed step has these keys. All times are whole milliseconds.
 | `:start-ms`     | The start since the command began, also with `--jvm-per-target` and after a handoff.                         |
 | `:ms`           | Elapsed time of this execution, including retries, restoration and checks that wait for test threads to end. |
 | `:def`          | The definition name for a plan check or mutant.                                                              |
+| `:stage`        | The stage number from 1 for a plan check.                                                                    |
 | `:mutant`       | The mutant ID for a mutant execution.                                                                        |
 | `:test-count`   | The tests that started, including repeated runs and nested tests.                                            |
 | `:slowest-test` | When a test ran, `{:test qualified-symbol :ms time}` for the slowest observed test run.                      |
@@ -471,8 +478,8 @@ A step also keeps its available `:outcome`, `:stuck?`, `:retried?` and `:timeout
 Tests that fail or time out retain their elapsed time even without an end event. Test time starts at its begin event; a
 missing end event uses the run's snapshot time. Namespace fixture time stays in the step's elapsed total. Repeated calls
 of the same test within one test run sum their time; a recursive call of that test counts at its outer call only. A
-mutant replay after a full plan check is a separate execution. The check and the replay do not overlap. The legacy
-mutant `:ms` sums its executions; the trace never adds that sum as another step.
+mutant replay after a new stage check is a separate execution. The check and the replay do not overlap. The mutant `:ms`
+sums every stage, replay and retry; the trace never adds that sum as another step.
 
 A baseline entry measures elapsed wall time, including reuse and failed attempts. Reuse starts no tests and imports no
 stored test times into the trace. Baseline worker entries have `:work? true`, `:worker` and `:generation`; their
