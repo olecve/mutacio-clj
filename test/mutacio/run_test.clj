@@ -3266,3 +3266,20 @@
         (is (= :restore-error (:stop-reason result)))
         (is (= "restore failed" (:restore-error result)))
         (is (= [1 2] (mapv :stage (get @(:plan-stages context) "width"))))))))
+
+(deftest a-restore-error-with-no-message-starts-no-later-check-or-mutant
+  (with-more-stages {}
+    (fn [context mutant]
+      (let [restores (atom 0)
+            load-text run/load-text
+            result (with-redefs [run/load-text (fn [target text options]
+                                                 (when (and (str/includes? text "80") (= 2 (swap! restores inc)))
+                                                   (throw (RuntimeException.)))
+                                                 (load-text target text options))]
+                     (quietly-run context [mutant mutant]))]
+        (is (= :restore-error (:stop-reason result)))
+        (is (= "java.lang.RuntimeException" (:restore-error result)))
+        (is (= (:restore-error result) (:restore-error (first (:results result)))))
+        (is (= [1 2] (mapv :stage (get @(:plan-stages context) "width"))))
+        (is (= 1 (count (:results result))))
+        (is (= [mutant] (:unreached result)))))))
