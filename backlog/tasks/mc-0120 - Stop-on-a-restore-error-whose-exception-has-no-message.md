@@ -30,8 +30,8 @@ Always store a value: `(or (ex-message e) (str (class e)))`, or keep the excepti
 
 ### Acceptance checks
 
-- [ ] A regression test throws an exception with no message on restore and fails without the fix.
-- [ ] The run stops with the restore error, as it does for an exception with a message.
+- [x] A regression test throws an exception with no message on restore and fails without the fix.
+- [x] The run stops with the restore error, as it does for an exception with a message.
 
 ### Origin
 
