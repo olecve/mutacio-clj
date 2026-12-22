@@ -3184,7 +3184,7 @@
               retried (first (:results result))]
           (is (= :stuck (:stop-reason result)))
           (is (= [mutant] (:unreached result)))
-          (is (empty? (:results result)))
+          (is (= 1 (count (:results result))))
           (is (= :timeout (:outcome retried)))
           (is (:retried? retried))
           (is (true? (:stuck? retried)))
@@ -3272,13 +3272,17 @@
   [context mutants n]
   (let [restores (atom 0)
         recorded (atom [])
+        forgotten (atom [])
         load-text run/load-text
         result (with-redefs [run/load-text (fn [target text options]
                                              (when (and (str/includes? text "80") (= n (swap! restores inc)))
                                                (throw (ex-info "restore failed" {})))
                                              (load-text target text options))]
-                 (quietly-run (assoc context :on-result #(swap! recorded conj %)) mutants))]
-    (assoc result :recorded @recorded)))
+                 (quietly-run (assoc context
+                                     :on-result #(swap! recorded conj %)
+                                     :on-forget #(swap! forgotten conj %))
+                              mutants))]
+    (assoc result :recorded @recorded :forgotten @forgotten)))
 
 (deftest a-restore-error-before-the-killing-stage-leaves-the-mutant-unreached
   (with-more-stages {:kill-at :c}
@@ -3289,6 +3293,7 @@
         (is (= "restore failed" (:restore-error result)))
         (is (empty? (:results result)) "a partial pass is no survivor")
         (is (empty? (:recorded result)) "so the cache gets no outcome")
+        (is (= [mutant] (:forgotten result)) "and drops the one it held")
         (is (= [mutant later] (:unreached result)) "and the next run runs it again")
         (is (= [1 2] (mapv :stage (get @(:plan-stages context) "width"))))))))
 
@@ -3301,6 +3306,7 @@
         (is (= [1 2 3 4 5] (mapv :stage (get @(:plan-stages context) "width"))))
         (is (= [:passed] (mapv :outcome (:results result))))
         (is (= (:results result) (:recorded result)))
+        (is (empty? (:forgotten result)))
         (is (= [later] (:unreached result)))))))
 
 (deftest a-restore-error-with-no-message-starts-no-later-check-or-mutant

@@ -1371,8 +1371,8 @@
 
   The context's :on-result, when given, gets each result as soon as it is known, also the one
   the run stops at, but not one that changed a file or has unchecked stages after a failed
-  restore. The latter has no outcome and is first in :unreached. A run that stops says why as
-  :stop-reason: :plan-stuck, when the tests of a definition keep running without a mutation,
+  restore. The latter has no outcome, goes to :on-forget, and is first in :unreached. A run
+  that stops says why as :stop-reason: :plan-stuck, when the tests of a definition keep running without a mutation,
   :stuck, when those of a mutant do, :restore-error, or :files-changed, when the snapshot of
   the context's :guard after a mutant that loaded differs from the reference, the last
   snapshot with no change. A mutant that changed a file gets no outcome, and the context's
@@ -1408,7 +1408,9 @@
 
           :else
           (let [results (cond-> results (not incomplete?) (conj result))]
-            (when-not incomplete?
+            (if incomplete?
+              (when-let [on-forget (:on-forget context)]
+                (on-forget mutant))
               (when-let [on-result (:on-result context)]
                 (on-result result)))
             (cond
