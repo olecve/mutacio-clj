@@ -7,12 +7,15 @@
   (let [width (target/width)
         {:keys [kill-at fail-check-at delay-at delay-ms transient? dependent? loop-at]} @target/settings]
     (swap! target/events conj [stage width])
-    (if (= stage :a)
-      (reset! target/state width)
-      (when dependent? (is (= width @target/state))))
+    (when dependent?
+      (if (= stage :a)
+        (reset! target/state width)
+        (is (= width @target/state))))
     (when (= stage fail-check-at) (is @target/ready))
     (when (and (= stage loop-at) (= width 80))
-      (while (not @target/release) (Thread/yield)))
+      (reset! target/loop-thread (Thread/currentThread))
+      (let [deadline (+ (System/nanoTime) 3000000000)]
+        (while (and (not @target/release) (< (System/nanoTime) deadline)) (Thread/yield))))
     (when (and (= stage delay-at) (not= width 80)
                (or (not transient?) (= 1 (swap! target/attempts inc))))
       (Thread/sleep (long delay-ms)))

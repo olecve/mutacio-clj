@@ -2929,7 +2929,11 @@
         (reset! @(resolve 'mutacio.fixtures.target/settings) settings)
         (try
           (with-redefs [run/stage-budgets-ms [10 20 30 40]] (f context mutant))
-          (finally (reset! @(resolve 'mutacio.fixtures.target/release) true)))))))
+          (finally
+            (reset! @(resolve 'mutacio.fixtures.target/release) true)
+            (when-let [^Thread thread @@(resolve 'mutacio.fixtures.target/loop-thread)]
+              (.join thread 1000)
+              (is (not (.isAlive thread))))))))))
 
 (deftest two-and-more-stages-agree-on-project-outcomes
   (doseq [settings [{:kill-at :c}
@@ -2966,19 +2970,36 @@
     (fn [context mutant]
       (let [trace (atom {})
             times (atom [])
+            calls (atom [])
             execute @#'run/run-mutant-stage*
+            run-tests run/run-tests
             context (assoc context :trace trace :trace-origin-ms (System/currentTimeMillis))
             results (with-redefs-fn {#'report/trace-detail-ms -1
+                                     #'run/timed (fn [f] (assoc (f) :ms 1))
+                                     #'run/default-timeout-ms #(+ 100 (long %))
+                                     #'run/run-tests (fn [& args]
+                                                       (when (and (= 4 (count args)) (= 81 ((resolve 'mutacio.fixtures.target/width))))
+                                                         (swap! calls conj [(nth args 2) (second args)]))
+                                                       (apply run-tests args))
                                      #'run/run-mutant-stage* (fn [& args]
                                                                (let [result (update (apply execute args) :ms + 100)]
                                                                  (swap! times conj (:ms result))
                                                                  result))}
                       #(:results (quietly-run context [mutant mutant])))
             checks (get @(:plan-stages context) "width")
+            prefixes '[[mutacio.fixtures.checks-test/a]
+                       [mutacio.fixtures.checks-test/a mutacio.fixtures.checks-test/b]
+                       [mutacio.fixtures.checks-test/a mutacio.fixtures.checks-test/b mutacio.fixtures.checks-test/c]
+                       [mutacio.fixtures.checks-test/a mutacio.fixtures.checks-test/b mutacio.fixtures.checks-test/c mutacio.fixtures.checks-test/d]
+                       [mutacio.fixtures.checks-test/a mutacio.fixtures.checks-test/b mutacio.fixtures.checks-test/c mutacio.fixtures.checks-test/d mutacio.fixtures.checks-test/e mutacio.fixtures.target-test/own]]
+            stages '[[mutacio.fixtures.checks-test/a]
+                     [mutacio.fixtures.checks-test/b]
+                     [mutacio.fixtures.checks-test/c]
+                     [mutacio.fixtures.checks-test/d]
+                     [mutacio.fixtures.checks-test/e mutacio.fixtures.target-test/own]]
             steps (:steps @trace)]
         (is (= [:passed :passed] (mapv :outcome results)))
         (is (= [1 2 3 4 5] (mapv :stage checks)))
-        (is (= [1 2 3 4 6] (mapv (comp count :tests) checks)))
         (is (= (reduce + (map :ms checks)) (get @(:plan-ms context) "width")))
         (is (= 6 (count @times)))
         (is (= (reduce + (take 5 @times)) (:ms (first results))))
@@ -2986,42 +3007,45 @@
         (is (= [1 2 3 4 5] (mapv :stage (filter #(= :plan-check (:kind %)) steps))))
         (is (= [:plan-check :mutant :plan-check :mutant :plan-check :mutant :plan-check :mutant :plan-check :mutant :mutant]
                (mapv :kind steps)))
-        (is (= '[[mutacio.fixtures.checks-test/a]
-                 [mutacio.fixtures.checks-test/a mutacio.fixtures.checks-test/b]
-                 [mutacio.fixtures.checks-test/a mutacio.fixtures.checks-test/b mutacio.fixtures.checks-test/c]
-                 [mutacio.fixtures.checks-test/a mutacio.fixtures.checks-test/b mutacio.fixtures.checks-test/c mutacio.fixtures.checks-test/d]
-                 [mutacio.fixtures.checks-test/a mutacio.fixtures.checks-test/b mutacio.fixtures.checks-test/c mutacio.fixtures.checks-test/d mutacio.fixtures.checks-test/e mutacio.fixtures.target-test/own]]
-               (mapv :tests checks)))
-        (is (= [[:a 81] [:b 81] [:c 81] [:d 81] [:e 81] [:own 81]]
-               (vec (take-last 6 @@(resolve 'mutacio.fixtures.target/events)))))))))
+        (is (= prefixes (mapv :tests checks)))
+        (is (= (into prefixes stages) (mapv first @calls)))
+        (is (= [110 120 130 140 650 110 120 130 140 650] (mapv second @calls)))))))
 
 (deftest a-timeout-retries-all-checked-stages-and-then-can-reach-a-new-stage
-  (with-more-stages {:kill-at :c}
-    (fn [context mutant]
-      (with-redefs [run/default-timeout-ms (constantly 100)]
-        (quietly-run context [mutant])
-        (reset! @(resolve 'mutacio.fixtures.target/settings) {:delay-at :b
-                                                              :delay-ms 1000
-                                                              :transient? true
-                                                              :kill-at :d
-                                                              :dependent? true})
-        (let [calls (atom [])
-              run-tests run/run-tests
-              result (with-redefs [run/run-tests (fn [& args]
-                                                   (when (and (= 4 (count args)) (= 81 ((resolve 'mutacio.fixtures.target/width))))
-                                                     (swap! calls conj [(nth args 2) (second args)]))
-                                                   (apply run-tests args))]
-                       (first (:results (quietly-run context [mutant]))))]
-          (is (= :failed (:outcome result)))
-          (is (= 'mutacio.fixtures.checks-test/d (:killed-by result)))
-          (is (:retried? result))
-          (is (= [100 100 300 100 3000] (mapv second @calls)))
-          (is (= '[[mutacio.fixtures.checks-test/a]
-                   [mutacio.fixtures.checks-test/b]
-                   [mutacio.fixtures.checks-test/a mutacio.fixtures.checks-test/b mutacio.fixtures.checks-test/c]
-                   [mutacio.fixtures.checks-test/a mutacio.fixtures.checks-test/b mutacio.fixtures.checks-test/c mutacio.fixtures.checks-test/d]
-                   [mutacio.fixtures.target-test/own]] (mapv first @calls)))
-          (is (= [1 2 3 4] (mapv :stage (get @(:plan-stages context) "width")))))))))
+  (doseq [later-retry? [false true]]
+    (with-more-stages {:kill-at :c}
+      (fn [context mutant]
+        (with-redefs [run/timed (fn [f] (assoc (f) :ms 0))
+                      run/default-timeout-ms #(* 10 (long %))]
+          (quietly-run context [mutant])
+          (reset! @(resolve 'mutacio.fixtures.target/settings) {:kill-at :d
+                                                                :dependent? true})
+          (let [calls (atom [])
+                run-tests run/run-tests
+                result (with-redefs [run/run-tests (fn [& args]
+                                                     (let [mutant? (and (= 4 (count args)) (= 81 ((resolve 'mutacio.fixtures.target/width))))
+                                                           tests (nth args 2 nil)
+                                                           limit (second args)]
+                                                       (when mutant? (swap! calls conj [tests limit]))
+                                                       (if (and mutant? (or (= tests '[mutacio.fixtures.checks-test/b])
+                                                                            (and later-retry? (= limit 400))))
+                                                         {:outcome :timeout}
+                                                         (apply run-tests args))))]
+                         (first (:results (quietly-run context [mutant]))))
+                prefix '[mutacio.fixtures.checks-test/a mutacio.fixtures.checks-test/b mutacio.fixtures.checks-test/c]
+                next-prefix (conj prefix 'mutacio.fixtures.checks-test/d)]
+            (is (= :failed (:outcome result)))
+            (is (= 'mutacio.fixtures.checks-test/d (:killed-by result)))
+            (is (:retried? result))
+            (is (= (if later-retry? 1200 900) (:timeout-ms result)))
+            (is (= (if later-retry? [100 200 900 400 1200 3000] [100 200 900 400 3000])
+                   (mapv second @calls)))
+            (is (= (cond-> '[[mutacio.fixtures.checks-test/a] [mutacio.fixtures.checks-test/b]]
+                     true (conj prefix next-prefix)
+                     later-retry? (conj next-prefix)
+                     true (conj '[mutacio.fixtures.target-test/own]))
+                   (mapv first @calls)))
+            (is (= [1 2 3 4] (mapv :stage (get @(:plan-stages context) "width"))))))))))
 
 (deftest an-own-fixture-past-the-second-stage-keeps-the-baseline-limit
   (doseq [last-checked? [false true]]
@@ -3044,12 +3068,113 @@
             (is (= [(if last-checked? 650 3000)] @limits))
             (is (= (if last-checked? 5 3) (:checked-count (get @(:plans context) "width"))))))))))
 
+(deftest a-staged-retry-keeps-the-mutant-limit-for-own-tests
+  (doseq [last-checked? [false true]]
+    (with-more-stages (if last-checked? {} {:kill-at :c})
+      (fn [context mutant]
+        (with-redefs [run/timed (fn [f] (assoc (f) :ms 0))
+                      run/default-timeout-ms #(+ 100 (long %))]
+          (let [context (assoc context :timeout-ms 200)
+                _ (quietly-run context [mutant])
+                limits (atom [])
+                run-tests run/run-tests
+                _ (reset! @(resolve 'mutacio.fixtures.target/settings) {:kill-at :c})
+                result (with-redefs [run/run-tests (fn [& args]
+                                                     (if (and (= 4 (count args))
+                                                              (= 81 ((resolve 'mutacio.fixtures.target/width)))
+                                                              (= '[mutacio.fixtures.checks-test/b] (nth args 2)))
+                                                       {:outcome :timeout}
+                                                       (apply run-tests args)))
+                                     run/own-tests-run (fn [_ _ tests limit]
+                                                         (swap! limits conj [tests limit])
+                                                         {:outcome :passed})]
+                         (first (:results (quietly-run context [mutant]))))]
+            (is (= :failed (:outcome result)))
+            (is (= 'mutacio.fixtures.checks-test/c (:killed-by result)))
+            (is (:retried? result))
+            (is (:own-tests-passed? result))
+            (is (= [(if last-checked? 1950 390)] (mapv second @limits)))
+            (is (= '[[mutacio.fixtures.checks-test/a mutacio.fixtures.checks-test/b mutacio.fixtures.checks-test/c
+                      mutacio.fixtures.checks-test/d mutacio.fixtures.checks-test/e mutacio.fixtures.target-test/own]]
+                   (mapv first @limits)))
+            (is (= (if last-checked? 5 3) (:checked-count (get @(:plans context) "width"))))))))))
+
+(deftest a-failed-continuation-skips-later-checked-stages
+  (with-more-stages {}
+    (fn [context mutant]
+      (quietly-run context [mutant])
+      (reset! @(resolve 'mutacio.fixtures.target/settings) {:kill-at :c})
+      (reset! @(resolve 'mutacio.fixtures.target/events) [])
+      (let [calls (atom [])
+            run-tests run/run-tests
+            result (with-redefs [run/run-tests (fn [& args]
+                                                 (when (= 4 (count args)) (swap! calls conj (nth args 2)))
+                                                 (apply run-tests args))]
+                     (first (:results (quietly-run context [mutant]))))]
+        (is (= :failed (:outcome result)))
+        (is (= 'mutacio.fixtures.checks-test/c (:killed-by result)))
+        (is (= '[[mutacio.fixtures.checks-test/a] [mutacio.fixtures.checks-test/b] [mutacio.fixtures.checks-test/c]
+                 (mutacio.fixtures.target-test/own)] @calls))
+        (is (= [[:a 81] [:b 81] [:c 81] [:own 81]] @@(resolve 'mutacio.fixtures.target/events)))
+        (is (= 5 (:checked-count (get @(:plans context) "width"))))
+        (is (= [1 2 3 4 5] (mapv :stage (get @(:plan-stages context) "width"))))))))
+
+(deftest a-stuck-middle-check-records-its-stage-and-stops
+  (with-more-stages {:loop-at :c}
+    (fn [context mutant]
+      (let [result (quietly-run (assoc context :fixed-timeout? true :timeout-ms 100) [mutant mutant])
+            checks (get @(:plan-stages context) "width")]
+        (is (= :plan-stuck (:stop-reason result)))
+        (is (empty? (:results result)))
+        (is (= [mutant mutant] (:unreached result)))
+        (is (= {:kind :stuck} (get @(:plans context) "width")))
+        (is (= [:subset :subset :stuck] (mapv :kind checks)))
+        (is (= [1 2 3] (mapv :stage checks)))
+        (is (= '[mutacio.fixtures.checks-test/a mutacio.fixtures.checks-test/b mutacio.fixtures.checks-test/c]
+               (:tests (last checks))))
+        (is (nat-int? (:ms (last checks))))
+        (is (= (reduce + (map :ms checks)) (get @(:plan-ms context) "width")))))))
+
+(deftest a-stuck-retry-stops-before-the-next-mutant
+  (with-more-stages {:kill-at :c}
+    (fn [context mutant]
+      (with-redefs [run/timed (fn [f] (assoc (f) :ms 0))
+                    run/default-timeout-ms #(* 10 (long %))]
+        (quietly-run context [mutant])
+        (let [calls (atom [])
+              run-tests run/run-tests
+              result (with-redefs [run/stuck? #(boolean (:retry-stuck? %))
+                                   run/run-tests (fn [& args]
+                                                   (let [mutant? (and (= 4 (count args)) (= 81 ((resolve 'mutacio.fixtures.target/width))))
+                                                         tests (nth args 2 nil)
+                                                         limit (second args)]
+                                                     (when mutant? (swap! calls conj [tests limit]))
+                                                     (cond
+                                                       (and mutant? (= limit 900)) {:outcome :timeout
+                                                                                    :retry-stuck? true}
+                                                       (and mutant? (= tests '[mutacio.fixtures.checks-test/b])) {:outcome :timeout}
+                                                       :else (apply run-tests args))))]
+                       (quietly-run context [mutant mutant]))
+              retried (first (:results result))]
+          (is (= :stuck (:stop-reason result)))
+          (is (= [mutant] (:unreached result)))
+          (is (= 1 (count (:results result))))
+          (is (= :timeout (:outcome retried)))
+          (is (:retried? retried))
+          (is (true? (:stuck? retried)))
+          (is (= 900 (:timeout-ms retried)))
+          (is (= '[[[mutacio.fixtures.checks-test/a] 100]
+                   [[mutacio.fixtures.checks-test/b] 200]
+                   [[mutacio.fixtures.checks-test/a mutacio.fixtures.checks-test/b mutacio.fixtures.checks-test/c] 900]]
+                 @calls)))))))
+
 (deftest a-middle-stage-slowdown-is-reported-as-a-timeout
   (let [run-project (fn [two?]
                       (with-more-stages {:delay-at :c
                                          :delay-ms 450}
                         (fn [context mutant]
-                          (with-redefs [run/default-timeout-ms #(+ 50 (long %))]
+                          (with-redefs [run/timed (fn [f] (assoc (f) :ms 0))
+                                        run/default-timeout-ms #(+ 50 (long %))]
                             (let [run #(quietly-run context [mutant])
                                   result (if two? (with-redefs [run/stage-budgets-ms [10]] (run)) (run))]
                               (assoc (report/summarize (assoc result :defs-in-scope ["width"] :plans @(:plans context)))
@@ -3084,10 +3209,17 @@
         (is (= [1 2 3] (mapv :stage (get @(:plan-stages context) "width"))))))))
 
 (deftest all-tests-use-one-run-in-the-usual-order
-  (with-more-stages {:dependent? true}
+  (with-more-stages {}
     (fn [context mutant]
       (let [events @(resolve 'mutacio.fixtures.target/events)]
-        (is (= :passed (:outcome (run/run-tests (:test-nss context) 3000))))
+        (is (= :passed (:outcome (run/run-tests (:test-nss context) 1000
+                                                '[mutacio.fixtures.checks-test/e mutacio.fixtures.checks-test/d
+                                                  mutacio.fixtures.checks-test/c mutacio.fixtures.checks-test/b
+                                                  mutacio.fixtures.checks-test/a mutacio.fixtures.target-test/own]))))
+        (reset! events [])
+        (is (= :passed (:outcome (run/run-tests (:test-nss context) 1000))))
+        (is (nil? @@(resolve 'mutacio.fixtures.target/state)))
+        (is (false? @@(resolve 'mutacio.fixtures.target/ready)))
         (let [usual-order (mapv first @events)]
           (reset! events [])
           (is (= :passed (:outcome (first (:results (quietly-run (assoc context :select? false) [mutant]))))))

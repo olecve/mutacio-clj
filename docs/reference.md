@@ -446,11 +446,11 @@ can inspect its resource times in the setup exception.
 Each target report has `:prepare-ms` for reading its source and building its scope and cache data, and `:load-ms` for
 loading its namespace when the runner loads it, both in whole milliseconds. Its `:plan-ms` map gives each definition's
 name and the total whole milliseconds of its stage checks without a mutation. Its `:plan-stages` map gives each
-definition a vector in check order. Each entry has `:stage`, counted from 1, `:tests`, all ordered test symbols through
-that stage, `:ms`, the check time, and `:kind`, the decision (`:subset`, `:every` or `:stuck`). Each definition has its
-own checks. The entries' times sum to `:plan-ms`. Definitions with no stage check in this run have no entry. Both keys
-are absent when no check ran. The cache stores no plan times. One target with `-r run.edn` keeps this report at the top
-level.
+definition a vector in check order. Each entry has `:stage`, counted from 1 in each JVM, `:tests`, all ordered test
+symbols through that stage, `:ms`, the check time, and `:kind`, the decision (`:subset`, `:every` or `:stuck`). After a
+restart, entries are joined in attempt order, so stage numbers can be `[1 2 3 1 2]`. Each definition has its own checks.
+The entries' times sum to `:plan-ms`. Definitions with no stage check in this run have no entry. Both keys are absent
+when no check ran. The cache stores no plan times. One target with `-r run.edn` keeps this report at the top level.
 
 Each target also has a `:trace` and `:trace-origin-ms`. The origin is the command's start as epoch milliseconds, so a
 parent can place a child's local times on the same clock. `:trace` has two parts:

@@ -925,7 +925,6 @@
       (if (and (= :passed (:outcome run)) (seq more))
         (recur more)
         (let [retry? (and (= :timeout (:outcome run)) (not fixed-timeout?) (not stuck))
-              retry-plan (or retry-plan plan)
               limit (if retry? (* 3 (:timeout-ms retry-plan)) (:timeout-ms stage))
               result (if retry? (observed-tests test-nss limit (:tests retry-plan) target) run)]
           (assoc result :stuck? (if retry? (stuck? result) stuck) :retried? retry? :timeout-ms limit))))))

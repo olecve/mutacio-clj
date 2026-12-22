@@ -194,8 +194,9 @@ of [ADR 0011](0011-run-mutants-in-parallel-worker-jvms.md) are not built yet.
   limit after the first stage.
 - A mutant run of a middle stage gets the shorter limit of that stage's check. A mutant that only makes a test slower
   can then time out where today's full limit would let it pass. For example, a check of 10 s gives a limit of 17 s, and
-  51 s on the retry. A timeout counts as a kill, so the outcome can change from survived to timed out. ADR 0017 already
-  has this for the first stage.
+  51 s on the retry. The outcome can change from survived to timed out. A timeout stays `:timeout` in the report and is
+  excluded from the score. It is accepted for the exit code when no gaps remain. ADR 0017 already has this for the first
+  stage.
 - `mutacio.socket-worker` does not get faster. On 2026-12-20 it had no full check, and its mutants took 3524 s of its
   4222 s.
 
@@ -240,7 +241,7 @@ of [ADR 0011](0011-run-mutants-in-parallel-worker-jvms.md) are not built yet.
 - The traces that found the cost:
   [MC-0111](../../backlog/tasks/mc-0111%20-%20Trace-where-a-run-spends-its-time-across-all-its-JVMs.md) and
   [MC-0115](../../backlog/tasks/mc-0115%20-%20Find-why-stuck-mutants-in-main-cost-an-hour.md).
-- The stage code: `ordered-tests`, `first-stage-tests`, `test-plan`, `full-test-plan`, `run-stage` and `run-mutant` in
-  [`src/mutacio/run.clj`](../../src/mutacio/run.clj).
+- The stage code: `ordered-tests`, `test-stages`, `test-plan`, `checked-test-plan`, `next-test-plan`, `run-stage` and
+  `run-mutant` in [`src/mutacio/run.clj`](../../src/mutacio/run.clj).
 - The nightly runs of 2026-12-19 (`50469509334`) and 2026-12-20 (`50607169893`) of the
   [Nightly mutation check](../../.github/workflows/nightly.yml).

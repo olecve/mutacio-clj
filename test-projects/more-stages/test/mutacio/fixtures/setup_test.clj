@@ -4,5 +4,6 @@
    [mutacio.fixtures.target :as target]))
 
 (deftest setup
-  (reset! target/ready true)
+  (when (:fail-check-at @target/settings)
+    (reset! target/ready true))
   (is true))

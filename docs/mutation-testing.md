@@ -218,13 +218,14 @@ The console lists each survivor by line and column, the swap, and its function. 
 it shows the line before the swaps (`-`) once, and the line after each swap (`+`) under that swap, cut around the swap
 when the line is long. For more, read the page that `--html FILE` writes.
 
-The default timeout is 1.5 times the unmutated test time, plus 2 s. For selected tests, it uses the larger of their plan
-check and the sum of their times in the baseline. The first stage uses its own time. Once the full plan is checked, the
-remaining tests get the full plan's limit. This gives tests whose time varies, such as tests that start JVMs, more room.
-A mutant that passes that limit gets one more run with three times as long, if its threads end within the half-second
-grace. The second run decides whether it was caught, passed, or still timed out. When a stuck mutant leaves work in this
-target or a later one, the run continues in child JVMs. `--timeout MS` sets an exact limit and gives a mutant no second
-run.
+The default timeout is 1.5 times the unmutated test time, plus 2 s. Each stage's check uses the larger of its measured
+time and the sum of baseline times for its checked tests to set that stage's limit. A continuation uses its own stage's
+limit. After a new check, the mutant replays all checked tests with the new check's limit. A mutant run past its limit
+gets one retry if its threads end within the half-second grace. The retry runs all checked tests with three times the
+last check's limit, even when an earlier stage timed out. A successful retry can reach another check and replay. After a
+failed check falls back to every test, a retry runs every test with three times the baseline limit. A stuck run gets no
+retry. When a stuck mutant leaves work in this target or a later one, the run continues in child JVMs. `--timeout MS`
+sets an exact limit and gives a mutant no retry.
 
 The baseline may take up to 10 minutes by default. Use `--baseline-timeout MS` to give its recording attempts and plain
 fallback more time. It takes a positive whole number of milliseconds. It leaves mutant limits, their second run and plan
