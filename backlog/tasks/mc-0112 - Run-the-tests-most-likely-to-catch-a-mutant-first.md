@@ -1,13 +1,13 @@
 ---
 id: MC-0112
 title: "Run the tests most likely to catch a mutant first"
-status: Idea
+status: Next
 labels: ["run", "speed"]
 priority: medium
 dependencies: ["MC-0111"]
 created_date: "2026-12-17"
-updated_date: "2026-12-17"
-references: []
+updated_date: "2026-12-22"
+references: ["https://github.com/olecve/mutacio-clj/pull/72"]
 ---
 
 ## Description
@@ -38,10 +38,16 @@ tests. Drop this task if the second stage is a small part. The stages change ADR
 ### Acceptance checks
 
 - [ ] The outcomes of a full run are the same before and after, for every mutant.
-- [ ] A mutant caught in a middle stage does not start the check of a later stage.
-- [ ] A survivor pays no more than today, apart from the repeated earlier stages, and the report shows that cost.
+- [x] A mutant caught in a middle stage does not start the check of a later stage.
+- [x] A survivor pays no more than today, apart from the repeated earlier stages, and the report shows that cost.
 - [ ] A missing, renamed or failing earlier killer changes the order only, never an outcome.
 - [ ] Two nightly runs, before and after, show the gain in the plan check time.
+
+### Progress
+
+- 2026-12-22: step 1 merged in [PR 72](https://github.com/olecve/mutacio-clj/pull/72), as
+  [ADR 0020](../../docs/adr/0020-check-a-definitions-tests-in-more-stages.md) decides: stages at 1, 10, 60 and 180
+  seconds, then the rest. Open: the nightly before and after, with outcomes compared by mutant ID, and step 2.
 
 ### Origin
 
