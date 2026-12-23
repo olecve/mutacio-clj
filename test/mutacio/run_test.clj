@@ -1209,6 +1209,7 @@
                                                (guard/folder-name root)
                                                ", and the runner did not undo them:\n  added note.txt\n")))
             (is (str/includes? stopped "\nIf an editor or another program changed them during the run, keep the changes and run again."))
+            (is (not (str/includes? stopped "A later stage check without the mutation also got stuck")))
             (is (str/includes? stopped "\nAlso, restoring step failed, so the namespace stays mutated: "))
             (is (= ["step/3:16/when->when-not"] @recorded (map :id results))
                 "mutant that changed file gets no outcome")
@@ -3169,6 +3170,7 @@
         (fn [context mutant]
           (let [check-var (resolve 'mutacio.fixtures.checks-test/check-width)
                 check-width @check-var
+                stage @#'run/run-mutant-stage*
                 mutant (assoc mutant :id "width/number")
                 later (assoc mutant :id "later")
                 recorded (atom [])
@@ -3177,7 +3179,8 @@
                                :guard (guard-on root)
                                :on-result #(swap! recorded conj %)
                                :on-forget #(swap! forgotten conj %))
-                result (with-redefs-fn {check-var (fn [stage]
+                result (with-redefs-fn {#'run/run-mutant-stage* #(assoc (stage %1 %2) :ms 7)
+                                        check-var (fn [stage]
                                                     (when (and (= :a stage) (= 81 ((resolve 'mutacio.fixtures.target/width))))
                                                       (spit (java.io.File. root "note.txt") "changed"))
                                                     (check-width stage))}
@@ -3185,12 +3188,38 @@
             (is (= :files-changed (:stop-reason result)))
             (is (str/includes? (:stopped result) "the tests of the mutant width/number changed files"))
             (is (str/includes? (:stopped result) "  added note.txt\n"))
+            (is (str/includes? (:stopped result)
+                               "A later stage check without the mutation also got stuck, so either the mutant's tests or that check may have changed the files."))
             (is (= [:subset :stuck] (mapv :kind (get @(:plan-stages context) "width"))))
-            (is (nat-int? (:unfinished-ms result)))
+            (is (= 7 (:unfinished-ms result)))
             (is (empty? (:results result)))
             (is (empty? @recorded))
             (is (= [mutant] @forgotten))
             (is (= [later] (:unreached result)))))))))
+
+(deftest a-stuck-later-check-cannot-replace-the-captured-guard-look
+  (fixtures/with-temp-dir
+    (fn [root]
+      (with-more-stages {:loop-at :b}
+        (fn [context mutant]
+          (let [check-var (resolve 'mutacio.fixtures.checks-test/check-width)
+                check-width @check-var
+                looks (atom 0)
+                fake (fn [_] (swap! looks inc) nil)
+                context (assoc context :fixed-timeout? true :timeout-ms 100
+                               :guard (guard-on root) :look guard/look)
+                result (with-redefs-fn {check-var (fn [stage]
+                                                    (if (= :b stage)
+                                                      (with-redefs [guard/look fake]
+                                                        (spit (java.io.File. root "note.txt") "changed")
+                                                        (check-width stage))
+                                                      (check-width stage)))}
+                         #(quietly-run context [mutant]))]
+            (is (identical? fake guard/look) "the stuck check still holds its redefinition")
+            (is (zero? @looks))
+            (is (= :files-changed (:stop-reason result)))
+            (is (str/includes? (:stopped result) "  added note.txt\n"))
+            (is (= [:subset :stuck] (mapv :kind (get @(:plan-stages context) "width"))))))))))
 
 (deftest a-stuck-first-check-does-not-look-for-changed-files
   (with-more-stages {:loop-at :a}

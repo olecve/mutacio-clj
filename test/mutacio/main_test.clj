@@ -2242,6 +2242,18 @@
               (is (str/ends-with? stopped "The cache has no outcome of this mutant, so the next run runs it again."))
               (is (empty? mutants)))))))))
 
+(deftest the-run-context-keeps-the-captured-guard-look
+  (fixtures/with-project "labels"
+    (fn []
+      (doseq [captured? [true false]]
+        (let [look (if captured? (constantly nil) guard/look)
+              received (atom nil)]
+          (with-redefs [run/run-all (fn [context _] (reset! received context) {:results []})]
+            (run-target (cond-> {:timeout 1000
+                                 :baseline-timeout 1000}
+                          captured? (assoc ::mutate/handoff-functions {:look look}))))
+          (is (identical? look (:look @received))))))))
+
 (def ^:private logging-source (fixtures/target-of "logs-result"))
 
 (deftest run-whose-baseline-writes-file-looks-after-every-mutant

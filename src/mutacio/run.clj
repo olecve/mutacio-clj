@@ -1344,10 +1344,10 @@
   "Return how the run stops after the mutant `result`, whose tests changed the `changed` files in the guard's root.
 
   A mutant that failed while it loaded ran no test, so the stop names its loading instead. The
-  stop also tells when the tests of the mutant still run after the timeout, or when its restore
-  failed."
+  stop also tells when the tests of the mutant still run after the timeout, when a later stage
+  check without the mutation got stuck, or when its restore failed."
   [{:keys [root hashes]}
-   {:keys [id restore-error at-load?]
+   {:keys [id restore-error at-load? plan-stuck-after-run?]
     stuck :stuck?
     :as result}
    changed]
@@ -1361,6 +1361,9 @@
                    (str "\nDelete or restore them, and make the test take its folder from the JDK, such as"
                         " Files/createTempDirectory, not from the code under test."))
                  "\nIf an editor or another program changed them during the run, keep the changes and run again."
+                 (when plan-stuck-after-run?
+                   (str "\nA later stage check without the mutation also got stuck, so either the mutant's tests"
+                        " or that check may have changed the files."))
                  (when stuck
                    "\nIts tests also still run after the timeout, and would disturb every later run.")
                  (when restore-error
@@ -1383,7 +1386,7 @@
   later check. A stuck first check gets no snapshot, since the mutant has not run. A stuck
   final mutant does not stop the run when neither `batch` nor the context's :more-mutants?
   leaves another mutant to run."
-  [{:keys [guard more-mutants?]
+  [{:keys [guard look more-mutants?]
     :as context}
    batch]
   (loop [[mutant & more] batch
@@ -1393,7 +1396,7 @@
       (let [{:keys [stuck? restore-error plan-stuck? plan-stuck-after-run? incomplete? outcome]
              :as result} (run-mutant context mutant)
             changed (when (and guard (or (not plan-stuck?) plan-stuck-after-run?) (not= :unviable outcome))
-                      (guard/look guard))]
+                      ((or look guard/look) guard))]
         (cond
           changed
           (do (when-let [on-forget (:on-forget context)]
