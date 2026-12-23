@@ -1,13 +1,13 @@
 ---
 id: MC-0126
 title: "Do not cache a partial pass as a survivor after a restore error"
-status: Next
+status: Done
 labels: ["run", "cache", "bug"]
 priority: high
 dependencies: []
 created_date: "2026-12-22"
-updated_date: "2026-12-22"
-references: []
+updated_date: "2026-12-23"
+references: ["https://github.com/olecve/mutacio-clj/pull/74"]
 ---
 
 ## Description
