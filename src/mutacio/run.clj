@@ -1341,7 +1341,7 @@
      :baseline-stages (into {} (map (fn [[k v]] [k (long v)])) @stages)}))
 
 (defn files-changed-stop
-  "Return how the run stops after the mutant `result`, whose tests changed the `changed` files in the guard's root.
+  "Return how the run stops after the mutant `result`, whose tests, or the check of its next stage, changed the `changed` files in the guard's root.
 
   A mutant that failed while it loaded ran no test, so the stop names its loading instead. The
   stop also tells when the tests of the mutant still run after the timeout, when a later stage
@@ -1352,7 +1352,10 @@
     :as result}
    changed]
   {:stop-reason :files-changed
-   :stopped (str (if at-load? "loading the mutant " "the tests of the mutant ") id " changed files in "
+   :stopped (str (cond at-load? (str "loading the mutant " id)
+                       plan-stuck-after-run? (str "the tests of the mutant " id " or the check of its next stage")
+                       :else (str "the tests of the mutant " id))
+                 " changed files in "
                  (guard/folder-name root)
                  ", and the runner did not undo them:\n" (guard/describe changed hashes)
                  (if at-load?
@@ -1362,8 +1365,8 @@
                         " Files/createTempDirectory, not from the code under test."))
                  "\nIf an editor or another program changed them during the run, keep the changes and run again."
                  (when plan-stuck-after-run?
-                   (str "\nA later stage check without the mutation also got stuck, so either the mutant's tests"
-                        " or that check may have changed the files."))
+                   (str "\nThe check of the next stage ran without the mutation after the mutant's tests passed, and"
+                        " got stuck. Either may have changed the files."))
                  (when stuck
                    "\nIts tests also still run after the timeout, and would disturb every later run.")
                  (when restore-error
@@ -1392,12 +1395,12 @@
   its timeout cannot replace them with `with-redefs`."
   [{:keys [guard look more-mutants?]
     stop :files-changed-stop
-    :or {look guard/look
-         stop files-changed-stop}
     :as context}
    batch]
   (loop [[mutant & more] batch
-         results []]
+         results []
+         look (or look guard/look)
+         stop (or stop files-changed-stop)]
     (if (nil? mutant)
       {:results results}
       (let [{:keys [stuck? restore-error plan-stuck? plan-stuck-after-run? incomplete? outcome]
@@ -1452,7 +1455,7 @@
                                      :stopped (str "restoring " (:def result) " failed, so the namespace stays mutated: "
                                                    restore-error)}
                               incomplete? (assoc :unfinished-ms (:ms result)))
-              :else (recur more results))))))))
+              :else (recur more results look stop))))))))
 
 (defn run-all
   "Run the mutants of `selected` one batch at a time, each the mutants of one definition, as [[run-batch]] does.
