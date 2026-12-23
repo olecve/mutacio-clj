@@ -1,12 +1,12 @@
 ---
 id: MC-0122
 title: "Keep the time of a mutant cut off by a stuck check"
-status: Idea
+status: Done
 labels: ["run", "report", "timing"]
 dependencies: []
 created_date: "2026-12-22"
-updated_date: "2026-12-22"
-references: ["https://github.com/olecve/mutacio-clj/pull/72"]
+updated_date: "2026-12-23"
+references: ["https://github.com/olecve/mutacio-clj/pull/72", "https://github.com/olecve/mutacio-clj/pull/75"]
 ---
 
 ## Description
