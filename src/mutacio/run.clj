@@ -1377,7 +1377,8 @@
 
   The context's :on-result, when given, gets each result as soon as it is known, also the one
   the run stops at, but not one that changed a file or has unchecked stages after a failed
-  restore. The latter has no outcome, goes to :on-forget, and is first in :unreached.
+  restore. The latter has no outcome, goes to :on-forget, and is first in :unreached when no
+  file changed.
   :unfinished-ms keeps the time of a mutant with no outcome: the stages run before a stuck
   check or failed restore, or the run of a mutant that changed a file. A run
   that stops says why as :stop-reason: :plan-stuck, when the tests of a definition keep

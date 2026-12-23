@@ -282,10 +282,10 @@ loop there too. It stops the target with exit 2, as before.
 
 A failed restore also stops the target, even when the mutant is stuck. The summary keeps the failure in
 `:restore-error`, a string with the exception message, or the exception class when no message is set. A mutant that
-passed only some stages before its restore failed has no outcome. It stays unreached, is not counted as a survivor or
-cached, and runs again on the next run. A mutant that passed every stage keeps its survivor outcome even if its restore
-failed. If two JVMs in a row stop on the same stuck mutant, the target stops with exit 2 and names the mutant. The run
-made no progress, such as when the cache could not be written.
+passed only some stages before its restore failed has no outcome. It stays unreached when no file changed, is not
+counted as a survivor or cached, and runs again on the next run. A mutant that passed every stage keeps its survivor
+outcome even if its restore failed. If two JVMs in a row stop on the same stuck mutant, the target stops with exit 2 and
+names the mutant. The run made no progress, such as when the cache could not be written.
 
 In a plain run, the command keeps its file guard from its own baseline. It checks before the first new JVM, after each
 new JVM ends, and before the next target starts. A changed file stops the whole run with exit 2.

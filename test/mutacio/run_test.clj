@@ -1210,6 +1210,7 @@
                                                ", and the runner did not undo them:\n  added note.txt\n")))
             (is (str/includes? stopped "\nIf an editor or another program changed them during the run, keep the changes and run again."))
             (is (not (str/includes? stopped "check of its next stage")))
+            (is (not (str/includes? stopped "The check of the next stage")))
             (is (str/includes? stopped "\nAlso, restoring step failed, so the namespace stays mutated: "))
             (is (= ["step/3:16/when->when-not"] @recorded (map :id results))
                 "mutant that changed file gets no outcome")
@@ -3206,6 +3207,8 @@
           (fn [context mutant]
             (let [check-var (resolve 'mutacio.fixtures.checks-test/check-width)
                   check-width @check-var
+                  stage @#'run/run-mutant-stage*
+                  first-mutant (assoc mutant :id "first")
                   calls (atom [])
                   fake-look (fn [_] (swap! calls conj :look) nil)
                   fake-stop (fn [& _] (swap! calls conj :stop) nil)
@@ -3213,17 +3216,22 @@
                                  :guard (guard-on root)
                                  :look (fn [guard] (swap! calls conj :captured-look) (look guard))
                                  :files-changed-stop (fn [& args] (swap! calls conj :captured-stop) (apply stop args)))
-                  result (with-redefs-fn {check-var (fn [stage]
+                  result (with-redefs-fn {#'run/run-mutant-stage* (fn [context m]
+                                                                    (if (= "first" (:id m))
+                                                                      (assoc m :outcome :killed :ms 1)
+                                                                      (stage context m)))
+                                          check-var (fn [stage]
                                                       (if (= :b stage)
                                                         (with-redefs [guard/look fake-look
                                                                       run/files-changed-stop fake-stop]
                                                           (spit (java.io.File. root "note.txt") "changed")
                                                           (check-width stage))
                                                         (check-width stage)))}
-                           #(quietly-run context [mutant]))]
+                           #(quietly-run context [first-mutant mutant]))]
               (is (identical? fake-look guard/look) "the stuck check still holds its redefinition")
               (is (identical? fake-stop run/files-changed-stop) "the stuck check still holds its redefinition")
-              (is (= [:captured-look :captured-stop] @calls))
+              (is (= ["first"] (map :id (:results result))) "the first mutant finishes before the stuck check")
+              (is (= [:captured-look :captured-look :captured-stop] @calls))
               (is (= :files-changed (:stop-reason result)))
               (is (str/includes? (str (:stopped result)) "  added note.txt\n"))
               (is (= [:subset :stuck] (mapv :kind (get @(:plan-stages context) "width")))))))))
