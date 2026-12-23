@@ -1605,6 +1605,62 @@
       (dissoc :trace :trace-origin-ms :duration-ms :lock-ms :jvms :baseline-ms :baseline-reused? :test-namespace-ms :plan-ms :plan-stages :prepare-ms :load-ms :test-load-ms :baseline-stages :baseline-recording-stages :captured-functions)
       (update :mutants (partial mapv #(dissoc % :ms)))))
 
+(deftest a-partial-pass-with-a-failed-restore-is-not-cached
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (fixtures/with-namespaces "more-stages"
+        '[mutacio.fixtures.target mutacio.fixtures.setup-test mutacio.fixtures.checks-test mutacio.fixtures.target-test]
+        (fn []
+          (reset! @(resolve 'mutacio.fixtures.target/settings) {:kill-at :c})
+          (let [target 'mutacio.fixtures.target
+                source (fixtures/target-of "more-stages")
+                tests '[mutacio.fixtures.setup-test mutacio.fixtures.checks-test mutacio.fixtures.target-test]
+                baseline (-> (run/baseline {target ["width"]} tests 1000)
+                             (assoc-in [:covered :test-ms]
+                                       (zipmap '[mutacio.fixtures.checks-test/a mutacio.fixtures.checks-test/b
+                                                 mutacio.fixtures.checks-test/c mutacio.fixtures.checks-test/d
+                                                 mutacio.fixtures.checks-test/e mutacio.fixtures.target-test/own]
+                                               [10 10 10 10 10 500])))
+                file (io/file dir "target.edn")
+                report-file (io/file dir "report.edn")
+                options {:defs ["width"]
+                         :timeout 1000
+                         :baseline-result baseline
+                         :report (str report-file)
+                         :cache {:file file
+                                 :make-key #(cache/run-key {:sources "same sources"
+                                                            :test-nss tests
+                                                            :runner "runner"})}}
+                run #(binding [*out* (StringWriter.)]
+                       (mutate/mutate-source target "target.clj" source tests options))
+                mutant (first (filter #(= :number (:swap %))
+                                      (cache/with-ids (:selected (forms/scope source options)))))
+                restores (atom 0)
+                load-text run/load-text]
+            (with-redefs [run/stage-budgets-ms [10 20 30 40]]
+              (let [first-run (with-redefs [run/load-text (fn [target text options]
+                                                            (when (and (str/includes? text "80")
+                                                                       (= 81 ((resolve 'mutacio.fixtures.target/width)))
+                                                                       (= 2 (swap! restores inc)))
+                                                              (throw (ex-info "restore failed" {})))
+                                                            (load-text target text options))]
+                                (run))]
+                (is (= :restore-error (:stop-reason first-run)))
+                (is (= "restore failed" (:restore-error first-run)
+                       (:restore-error (edn/read-string (slurp report-file)))))
+                (is (not-any? #(= (:id mutant) (:id %)) (:mutants first-run)))
+                (is (zero? (get-in first-run [:totals :survived])))
+                (is (not (contains? (:results (edn/read-string (slurp file))) (:id mutant))))
+                (load-text target "(defn width [] 80)")
+                (reset! @(resolve 'mutacio.fixtures.target/events) [])
+                (let [second-run (run)
+                      killed (first (filter #(= (:id mutant) (:id %)) (:mutants second-run)))]
+                  (is (= :killed (:outcome killed)))
+                  (is (= "mutacio.fixtures.checks-test/c" (:killed-by killed)))
+                  (is (some #{[:c 81]} @@(resolve 'mutacio.fixtures.target/events)))
+                  (is (= :failed (get-in (edn/read-string (slurp file)) [:results (:id mutant) :outcome])))
+                  (is (nil? (:stop-reason second-run))))))))))))
+
 (defn- without-progress [summary]
   (-> (without-times summary)
       (dissoc :progress)

@@ -472,7 +472,7 @@
                        " The cache keeps the mutants that finished, but the next run stops here again"
                        " The next run stops here again")
                      " until these tests stop looping.")
-    :restore-error " The cache keeps the mutants that finished, this one too, so the next run runs the rest."
+    :restore-error " The cache keeps the mutants that finished, so the next run runs any unfinished mutants again."
     :files-changed " The cache has no outcome of this mutant, so the next run runs it again."
     nil))
 
