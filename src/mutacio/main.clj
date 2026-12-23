@@ -686,6 +686,7 @@
                  :trace-origin-ms (:trace-origin-ms options)
                  :guard file-guard
                  :look (get-in options [::handoff-functions :look] guard/look)
+                 :files-changed-stop (get-in options [::handoff-functions :files-changed-stop] run/files-changed-stop)
                  :more-mutants? more-mutants?
                  :on-result (fn [result]
                               (cache/record! store result @plans note)

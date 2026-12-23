@@ -1385,8 +1385,15 @@
   run runs it again. It is not listed as unreached. A changed file takes precedence over a stuck
   later check. A stuck first check gets no snapshot, since the mutant has not run. A stuck
   final mutant does not stop the run when neither `batch` nor the context's :more-mutants?
-  leaves another mutant to run."
+  leaves another mutant to run.
+
+  The context's :look and :files-changed-stop, or [[guard/look]] and [[files-changed-stop]]
+  when it has none, are taken before the first mutant runs, so a test that still runs after
+  its timeout cannot replace them with `with-redefs`."
   [{:keys [guard look more-mutants?]
+    stop :files-changed-stop
+    :or {look guard/look
+         stop files-changed-stop}
     :as context}
    batch]
   (loop [[mutant & more] batch
@@ -1396,12 +1403,12 @@
       (let [{:keys [stuck? restore-error plan-stuck? plan-stuck-after-run? incomplete? outcome]
              :as result} (run-mutant context mutant)
             changed (when (and guard (or (not plan-stuck?) plan-stuck-after-run?) (not= :unviable outcome))
-                      ((or look guard/look) guard))]
+                      (look guard))]
         (cond
           changed
           (do (when-let [on-forget (:on-forget context)]
                 (on-forget mutant))
-              (assoc (files-changed-stop guard result changed)
+              (assoc (stop guard result changed)
                      :results results
                      :unfinished-ms (:ms result 0)
                      :unreached more))

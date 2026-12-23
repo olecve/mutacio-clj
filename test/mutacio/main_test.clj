@@ -2242,17 +2242,20 @@
               (is (str/ends-with? stopped "The cache has no outcome of this mutant, so the next run runs it again."))
               (is (empty? mutants)))))))))
 
-(deftest the-run-context-keeps-the-captured-guard-look
+(deftest the-run-context-keeps-the-captured-file-guard-functions
   (fixtures/with-project "labels"
     (fn []
       (doseq [captured? [true false]]
         (let [look (if captured? (constantly nil) guard/look)
+              stop (if captured? (constantly nil) run/files-changed-stop)
               received (atom nil)]
           (with-redefs [run/run-all (fn [context _] (reset! received context) {:results []})]
             (run-target (cond-> {:timeout 1000
                                  :baseline-timeout 1000}
-                          captured? (assoc ::mutate/handoff-functions {:look look}))))
-          (is (identical? look (:look @received))))))))
+                          captured? (assoc ::mutate/handoff-functions {:look look
+                                                                       :files-changed-stop stop}))))
+          (is (identical? look (:look @received)))
+          (is (identical? stop (:files-changed-stop @received))))))))
 
 (def ^:private logging-source (fixtures/target-of "logs-result"))
 

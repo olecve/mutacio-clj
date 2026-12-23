@@ -3197,29 +3197,68 @@
             (is (= [mutant] @forgotten))
             (is (= [later] (:unreached result)))))))))
 
-(deftest a-stuck-later-check-cannot-replace-the-captured-guard-look
-  (fixtures/with-temp-dir
-    (fn [root]
-      (with-more-stages {:loop-at :b}
-        (fn [context mutant]
-          (let [check-var (resolve 'mutacio.fixtures.checks-test/check-width)
-                check-width @check-var
-                looks (atom 0)
-                fake (fn [_] (swap! looks inc) nil)
-                context (assoc context :fixed-timeout? true :timeout-ms 100
-                               :guard (guard-on root) :look guard/look)
-                result (with-redefs-fn {check-var (fn [stage]
-                                                    (if (= :b stage)
-                                                      (with-redefs [guard/look fake]
-                                                        (spit (java.io.File. root "note.txt") "changed")
-                                                        (check-width stage))
-                                                      (check-width stage)))}
-                         #(quietly-run context [mutant]))]
-            (is (identical? fake guard/look) "the stuck check still holds its redefinition")
-            (is (zero? @looks))
-            (is (= :files-changed (:stop-reason result)))
-            (is (str/includes? (:stopped result) "  added note.txt\n"))
-            (is (= [:subset :stuck] (mapv :kind (get @(:plan-stages context) "width"))))))))))
+(deftest a-stuck-later-check-cannot-replace-the-captured-file-guard-functions
+  (let [look guard/look
+        stop run/files-changed-stop]
+    (fixtures/with-temp-dir
+      (fn [root]
+        (with-more-stages {:loop-at :b}
+          (fn [context mutant]
+            (let [check-var (resolve 'mutacio.fixtures.checks-test/check-width)
+                  check-width @check-var
+                  calls (atom [])
+                  fake-look (fn [_] (swap! calls conj :look) nil)
+                  fake-stop (fn [& _] (swap! calls conj :stop) nil)
+                  context (assoc context :fixed-timeout? true :timeout-ms 100
+                                 :guard (guard-on root) :look look :files-changed-stop stop)
+                  result (with-redefs-fn {check-var (fn [stage]
+                                                      (if (= :b stage)
+                                                        (with-redefs [guard/look fake-look
+                                                                      run/files-changed-stop fake-stop]
+                                                          (spit (java.io.File. root "note.txt") "changed")
+                                                          (check-width stage))
+                                                        (check-width stage)))}
+                           #(quietly-run context [mutant]))]
+              (is (identical? fake-look guard/look) "the stuck check still holds its redefinition")
+              (is (identical? fake-stop run/files-changed-stop) "the stuck check still holds its redefinition")
+              (is (empty? @calls))
+              (is (= :files-changed (:stop-reason result)))
+              (is (str/includes? (str (:stopped result)) "  added note.txt\n"))
+              (is (= [:subset :stuck] (mapv :kind (get @(:plan-stages context) "width")))))))))
+    (is (identical? look guard/look))
+    (is (identical? stop run/files-changed-stop))))
+
+(deftest a-stuck-later-check-cannot-replace-the-default-file-guard-functions
+  (let [look guard/look
+        stop run/files-changed-stop]
+    (fixtures/with-temp-dir
+      (fn [root]
+        (with-more-stages {:loop-at :b}
+          (fn [context mutant]
+            (let [check-var (resolve 'mutacio.fixtures.checks-test/check-width)
+                  check-width @check-var
+                  calls (atom [])
+                  fake-look (fn [_] (swap! calls conj :look) nil)
+                  fake-stop (fn [& _] (swap! calls conj :stop) nil)
+                  context (-> context
+                              (dissoc :look :files-changed-stop)
+                              (assoc :fixed-timeout? true :timeout-ms 100 :guard (guard-on root)))
+                  result (with-redefs-fn {check-var (fn [stage]
+                                                      (if (= :b stage)
+                                                        (with-redefs [guard/look fake-look
+                                                                      run/files-changed-stop fake-stop]
+                                                          (spit (java.io.File. root "note.txt") "changed")
+                                                          (check-width stage))
+                                                        (check-width stage)))}
+                           #(quietly-run context [mutant]))]
+              (is (identical? fake-look guard/look) "the stuck check still holds its redefinition")
+              (is (identical? fake-stop run/files-changed-stop) "the stuck check still holds its redefinition")
+              (is (empty? @calls))
+              (is (= :files-changed (:stop-reason result)))
+              (is (str/includes? (str (:stopped result)) "  added note.txt\n"))
+              (is (= [:subset :stuck] (mapv :kind (get @(:plan-stages context) "width")))))))))
+    (is (identical? look guard/look))
+    (is (identical? stop run/files-changed-stop))))
 
 (deftest a-stuck-first-check-does-not-look-for-changed-files
   (with-more-stages {:loop-at :a}
