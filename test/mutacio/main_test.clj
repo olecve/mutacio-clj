@@ -1636,9 +1636,11 @@
                 mutant (first (filter #(= :number (:swap %))
                                       (cache/with-ids (:selected (forms/scope source options)))))
                 restores (atom 0)
-                load-text run/load-text]
+                load-text run/load-text
+                stage @#'run/run-mutant-stage*]
             (with-redefs [run/stage-budgets-ms [10 20 30 40]]
-              (let [first-run (with-redefs [run/load-text (fn [target text options]
+              (let [first-run (with-redefs [run/run-mutant-stage* #(assoc (stage %1 %2) :ms 7)
+                                            run/load-text (fn [target text options]
                                                             (when (and (str/includes? text "80")
                                                                        (= 81 ((resolve 'mutacio.fixtures.target/width)))
                                                                        (= 2 (swap! restores inc)))
@@ -1646,7 +1648,7 @@
                                                             (load-text target text options))]
                                 (run))]
                 (is (= :restore-error (:stop-reason first-run)))
-                (is (pos-int? (:unfinished-ms first-run)))
+                (is (= 14 (:unfinished-ms first-run)) "the two stages it ran")
                 (is (= (:unfinished-ms first-run)
                        (:unfinished-ms (edn/read-string (slurp report-file)))))
                 (is (= "restore failed" (:restore-error first-run)
