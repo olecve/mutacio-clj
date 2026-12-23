@@ -1646,11 +1646,16 @@
                                                             (load-text target text options))]
                                 (run))]
                 (is (= :restore-error (:stop-reason first-run)))
+                (is (pos-int? (:unfinished-ms first-run)))
+                (is (= (:unfinished-ms first-run)
+                       (:unfinished-ms (edn/read-string (slurp report-file)))))
                 (is (= "restore failed" (:restore-error first-run)
                        (:restore-error (edn/read-string (slurp report-file)))))
                 (is (not-any? #(= (:id mutant) (:id %)) (:mutants first-run)))
                 (is (zero? (get-in first-run [:totals :survived])))
                 (is (not (contains? (:results (edn/read-string (slurp file))) (:id mutant))))
+                (is (not-any? #(and (map? %) (contains? % :unfinished-ms))
+                              (tree-seq coll? seq (edn/read-string (slurp file)))))
                 (load-text target "(defn width [] 80)")
                 (reset! @(resolve 'mutacio.fixtures.target/events) [])
                 (let [second-run (run)
@@ -1659,7 +1664,13 @@
                   (is (= "mutacio.fixtures.checks-test/c" (:killed-by killed)))
                   (is (some #{[:c 81]} @@(resolve 'mutacio.fixtures.target/events)))
                   (is (= :failed (get-in (edn/read-string (slurp file)) [:results (:id mutant) :outcome])))
-                  (is (nil? (:stop-reason second-run))))))))))))
+                  (is (nil? (:stop-reason second-run)))
+                  (is (not (contains? second-run :unfinished-ms)))
+                  (is (not (contains? (edn/read-string (slurp report-file)) :unfinished-ms))))
+                (with-redefs [run/run-all (constantly {:results []
+                                                       :unfinished-ms 0})]
+                  (is (not (contains? (run) :unfinished-ms)))
+                  (is (not (contains? (edn/read-string (slurp report-file)) :unfinished-ms))))))))))))
 
 (defn- without-progress [summary]
   (-> (without-times summary)
@@ -6351,10 +6362,10 @@
                                     :ms ms}]}
                    :jvms [{:ms (+ ms plan-ms)
                            :baseline-ms 0}]})
-        a (assoc-in (attempt "a" 7 3) [:mutants 0 :ms] 7)
-        b (assoc-in (attempt "b" 11 5) [:mutants 1 :ms] 11)
+        a (-> (attempt "a" 7 3) (assoc-in [:mutants 0 :ms] 7) (assoc :unfinished-ms 2))
+        b (-> (attempt "b" 11 5) (assoc-in [:mutants 1 :ms] 11) (assoc :unfinished-ms 3))
         c (-> (attempt "c" 13 17) (dissoc :stopped :stop-reason :stuck-mutant)
-              (assoc-in [:mutants 2 :ms] 13))
+              (assoc-in [:mutants 2 :ms] 13) (assoc :unfinished-ms 7))
         children (atom [b c])
         options {::mutate/handoff-functions
                  {:handoff-stop (fn [& _] nil)
@@ -6363,6 +6374,7 @@
     (is (= [7 11 13] (mapv :ms (:mutants summary))))
     (is (= [:killed :killed :survived] (mapv :outcome (:mutants summary))))
     (is (= {"f" 25} (:plan-ms summary)))
+    (is (= 12 (:unfinished-ms summary)))
     (is (= [{:ms 3} {:ms 5} {:ms 17}] (get-in summary [:plan-stages "f"])))
     (is (= ["a" "b" "c"] (mapv :mutant (get-in summary [:trace :steps]))))
     (is (= 3 (count (:jvms summary))))

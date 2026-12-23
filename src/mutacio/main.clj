@@ -690,7 +690,7 @@
                               (cache/record! store result @plans note)
                               (progress/record! progress result))
                  :on-forget #(forget! store %)}
-        {:keys [results unreached stopped stop-reason stuck-mutant restore-error]} (run/run-all context to-run)
+        {:keys [results unreached stopped stop-reason stuck-mutant restore-error unfinished-ms]} (run/run-all context to-run)
         _ (progress/finish! progress)
         fresh-results (into {} (map (juxt :id identity)) results)
         reported (keep #(or (get fresh-results (:id %))
@@ -719,6 +719,7 @@
         summary (-> (cond-> summary
                       stop-reason (assoc :stop-reason stop-reason :stuck-mutant stuck-mutant)
                       restore-error (assoc :restore-error restore-error)
+                      (pos? (or unfinished-ms 0)) (assoc :unfinished-ms unfinished-ms)
                       (seq @plan-ms) (assoc :plan-ms @plan-ms :plan-stages @plan-stages)
                       (some? load-ms) (assoc :load-ms load-ms)
                       (some? test-load-ms) (assoc :test-load-ms test-load-ms)

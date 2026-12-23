@@ -1371,9 +1371,10 @@
 
   The context's :on-result, when given, gets each result as soon as it is known, also the one
   the run stops at, but not one that changed a file or has unchecked stages after a failed
-  restore. The latter has no outcome, goes to :on-forget, and is first in :unreached. A run
-  that stops says why as :stop-reason: :plan-stuck, when the tests of a definition keep running without a mutation,
-  :stuck, when those of a mutant do, :restore-error, or :files-changed, when the snapshot of
+  restore. The latter has no outcome, goes to :on-forget, and is first in :unreached.
+  :unfinished-ms keeps the time of stages run before a stuck check or failed restore. A run
+  that stops says why as :stop-reason: :plan-stuck, when the tests of a definition keep
+  running without a mutation, :stuck, when those of a mutant do, :restore-error, or :files-changed, when the snapshot of
   the context's :guard after a mutant that loaded differs from the reference, the last
   snapshot with no change. A mutant that changed a file gets no outcome, and the context's
   :on-forget, when given, gets the mutant, so the cache drops what it held of it and the next
@@ -1393,6 +1394,7 @@
         (cond
           plan-stuck?
           {:results results
+           :unfinished-ms (:ms result 0)
            :unreached (cons mutant more)
            :stop-reason :plan-stuck
            :stuck-mutant (:id mutant)
@@ -1427,12 +1429,13 @@
                              (when restore-error
                                (str "\nAlso, restoring " (:def result) " failed, so the namespace stays mutated: "
                                     restore-error)))}
-              restore-error {:results results
-                             :unreached (if incomplete? (cons mutant more) more)
-                             :stop-reason :restore-error
-                             :restore-error restore-error
-                             :stopped (str "restoring " (:def result) " failed, so the namespace stays mutated: "
-                                           restore-error)}
+              restore-error (cond-> {:results results
+                                     :unreached (if incomplete? (cons mutant more) more)
+                                     :stop-reason :restore-error
+                                     :restore-error restore-error
+                                     :stopped (str "restoring " (:def result) " failed, so the namespace stays mutated: "
+                                                   restore-error)}
+                              incomplete? (assoc :unfinished-ms (:ms result)))
               :else (recur more results))))))))
 
 (defn run-all

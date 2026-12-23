@@ -131,9 +131,9 @@
     (println (str "\nReport writes completed before this report: " ms " ms. This excludes its own write.\n")))
   (println (row ["Target" "Total" "JVMs" "All baselines" "Plan checks" "Mutants" "Other" "Prepare" "Load" "Baseline" "Write check" "Reused" "Test load" "Baseline key" "Snapshot" "Git ignored" "Capture scan" "Recording" "Wrap" "Tests" "Fixtures/overhead" "Unwrap" "Guard start" "Cache write" "Plain" "Baseline other" "Hint lookup" "Hints" "Inventory" "Grouping" "Manifest" "Jobs wall" "Merge" "Worker start" "Worker load" "Dispatch" "State" "Worker stop" "Worker connect" "Worker auth" "Worker shutdown" "Worker dump" "Folder lock" "Core wait" "Machine wait" "Worker core wait" "Worker machine wait" "Failed baseline work" "Worker locks wall"]))
   (println (row (repeat 49 "---")))
-  (doseq [{:keys [target duration-ms jvms plan-ms mutants prepare-ms load-ms baseline-ms baseline-write-check-ms baseline-reused? test-load-ms baseline-stages baseline-recording-stages baseline-timing-hints? lock-ms resource-locks baseline-resource-locks baseline-failed-work-ms]} targets]
+  (doseq [{:keys [target duration-ms jvms plan-ms mutants unfinished-ms prepare-ms load-ms baseline-ms baseline-write-check-ms baseline-reused? test-load-ms baseline-stages baseline-recording-stages baseline-timing-hints? lock-ms resource-locks baseline-resource-locks baseline-failed-work-ms]} targets]
     (let [plans (reduce + 0 (vals plan-ms))
-          mutant-ms (reduce + 0 (keep :ms mutants))
+          mutant-ms (+ (reduce + 0 (keep :ms mutants)) (or unfinished-ms 0))
           baselines (if (some? jvms) (reduce + 0 (map :baseline-ms jvms)) baseline-ms)
           other (when duration-ms (max 0 (- duration-ms plans mutant-ms)))]
       (println (row [(str "`" target "`") (seconds duration-ms) (when (some? jvms) (count jvms)) (baseline-time baselines) (seconds plans) (seconds mutant-ms)
@@ -180,7 +180,7 @@
                      (baseline-time (:worker-lock-ms baseline-stages))]))))
   (println (str "\nTotal includes every JVM, including child startup and shutdown. All baselines sums their baseline and reuse steps."
                 " Shared setup and a shared baseline count for each target that used them."
-                " Prepare, Load, Baseline, Write check, Reused and baseline stages describe the last JVM. Plan checks and Mutants include every JVM."
+                " Prepare, Load, Baseline, Write check, Reused and baseline stages describe the last JVM. Plan checks and Mutants include every JVM. Mutants includes unfinished runs."
                 " Wrap, Tests, Fixtures/overhead and Unwrap are parts of Recording, summed over retries."
                 " Fixtures/overhead also includes test dispatch, output capture and thread work. Test load happens before Baseline."
                 " Baseline includes reuse work and the write allowance check. Other is the total less Plan checks and Mutants; it includes baselines and JVM startup."))

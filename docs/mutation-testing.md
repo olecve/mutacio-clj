@@ -165,7 +165,10 @@ fixed timeout or a stuck run gets no retry. After a fallback, a retry runs every
 all-tests mutant limit calculated from the measured baseline. A middle stage's shorter limit can catch a bug that only
 slows a test. The report names it as timed out. The EDN report keeps the total check time in `:plan-ms` and each check's
 tests, time, decision and number from 1 in `:plan-stages`. Each mutant's `:ms` sums every stage, replay and retry. These
-times and each mutant's time survive a restart in a new JVM. Reused outcomes from an earlier command have no time.
+times and each mutant's time survive a restart in a new JVM. Reused outcomes from an earlier command have no time. When
+a later check gets stuck or a restore fails with stages left, `:unfinished-ms` keeps the time of the mutant's completed
+runs across JVMs. It is absent when zero. The mutant has no outcome, stays unreached, and is not counted or cached. The
+CI summary adds this time to "Mutants" under "Where the time went".
 
 A failed restore stops the target. A planted bug that passed only some stages before that failure has no outcome: it is
 not counted as a survivor or cached, and runs again on the next run. A bug that passed every stage keeps its survivor

@@ -328,6 +328,16 @@
     (is (str/includes? text "Time no step or named phase explains:"))
     (is (str/includes? text "- `app`: 1000 ms"))))
 
+(deftest timing-table-adds-unfinished-mutant-time-and-subtracts-it-from-other
+  (let [output (summary-output {:target 'app
+                                :duration-ms 20000
+                                :baseline-ms 1000
+                                :plan-ms {"f" 2000}
+                                :mutants [{:def "f"
+                                           :ms 3000}]
+                                :unfinished-ms 4000})]
+    (is (str/includes? output "| `app` | 20 s |  | 1 s | 2 s | 7 s | 11 s |"))))
+
 (deftest summary-ranks-only-ten-definitions-across-targets-with-stable-ties
   (let [text (summary-output {:targets [{:target 'a
                                          :duration-ms 1
