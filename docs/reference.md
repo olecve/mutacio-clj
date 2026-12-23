@@ -175,10 +175,12 @@ large unit skips the budgets it passes. A short plan has fewer stages. A plan wi
 The runner checks the first stage once without a mutation. It checks a later stage only when a mutant passed all the
 earlier stages. Each check runs every test from the start of the list through that stage, in order. A failed check falls
 back to every test for this and the rest of the definition's mutants in that JVM. A replacement JVM after a stuck mutant
-checks the plan again. A check whose threads stay stuck stops the target with `:plan-stuck`. A restore error stops the
-target before another check. The first mutant that needs a new check replays all checked tests afterward, since the
-check may have changed test state. Later mutants run the checked stages in order while the mutant stays loaded, each
-test once. A survivor passes every stage.
+checks the plan again. A check whose threads stay stuck stops the target with `:plan-stuck`. If the mutant already ran a
+stage, the runner first looks for changed files. A file change stops the run with `:files-changed` instead. A stuck
+first check gets no file check, since the mutant has not run. A restore error stops the target before another check. The
+first mutant that needs a new check replays all checked tests afterward, since the check may have changed test state.
+Later mutants run the checked stages in order while the mutant stays loaded, each test once. A survivor passes every
+stage.
 
 Each definition checks its own stages. Checks are not shared across definitions: a mutant can leave shared test state
 dirty between them, even when their ordered test lists are equal.
@@ -280,10 +282,10 @@ loop there too. It stops the target with exit 2, as before.
 
 A failed restore also stops the target, even when the mutant is stuck. The summary keeps the failure in
 `:restore-error`, a string with the exception message, or the exception class when no message is set. A mutant that
-passed only some stages before its restore failed has no outcome. It stays unreached, is not counted as a survivor or
-cached, and runs again on the next run. A mutant that passed every stage keeps its survivor outcome even if its restore
-failed. If two JVMs in a row stop on the same stuck mutant, the target stops with exit 2 and names the mutant. The run
-made no progress, such as when the cache could not be written.
+passed only some stages before its restore failed has no outcome. It stays unreached when no file changed, is not
+counted as a survivor or cached, and runs again on the next run. A mutant that passed every stage keeps its survivor
+outcome even if its restore failed. If two JVMs in a row stop on the same stuck mutant, the target stops with exit 2 and
+names the mutant. The run made no progress, such as when the cache could not be written.
 
 In a plain run, the command keeps its file guard from its own baseline. It checks before the first new JVM, after each
 new JVM ends, and before the next target starts. A changed file stops the whole run with exit 2.
@@ -463,7 +465,8 @@ when no check ran. The cache stores no plan times. One target with `-r run.edn` 
 `:unfinished-ms` sums the whole milliseconds of mutant stages run before a later check got stuck or a restore failed
 with stages left to run, and of a mutant whose tests changed a file. It keeps every JVM's time and is absent when the
 sum is zero. These mutants have no outcome and are not counted or cached. Those cut off by a stuck check or a failed
-restore stay first in `:unreached`. The CI summary includes this time in "Mutants" under "Where the time went".
+restore stay first in `:unreached` when no file changed. The CI summary includes this time in "Mutants" under "Where the
+time went".
 
 Each target also has a `:trace` and `:trace-origin-ms`. The origin is the command's start as epoch milliseconds, so a
 parent can place a child's local times on the same clock. `:trace` has two parts:
@@ -908,10 +911,10 @@ working directory. The runner puts back only the code it changed, so it stops th
 [ADR 0008](adr/0008-mutation-test-guard-skips-what-git-ignores.md) record why.
 
 **What it checks.** Before and after the baseline, and after each mutant that loaded, also one that failed while it
-loaded, the run takes a snapshot of every file and folder under the directory it runs from: the path of each, and the
-size and time of change of each file. It compares each snapshot with the last one that had no change. Before each
-target, it takes a new reference snapshot, so the reports of earlier targets do not count as a test changing a file.
-Each target keeps the byte hashes of the files that the shared baseline wrote.
+loaded or whose later stage check got stuck, the run takes a snapshot of every file and folder under the directory it
+runs from: the path of each, and the size and time of change of each file. It compares each snapshot with the last one
+that had no change. Before each target, it takes a new reference snapshot, so the reports of earlier targets do not
+count as a test changing a file. Each target keeps the byte hashes of the files that the shared baseline wrote.
 
 **What it skips.**
 
