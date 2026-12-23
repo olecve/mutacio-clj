@@ -1,13 +1,13 @@
 ---
 id: MC-0121
 title: "Look for changed files before a plan check stop"
-status: Next
+status: Done
 labels: ["run", "guard", "bug"]
 priority: high
 dependencies: []
 created_date: "2026-12-22"
-updated_date: "2026-12-22"
-references: ["https://github.com/olecve/mutacio-clj/pull/72"]
+updated_date: "2026-12-23"
+references: ["https://github.com/olecve/mutacio-clj/pull/72", "https://github.com/olecve/mutacio-clj/pull/76"]
 ---
 
 ## Description
