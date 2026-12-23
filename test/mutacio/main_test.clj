@@ -6362,10 +6362,10 @@
                                     :ms ms}]}
                    :jvms [{:ms (+ ms plan-ms)
                            :baseline-ms 0}]})
-        a (-> (attempt "a" 7 3) (assoc-in [:mutants 0 :ms] 7) (assoc :unfinished-ms 2))
-        b (-> (attempt "b" 11 5) (assoc-in [:mutants 1 :ms] 11) (assoc :unfinished-ms 3))
+        a (assoc-in (attempt "a" 7 3) [:mutants 0 :ms] 7)
+        b (assoc-in (attempt "b" 11 5) [:mutants 1 :ms] 11)
         c (-> (attempt "c" 13 17) (dissoc :stopped :stop-reason :stuck-mutant)
-              (assoc-in [:mutants 2 :ms] 13) (assoc :unfinished-ms 7))
+              (assoc-in [:mutants 2 :ms] 13))
         children (atom [b c])
         options {::mutate/handoff-functions
                  {:handoff-stop (fn [& _] nil)
@@ -6374,10 +6374,38 @@
     (is (= [7 11 13] (mapv :ms (:mutants summary))))
     (is (= [:killed :killed :survived] (mapv :outcome (:mutants summary))))
     (is (= {"f" 25} (:plan-ms summary)))
-    (is (= 12 (:unfinished-ms summary)))
     (is (= [{:ms 3} {:ms 5} {:ms 17}] (get-in summary [:plan-stages "f"])))
     (is (= ["a" "b" "c"] (mapv :mutant (get-in summary [:trace :steps]))))
     (is (= 3 (count (:jvms summary))))
+    (is (empty? @children))))
+
+(deftest a-stuck-check-after-a-restart-keeps-the-unfinished-time-apart
+  (let [stuck {:stop-reason :stuck
+               :stuck-mutant "a"
+               :stopped "stuck"
+               :totals {}
+               :mutants [{:id "a"
+                          :outcome :killed
+                          :ms 7}]
+               :jvms [{:ms 7
+                       :baseline-ms 0}]}
+        plan-stuck {:stop-reason :plan-stuck
+                    :stuck-mutant "b"
+                    :stopped "plan stuck"
+                    :totals {}
+                    :mutants [{:id "a"
+                               :outcome :killed}]
+                    :unfinished-ms 5
+                    :jvms [{:ms 5
+                            :baseline-ms 0}]}
+        children (atom [plan-stuck])
+        options {::mutate/handoff-functions
+                 {:handoff-stop (fn [& _] nil)
+                  :mutate-in-child (fn [& _] (let [next (first @children)] (swap! children rest) next))}}
+        summary (@#'mutate/resume-target {} 'app [] options true stuck)]
+    (is (= :plan-stuck (:stop-reason summary)))
+    (is (= [7] (mapv :ms (:mutants summary))) "the caught stuck mutant keeps its time")
+    (is (= 5 (:unfinished-ms summary)) "the unfinished mutant's time is kept apart")
     (is (empty? @children))))
 
 (deftest child-traces-share-the-command-clock-across-targets

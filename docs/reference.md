@@ -461,9 +461,9 @@ The entries' times sum to `:plan-ms`. Definitions with no stage check in this ru
 when no check ran. The cache stores no plan times. One target with `-r run.edn` keeps this report at the top level.
 
 `:unfinished-ms` sums the whole milliseconds of mutant stages run before a later check got stuck or a restore failed
-with stages left to run. It keeps every JVM's time and is absent when the sum is zero. These mutants have no outcome,
-stay first in `:unreached`, and are not counted or cached. The CI summary includes this time in "Mutants" under "Where
-the time went".
+with stages left to run, and of a mutant whose tests changed a file. It keeps every JVM's time and is absent when the
+sum is zero. These mutants have no outcome and are not counted or cached. Those cut off by a stuck check or a failed
+restore stay first in `:unreached`. The CI summary includes this time in "Mutants" under "Where the time went".
 
 Each target also has a `:trace` and `:trace-origin-ms`. The origin is the command's start as epoch milliseconds, so a
 parent can place a child's local times on the same clock. `:trace` has two parts:
