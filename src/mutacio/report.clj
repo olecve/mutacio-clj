@@ -116,6 +116,7 @@
                                                m)) mutants)))
       (or (:plan-ms earlier) (:plan-ms latest)) (assoc :plan-ms (merge-with + (:plan-ms earlier) (:plan-ms latest)))
       (or (:plan-stages earlier) (:plan-stages latest)) (assoc :plan-stages (merge-with into (:plan-stages earlier) (:plan-stages latest)))
+      (or (:unfinished-ms earlier) (:unfinished-ms latest)) (assoc :unfinished-ms (+ (:unfinished-ms earlier 0) (:unfinished-ms latest 0)))
       (or (:trace earlier) (:trace latest)) (assoc :trace (merge-traces (:trace earlier) (:trace latest))))))
 
 (defn apply-command

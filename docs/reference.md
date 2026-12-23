@@ -397,26 +397,27 @@ For example, a target that continued after a stuck mutant can have:
 
 A target stopped by the file guard before any JVM did work for it has an empty `:jvms` vector. The CI summary's "Where
 the time went" table shows the JVM count and the sum of their baseline steps, including reuse. The existing phase keys
-at the target level describe the last JVM, except for `:plan-ms` and `:plan-stages`, which keep every attempt. Each
-mutant that ran in this command has `:ms`, from loading it through putting the original back, rounded to whole
-milliseconds. Its time survives a handoff, even when a later JVM reuses its outcome. An outcome reused from an earlier
-command has no `:ms`. A mutant skipped by `--trust-coverage` has `:tests-run? false` and a whole-number `:ms` near 0.
-The console gives one count for the command, and each page gives one count for its target, saying no tests ran for these
-mutants. The CI job summary shows this count beside the survivors, per target and in total, such as "12 mutants had no
-test that calls their function, so no test ran for them." It counts mutants with `:tests-run? false`, omits zero counts,
-and reads older reports without this field. When a baseline ran, each target report has `:baseline-ms`, the actual
-elapsed time of the full baseline or reuse step in whole milliseconds, including key preparation, file guard snapshots
-and cache work. Stored test time does not count. `:baseline-reused?` is true when the whole record was reused, false
-after a full baseline. Both keys are absent when every outcome was cached and no baseline was needed. When a matching
-record is found, `:baseline-write-check-ms` gives the time to check its guard status, allowed files and created folders,
-in whole milliseconds and included in `:baseline-ms`. The coverage record stays in the cache, outside the EDN report. A
-full baseline records the scan time as `:capture-scan-ms` inside `:baseline-stages`, included in `:baseline-ms`. Its
-top-level `:captured-functions` is a sorted vector of `[holder wrapped]` qualified symbol pairs, such as
-`[[app.handlers/saved app.core/handle]]`. It includes direct root copies and copies in map keys or values, sets and
-vectors one level deep; the wrapped var itself is excluded. These copies hide calls from test selection and can change
-identity comparisons under recording. A passing recording prints a warning with up to three pairs; a fallback note shows
-up to 10. The pairs and scan time stay out of the cache. A reused baseline skips the scan and omits
-`:captured-functions`, the scan stage and the warning, while keeping any stored fallback note.
+at the target level describe the last JVM, except for `:plan-ms`, `:plan-stages` and `:unfinished-ms`, which keep every
+attempt. Each mutant that ran in this command has `:ms`, from loading it through putting the original back, rounded to
+whole milliseconds. Its time survives a handoff, even when a later JVM reuses its outcome. An outcome reused from an
+earlier command has no `:ms`. A mutant skipped by `--trust-coverage` has `:tests-run? false` and a whole-number `:ms`
+near 0. The console gives one count for the command, and each page gives one count for its target, saying no tests ran
+for these mutants. The CI job summary shows this count beside the survivors, per target and in total, such as "12
+mutants had no test that calls their function, so no test ran for them." It counts mutants with `:tests-run? false`,
+omits zero counts, and reads older reports without this field. When a baseline ran, each target report has
+`:baseline-ms`, the actual elapsed time of the full baseline or reuse step in whole milliseconds, including key
+preparation, file guard snapshots and cache work. Stored test time does not count. `:baseline-reused?` is true when the
+whole record was reused, false after a full baseline. Both keys are absent when every outcome was cached and no baseline
+was needed. When a matching record is found, `:baseline-write-check-ms` gives the time to check its guard status,
+allowed files and created folders, in whole milliseconds and included in `:baseline-ms`. The coverage record stays in
+the cache, outside the EDN report. A full baseline records the scan time as `:capture-scan-ms` inside
+`:baseline-stages`, included in `:baseline-ms`. Its top-level `:captured-functions` is a sorted vector of
+`[holder wrapped]` qualified symbol pairs, such as `[[app.handlers/saved app.core/handle]]`. It includes direct root
+copies and copies in map keys or values, sets and vectors one level deep; the wrapped var itself is excluded. These
+copies hide calls from test selection and can change identity comparisons under recording. A passing recording prints a
+warning with up to three pairs; a fallback note shows up to 10. The pairs and scan time stay out of the cache. A reused
+baseline skips the scan and omits `:captured-functions`, the scan stage and the warning, while keeping any stored
+fallback note.
 
 The run report also records `:lock-ms`, the folder lock check and acquisition time in whole milliseconds, separately
 from loading and test deadlines. A single-target report keeps it at the top level. With a combined report it is at the
@@ -458,6 +459,11 @@ symbols through that stage, `:ms`, the check time, and `:kind`, the decision (`:
 restart, entries are joined in attempt order, so stage numbers can be `[1 2 3 1 2]`. Each definition has its own checks.
 The entries' times sum to `:plan-ms`. Definitions with no stage check in this run have no entry. Both keys are absent
 when no check ran. The cache stores no plan times. One target with `-r run.edn` keeps this report at the top level.
+
+`:unfinished-ms` sums the whole milliseconds of mutant stages run before a later check got stuck or a restore failed
+with stages left to run, and of a mutant whose tests changed a file. It keeps every JVM's time and is absent when the
+sum is zero. These mutants have no outcome and are not counted or cached. Those cut off by a stuck check or a failed
+restore stay first in `:unreached`. The CI summary includes this time in "Mutants" under "Where the time went".
 
 Each target also has a `:trace` and `:trace-origin-ms`. The origin is the command's start as epoch milliseconds, so a
 parent can place a child's local times on the same clock. `:trace` has two parts:

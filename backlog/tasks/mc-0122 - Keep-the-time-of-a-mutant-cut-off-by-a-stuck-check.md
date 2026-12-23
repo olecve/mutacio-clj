@@ -23,6 +23,10 @@ time is also missing there. The trace can still hold the run.
 The first review round of PR 72 showed it: a 41 ms run followed by a stuck check gave no result and an unreached mutant
 with no time.
 
+A mutant whose restore fails before its later stages loses its time the same way. Since the MC-0126 change, it has no
+outcome and goes to `:unreached`, so the `:ms` of the stages it ran is dropped too. Before that change, its time was
+counted under a wrong survivor outcome.
+
 ### Fix
 
 Keep the time of a cut-off mutant apart from the outcomes, and add it to the time totals. Do not score or cache the
@@ -30,10 +34,11 @@ unfinished mutant.
 
 ### Acceptance checks
 
-- [ ] A test: a mutant that ran stages before a stuck check keeps its time in the report, and is not scored or cached.
+- [x] A test: a mutant that ran stages before a stuck check keeps its time in the report, and is not scored or cached.
+- [x] The same for a mutant whose restore failed before its later stages.
 
 ### Origin
 
-The first review round of PR 72, 2026-12-22.
+The first review round of PR 72, 2026-12-22. The restore error case: the astra review of the MC-0126 change, 2026-12-22.
 
 <!-- SECTION:DESCRIPTION:END -->

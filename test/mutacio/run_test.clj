@@ -1200,10 +1200,11 @@
         (fn []
           (let [recorded (atom [])
                 forgotten (atom [])
-                {:keys [stop-reason stopped results unreached]}
+                {:keys [stop-reason stopped results unreached unfinished-ms]}
                 (run-guarded root {:on-result #(swap! recorded conj (:id %))
                                    :on-forget #(swap! forgotten conj (:id %))})]
             (is (= :files-changed stop-reason))
+            (is (nat-int? unfinished-ms) "the time of the mutant with no outcome stays")
             (is (str/starts-with? stopped (str "the tests of the mutant step/3:66/inc->dec changed files in "
                                                (guard/folder-name root)
                                                ", and the runner did not undo them:\n  added note.txt\n")))
@@ -3161,6 +3162,29 @@
         (is (= 21 (get @(:plan-ms context) "width")))
         (is (= (reduce + (map :ms checks)) (get @(:plan-ms context) "width")))))))
 
+(deftest a-stuck-later-check-keeps-the-unfinished-mutants-stage-time
+  (with-more-stages {:loop-at :c}
+    (fn [context mutant]
+      (let [stage @#'run/run-mutant-stage*
+            ran (atom [])
+            recorded (atom [])
+            forgotten (atom [])
+            later (assoc mutant :id "later")
+            result (with-redefs [run/run-mutant-stage* (fn [context mutant]
+                                                         (let [result (assoc (stage context mutant) :ms 7)]
+                                                           (swap! ran conj result)
+                                                           result))]
+                     (quietly-run (assoc context :fixed-timeout? true :timeout-ms 100
+                                         :on-result #(swap! recorded conj %)
+                                         :on-forget #(swap! forgotten conj %)) [mutant later]))]
+        (is (= :plan-stuck (:stop-reason result)))
+        (is (= 2 (count @ran)))
+        (is (= 14 (:unfinished-ms result) (reduce + (map :ms @ran))))
+        (is (empty? (:results result)))
+        (is (empty? @recorded))
+        (is (= [mutant] @forgotten) "the cache drops what it held of the mutant")
+        (is (= [mutant later] (:unreached result)))))))
+
 (deftest a-stuck-retry-stops-before-the-next-mutant
   (with-more-stages {:kill-at :c}
     (fn [context mutant]
@@ -3297,6 +3321,25 @@
         (is (= [mutant later] (:unreached result)) "and the next run runs it again")
         (is (= [1 2] (mapv :stage (get @(:plan-stages context) "width"))))))))
 
+(deftest a-failed-restore-before-later-stages-keeps-the-unfinished-mutants-stage-time
+  (with-more-stages {:kill-at :c}
+    (fn [context mutant]
+      (let [stage @#'run/run-mutant-stage*
+            ran (atom [])
+            later (assoc mutant :id "later")
+            result (with-redefs [run/run-mutant-stage* (fn [context mutant]
+                                                         (let [result (assoc (stage context mutant) :ms 7)]
+                                                           (swap! ran conj result)
+                                                           result))]
+                     (run-with-restore-failure context [mutant later] 2))]
+        (is (= :restore-error (:stop-reason result)))
+        (is (= 2 (count @ran)))
+        (is (= 14 (:unfinished-ms result) (reduce + (map :ms @ran))))
+        (is (empty? (:results result)))
+        (is (empty? (:recorded result)))
+        (is (= [mutant] (:forgotten result)))
+        (is (= [mutant later] (:unreached result)))))))
+
 (deftest a-restore-error-after-the-last-stage-keeps-the-survivor
   (with-more-stages {}
     (fn [context mutant]
@@ -3305,6 +3348,8 @@
         (is (= :restore-error (:stop-reason result)))
         (is (= [1 2 3 4 5] (mapv :stage (get @(:plan-stages context) "width"))))
         (is (= [:passed] (mapv :outcome (:results result))))
+        (is (nat-int? (:ms (first (:results result)))) "the survivor keeps its time")
+        (is (not (contains? result :unfinished-ms)) "so it is not counted twice")
         (is (= (:results result) (:recorded result)))
         (is (empty? (:forgotten result)))
         (is (= [later] (:unreached result)))))))

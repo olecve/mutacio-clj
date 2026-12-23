@@ -1636,9 +1636,11 @@
                 mutant (first (filter #(= :number (:swap %))
                                       (cache/with-ids (:selected (forms/scope source options)))))
                 restores (atom 0)
-                load-text run/load-text]
+                load-text run/load-text
+                stage @#'run/run-mutant-stage*]
             (with-redefs [run/stage-budgets-ms [10 20 30 40]]
-              (let [first-run (with-redefs [run/load-text (fn [target text options]
+              (let [first-run (with-redefs [run/run-mutant-stage* #(assoc (stage %1 %2) :ms 7)
+                                            run/load-text (fn [target text options]
                                                             (when (and (str/includes? text "80")
                                                                        (= 81 ((resolve 'mutacio.fixtures.target/width)))
                                                                        (= 2 (swap! restores inc)))
@@ -1646,11 +1648,16 @@
                                                             (load-text target text options))]
                                 (run))]
                 (is (= :restore-error (:stop-reason first-run)))
+                (is (= 14 (:unfinished-ms first-run)) "the two stages it ran")
+                (is (= (:unfinished-ms first-run)
+                       (:unfinished-ms (edn/read-string (slurp report-file)))))
                 (is (= "restore failed" (:restore-error first-run)
                        (:restore-error (edn/read-string (slurp report-file)))))
                 (is (not-any? #(= (:id mutant) (:id %)) (:mutants first-run)))
                 (is (zero? (get-in first-run [:totals :survived])))
                 (is (not (contains? (:results (edn/read-string (slurp file))) (:id mutant))))
+                (is (not-any? #(and (map? %) (contains? % :unfinished-ms))
+                              (tree-seq coll? seq (edn/read-string (slurp file)))))
                 (load-text target "(defn width [] 80)")
                 (reset! @(resolve 'mutacio.fixtures.target/events) [])
                 (let [second-run (run)
@@ -1659,7 +1666,13 @@
                   (is (= "mutacio.fixtures.checks-test/c" (:killed-by killed)))
                   (is (some #{[:c 81]} @@(resolve 'mutacio.fixtures.target/events)))
                   (is (= :failed (get-in (edn/read-string (slurp file)) [:results (:id mutant) :outcome])))
-                  (is (nil? (:stop-reason second-run))))))))))))
+                  (is (nil? (:stop-reason second-run)))
+                  (is (not (contains? second-run :unfinished-ms)))
+                  (is (not (contains? (edn/read-string (slurp report-file)) :unfinished-ms))))
+                (with-redefs [run/run-all (constantly {:results []
+                                                       :unfinished-ms 0})]
+                  (is (not (contains? (run) :unfinished-ms)))
+                  (is (not (contains? (edn/read-string (slurp report-file)) :unfinished-ms))))))))))))
 
 (defn- without-progress [summary]
   (-> (without-times summary)
@@ -6366,6 +6379,35 @@
     (is (= [{:ms 3} {:ms 5} {:ms 17}] (get-in summary [:plan-stages "f"])))
     (is (= ["a" "b" "c"] (mapv :mutant (get-in summary [:trace :steps]))))
     (is (= 3 (count (:jvms summary))))
+    (is (empty? @children))))
+
+(deftest a-stuck-check-after-a-restart-keeps-the-unfinished-time-apart
+  (let [stuck {:stop-reason :stuck
+               :stuck-mutant "a"
+               :stopped "stuck"
+               :totals {}
+               :mutants [{:id "a"
+                          :outcome :killed
+                          :ms 7}]
+               :jvms [{:ms 7
+                       :baseline-ms 0}]}
+        plan-stuck {:stop-reason :plan-stuck
+                    :stuck-mutant "b"
+                    :stopped "plan stuck"
+                    :totals {}
+                    :mutants [{:id "a"
+                               :outcome :killed}]
+                    :unfinished-ms 5
+                    :jvms [{:ms 5
+                            :baseline-ms 0}]}
+        children (atom [plan-stuck])
+        options {::mutate/handoff-functions
+                 {:handoff-stop (fn [& _] nil)
+                  :mutate-in-child (fn [& _] (let [next (first @children)] (swap! children rest) next))}}
+        summary (@#'mutate/resume-target {} 'app [] options true stuck)]
+    (is (= :plan-stuck (:stop-reason summary)))
+    (is (= [7] (mapv :ms (:mutants summary))) "the caught stuck mutant keeps its time")
+    (is (= 5 (:unfinished-ms summary)) "the unfinished mutant's time is kept apart")
     (is (empty? @children))))
 
 (deftest child-traces-share-the-command-clock-across-targets
