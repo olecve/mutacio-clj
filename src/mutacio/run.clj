@@ -1049,7 +1049,7 @@
           (-> result (dissoc :outcome) (assoc :incomplete? true))
           (let [expanded (next-test-plan context (:def mutant) plan)]
             (if (= :stuck (:kind expanded))
-              (assoc mutant :plan-stuck? true :ms (:ms result))
+              (assoc mutant :plan-stuck? true :plan-stuck-after-run? true :ms (:ms result))
               ;; A check can change test state. Replay the checked prefix on the mutant.
               (recur expanded true result))))
         result))))
@@ -1379,8 +1379,10 @@
   the context's :guard after a mutant that loaded differs from the reference, the last
   snapshot with no change. A mutant that changed a file gets no outcome, and the context's
   :on-forget, when given, gets the mutant, so the cache drops what it held of it and the next
-  run runs it again. It is not listed as unreached. A stuck final mutant does not stop the run
-  when neither `batch` nor the context's :more-mutants? leaves another mutant to run."
+  run runs it again. It is not listed as unreached. A changed file takes precedence over a stuck
+  later check. A stuck first check gets no snapshot, since the mutant has not run. A stuck
+  final mutant does not stop the run when neither `batch` nor the context's :more-mutants?
+  leaves another mutant to run."
   [{:keys [guard more-mutants?]
     :as context}
    batch]
@@ -1388,11 +1390,19 @@
          results []]
     (if (nil? mutant)
       {:results results}
-      (let [{:keys [stuck? restore-error plan-stuck? incomplete? outcome]
+      (let [{:keys [stuck? restore-error plan-stuck? plan-stuck-after-run? incomplete? outcome]
              :as result} (run-mutant context mutant)
-            changed (when (and guard (not plan-stuck?) (not= :unviable outcome))
+            changed (when (and guard (or (not plan-stuck?) plan-stuck-after-run?) (not= :unviable outcome))
                       (guard/look guard))]
         (cond
+          changed
+          (do (when-let [on-forget (:on-forget context)]
+                (on-forget mutant))
+              (assoc (files-changed-stop guard result changed)
+                     :results results
+                     :unfinished-ms (:ms result 0)
+                     :unreached more))
+
           plan-stuck?
           (do (when-let [on-forget (:on-forget context)]
                 (on-forget mutant))
@@ -1403,14 +1413,6 @@
                :stuck-mutant (:id mutant)
                :stopped (str "the tests that call " (:def mutant) " keep running past the timeout without any mutation,"
                              " and would disturb every later run. Fix them, or raise --timeout.")})
-
-          changed
-          (do (when-let [on-forget (:on-forget context)]
-                (on-forget mutant))
-              (assoc (files-changed-stop guard result changed)
-                     :results results
-                     :unfinished-ms (:ms result 0)
-                     :unreached more))
 
           :else
           (let [results (cond-> results (not incomplete?) (conj result))]

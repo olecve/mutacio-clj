@@ -34,8 +34,8 @@ let a changed file win over the stuck check.
 
 ### Acceptance checks
 
-- [ ] A test: a mutant writes a file in stage 1, the check of stage 2 loops, and the run stops with `:files-changed`.
-- [ ] A test: a stuck first check still stops with `:plan-stuck` and does not call the guard.
+- [x] A test: a mutant writes a file in stage 1, the check of stage 2 loops, and the run stops with `:files-changed`.
+- [x] A test: a stuck first check still stops with `:plan-stuck` and does not call the guard.
 
 ### Origin
 

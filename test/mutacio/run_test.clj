@@ -3162,6 +3162,65 @@
         (is (= 21 (get @(:plan-ms context) "width")))
         (is (= (reduce + (map :ms checks)) (get @(:plan-ms context) "width")))))))
 
+(deftest a-file-change-wins-over-a-stuck-later-check
+  (fixtures/with-temp-dir
+    (fn [root]
+      (with-more-stages {:loop-at :b}
+        (fn [context mutant]
+          (let [check-var (resolve 'mutacio.fixtures.checks-test/check-width)
+                check-width @check-var
+                mutant (assoc mutant :id "width/number")
+                later (assoc mutant :id "later")
+                recorded (atom [])
+                forgotten (atom [])
+                context (assoc context :fixed-timeout? true :timeout-ms 100
+                               :guard (guard-on root)
+                               :on-result #(swap! recorded conj %)
+                               :on-forget #(swap! forgotten conj %))
+                result (with-redefs-fn {check-var (fn [stage]
+                                                    (when (and (= :a stage) (= 81 ((resolve 'mutacio.fixtures.target/width))))
+                                                      (spit (java.io.File. root "note.txt") "changed"))
+                                                    (check-width stage))}
+                         #(quietly-run context [mutant later]))]
+            (is (= :files-changed (:stop-reason result)))
+            (is (str/includes? (:stopped result) "the tests of the mutant width/number changed files"))
+            (is (str/includes? (:stopped result) "  added note.txt\n"))
+            (is (= [:subset :stuck] (mapv :kind (get @(:plan-stages context) "width"))))
+            (is (nat-int? (:unfinished-ms result)))
+            (is (empty? (:results result)))
+            (is (empty? @recorded))
+            (is (= [mutant] @forgotten))
+            (is (= [later] (:unreached result)))))))))
+
+(deftest a-stuck-first-check-does-not-look-for-changed-files
+  (with-more-stages {:loop-at :a}
+    (fn [context mutant]
+      (let [looks (atom [])
+            result (with-redefs [guard/look #(swap! looks conj %)]
+                     (quietly-run (assoc context :fixed-timeout? true :timeout-ms 100
+                                         :guard ::guard) [mutant]))]
+        (is (= :plan-stuck (:stop-reason result)))
+        (is (empty? @looks))
+        (is (empty? (:results result)))
+        (is (= [mutant] (:unreached result)))))))
+
+(deftest a-stuck-later-check-with-no-file-change-stops-the-plan
+  (fixtures/with-temp-dir
+    (fn [root]
+      (with-more-stages {:loop-at :b}
+        (fn [context mutant]
+          (let [look guard/look
+                looks (atom 0)
+                result (with-redefs [guard/look (fn [guard]
+                                                  (swap! looks inc)
+                                                  (look guard))]
+                         (quietly-run (assoc context :fixed-timeout? true :timeout-ms 100
+                                             :guard (guard-on root)) [mutant]))]
+            (is (= :plan-stuck (:stop-reason result)))
+            (is (= 1 @looks))
+            (is (empty? (:results result)))
+            (is (= [mutant] (:unreached result)))))))))
+
 (deftest a-stuck-later-check-keeps-the-unfinished-mutants-stage-time
   (with-more-stages {:loop-at :c}
     (fn [context mutant]
