@@ -254,7 +254,8 @@
         (is (str/includes? output "The second recording run passed; using its record."))
         (is (nil? (:note @summary)))
         (is (= {"label" :subset
-                "unused" :uncovered} (:tests-run @summary)))
+                "unused" :uncovered}
+               (:tests-run @summary)))
         (is (str/starts-with? output
                               "Baseline: 2 tests in 1 namespace, to record which tests call each function …\n"))))))
 
@@ -265,8 +266,9 @@
       (let [output (with-out-str
                      (mutate/mutate-source 'mutacio.fixtures.target "target.clj"
                                            (fixtures/target-of "recording-baseline")
-                                           ['mutacio.fixtures.target-test] {:timeout 2000
-                                                                            :defs ["label"]}))]
+                                           ['mutacio.fixtures.target-test]
+                                           {:timeout 2000
+                                            :defs ["label"]}))]
         (is (str/includes? output "The first recording run failed: the tests ran past 2000 ms."))
         (is (str/includes? output "The second recording run passed; using its record."))))))
 
@@ -404,7 +406,8 @@
           (is (= outcomes (mapv :outcome (:mutants summary))) (name scenario))
           (is (not (contains? summary :plan-stages)))
           (is (= {"width" :every
-                  "height" :every} (:tests-run summary))))))))
+                  "height" :every}
+                 (:tests-run summary))))))))
 
 (deftest run-writes-the-html-report
   (fixtures/with-target fixtures/target-tests
@@ -453,7 +456,8 @@
               :let [[{:keys [mutants totals]} output] (run-far test-nss {:all-tests all-tests})
                     case-name (str test-nss (when all-tests " with -a"))]]
         (is (= {:mutants 4
-                :killed 4} (select-keys totals [:mutants :killed])) case-name)
+                :killed 4}
+               (select-keys totals [:mutants :killed])) case-name)
         (is (= [["width" "80" "mutacio.fixtures.page-test/page-is-80-wide"]]
                (map (juxt :def :from :killed-by) (filter :own-tests-passed? mutants)))
             case-name)
@@ -1890,7 +1894,8 @@
                                              '[mutacio.fixtures.target-test mutacio.fixtures.other-test]
                                              (merge {:timeout 300
                                                      :guard-root nil
-                                                     :report (str dir)} options))))]
+                                                     :report (str dir)}
+                                                    options))))]
     [@code output]))
 
 (deftest last-mutant-of-first-target-stops-a-child
@@ -3134,7 +3139,8 @@
                                   (fixtures/tests-of "plan-timing") {:report report-file})
                 written (edn/read-string (slurp report-file))]
             (is (= {"positive?" :subset
-                    "negative?" :subset} (:tests-run ran)))
+                    "negative?" :subset}
+                   (:tests-run ran)))
             (is (= #{"positive?" "negative?"} (-> written :plan-ms keys set)))
             (is (every? nat-int? (vals (:plan-ms written))))
             (is (= (:plan-ms ran) (:plan-ms written)))
@@ -3371,7 +3377,8 @@
                 :survived 0
                 :no-coverage 0
                 :unviable 0
-                :timeout 1} (:totals report)))
+                :timeout 1}
+               (:totals report)))
         (is (= ["loop1/4:16/body->nil"] (:restarts report)))
         (is (= [:jvm-per-target :stuck-mutant] (mapv :start (:jvms report))))
         (is (= [false true] (mapv :baseline-reused? (:jvms report))))
@@ -3401,7 +3408,8 @@
                 :survived 0
                 :no-coverage 0
                 :unviable 0
-                :timeout 1} (:totals report)))
+                :timeout 1}
+               (:totals report)))
         (is (= '[mutacio.fixtures.target mutacio.fixtures.other] (mapv :target (:targets report))))
         (is (= ["loop1/4:16/body->nil"] (:restarts target)))
         (is (= [] (:restarts other)))
@@ -3432,8 +3440,9 @@
         (is (= 6 (get-in report [:totals :timeout])))
         (is (= 7 (get-in report [:totals :mutants])))
         (is (= [{:def "loop7"
-                 :mutants 1} {:def "after"
-                              :mutants 1}] (:unreached report)))
+                 :mutants 1}
+                {:def "after"
+                 :mutants 1}] (:unreached report)))
         (is (= :stuck (:stop-reason report)))
         (is (= 2 (:exit report)))
         (is (= 6 (count (re-seq #"Baseline:" out))))
@@ -3587,7 +3596,8 @@
             calls (atom 0)
             summary (@#'mutate/resume-target {} 'a [] {:cache-dir (str dir)
                                                        ::mutate/handoff-functions
-                                                       {:mutate-in-child (fn [& _] (swap! calls inc) stuck)}} false stuck)]
+                                                       {:mutate-in-child (fn [& _] (swap! calls inc) stuck)}}
+                                             false stuck)]
         (is (= 0 @calls))
         (is (= [] (:restarts summary)))
         (is (= 2 (report/exit-code summary)))))))
@@ -4404,7 +4414,8 @@
                                                                        ::mutate/job-wait-ms 1000
                                                                        ::mutate/stop-wait-ms 200
                                                                        ::mutate/command-wait-ms 1000
-                                                                       ::mutate/dump-wait-ms 50} options)
+                                                                       ::mutate/dump-wait-ms 50}
+                                                                      options)
                                                                snapshot! hints))]
          (f)))))
 
@@ -4564,7 +4575,8 @@
   (let [identity {:run-id "run"
                   :worker 1
                   :generation 2
-                  :input-fingerprint "input"} job {:id 0}
+                  :input-fingerprint "input"}
+        job {:id 0}
         state {:phase :running
                :run-id "run"
                :workers {1 identity}
@@ -4676,7 +4688,8 @@
     (is (= [17 100 100 100 100 19]
            (:waits (scripted-baseline {::mutate/load-wait-ms 17
                                        ::mutate/job-wait-ms 100
-                                       ::mutate/stop-wait-ms 19} replies))))))
+                                       ::mutate/stop-wait-ms 19}
+                                      replies))))))
 
 (deftest ordinary-and-duplicate-attempt-messages-cannot-extend-a-deadline
   (doseq [noise [[40 :job-started {:job-id 0}] [40 :job-retrying {:job-id 0
@@ -4795,7 +4808,8 @@
             :baseline-job-times [{:worker 1
                                   :generation 1
                                   :job-id 0
-                                  :baseline-trace nil}]} (ex-data failure)))
+                                  :baseline-trace nil}]}
+           (ex-data failure)))
     (is (= {} (:records state)))))
 
 (deftest reply-at-the-deadline-is-too-late-even-when-present
@@ -4846,9 +4860,12 @@
        (fn [root]
          (let [modes (atom []) inputs cache/baseline-inputs]
            (with-redefs [cache/baseline-inputs (fn [root nss options] (swap! modes conj (:baseline-mode options)) (inputs root nss options))]
-             (doseq [options [{::mutate/baseline-workers 1} {::mutate/baseline-workers 1
-                                                             :all-tests true} {::mutate/baseline-workers 1
-                                                                               :timeout 10000} {}]]
+             (doseq [options [{::mutate/baseline-workers 1}
+                              {::mutate/baseline-workers 1
+                               :all-tests true}
+                              {::mutate/baseline-workers 1
+                               :timeout 10000}
+                              {}]]
                (with-out-str (@#'mutate/shared-baseline loop-targets loop-test-nss (assoc options :cache-dir (str (io/file root (str (count @modes)))) :guard-root (str root))))))
            (is (= [:jobs :serial :serial :serial] @modes)))))))
 
@@ -4915,7 +4932,8 @@
 (deftest a-socket-load-deadline-is-not-restarted-after-init-dispatch
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"missing during worker-load-ms"
                         (scripted-baseline {::mutate/load-deadline-ns 0
-                                            ::mutate/transport-wait-ms 10} (successful-loop-replies)))))
+                                            ::mutate/transport-wait-ms 10}
+                                           (successful-loop-replies)))))
 
 (deftest baseline-timeout-parses-as-a-positive-whole-number
   (let [{:keys [options errors]} (cli/parse-opts ["--baseline-timeout" "250"] @#'mutate/cli-options)]
@@ -4993,7 +5011,8 @@
                                                   (is (= [['app ["f"]]] targets)) (is (= '[app-test] tests))
                                                   (is (= {:timeout nil
                                                           :all-tests false
-                                                          :show-test-output false} received)) "hash")
+                                                          :show-test-output false}
+                                                         received)) "hash")
                      #'lock/with-resources (fn [received f]
                                              (is (= {:shares 2} received)) (swap! events conj :reserve)
                                              (f {:core-paths ["core"]
@@ -5005,7 +5024,8 @@
                                                             :folder-lock :owned
                                                             :core-paths ["core"]
                                                             :resource-locks {:core-wait-ms 3
-                                                                             :machine-wait-ms 5}} description))
+                                                                             :machine-wait-ms 5}}
+                                                           description))
                                                     (is (= [1 2] (mapv :worker identities)))
                                                     (is (= 1 (->> identities (map :run-id) set count)))
                                                     (is (every? string? (map :run-id identities)))
@@ -5020,7 +5040,8 @@
                                                             :load-wait-ms 41
                                                             :stop-wait-ms 42
                                                             :command-wait-ms 43
-                                                            :dump-wait-ms 44} limits))
+                                                            :dump-wait-ms 44}
+                                                           limits))
                                                     (let [result (f workers)] (swap! events conj :ended) result))
                      #'mutate/baseline-loop (fn [targets tests received pool snapshot received-hints]
                                               (is (= [['app ["f"]]] targets)) (is (= '[app-test] tests))
@@ -5033,7 +5054,8 @@
                                             (assoc options ::mutate/baseline-guard-check! (fn [] (swap! events conj :guard))) snapshot! hints)]
          (is (= 2 (:baseline-worker-count result)))
          (is (= {:jobs-ms 11
-                 :worker-lock-ms 8} (:baseline-stages result)))))
+                 :worker-lock-ms 8}
+                (:baseline-stages result)))))
     (is (= [:reserve :start :ended :guard] @events))))
 
 (deftest worker-limits-have-explicit-defaults-and-accept-each-override
@@ -5059,12 +5081,14 @@
                                       (is (= {:shares 2
                                               :cores 3
                                               :core-wait-ms 7
-                                              :machine-wait-ms 8} options))
+                                              :machine-wait-ms 8}
+                                             options))
                                       (throw (ex-info "machine unavailable" {:resource-locks {:machine-wait-ms 8}})))]
     (let [failure (try (@#'mutate/with-baseline-resources {:cores 3
                                                            :core-wait-ms 7
                                                            :machine-wait-ms 8
-                                                           :jobs 2} 2
+                                                           :jobs 2}
+                                                          2
                                                           (fn [_] (throw (AssertionError. "launched without resources"))))
                        nil (catch clojure.lang.ExceptionInfo e e))]
       (is (= "machine unavailable" (ex-message failure)))
@@ -5220,7 +5244,8 @@
          (mutate/child-args 'app.core '[app.core-test] {:baseline-timeout 250} "report.edn")))
   (is (= ["app.core" "--timeout" "100" "--baseline-timeout" "250" "-r" "report.edn"]
          (mutate/child-args 'app.core [] {:timeout 100
-                                          :baseline-timeout 250} "report.edn"))))
+                                          :baseline-timeout 250}
+                            "report.edn"))))
 
 (deftest worker-baselines-use-the-baseline-timeout
   (with-loop-project
@@ -5244,7 +5269,8 @@
 (deftest baseline-worker-wait-follows-baseline-timeout-before-timeout
   (is (= [300000 10024 10024 10000]
          (:waits (scripted-baseline {:baseline-timeout 24
-                                     :timeout 42} (successful-loop-replies))))))
+                                     :timeout 42}
+                                    (successful-loop-replies))))))
 
 (deftest a-stop-send-error-after-success-is-reported
   (is (thrown-with-msg? clojure.lang.ExceptionInfo #"stop send failed"
@@ -5333,28 +5359,34 @@
                                              (is (= [['app ["f"]]] targets)) (is (= '[app-test] tests))
                                              (is (= {:timeout nil
                                                      :all-tests false
-                                                     :show-test-output false} result-options)) "hash")
+                                                     :show-test-output false}
+                                                    result-options)) "hash")
                   socket-worker/with-workers (fn [jvm identities limits f]
                                                (let [identity (first identities)]
                                                  (is (= {:java "java"
                                                          :folder-lock :owned
                                                          :core-paths []
-                                                         :resource-locks {}} jvm))
+                                                         :resource-locks {}}
+                                                        jvm))
                                                  (is (= {:worker 1
                                                          :generation 1
-                                                         :input-fingerprint "hash"} (dissoc identity :run-id)))
+                                                         :input-fingerprint "hash"}
+                                                        (dissoc identity :run-id)))
                                                  (is (string? (:run-id identity)))
                                                  (is (= {:cache-dir "cache"
                                                          :load-wait-ms 41
                                                          :stop-wait-ms 42
                                                          :command-wait-ms 43
-                                                         :dump-wait-ms 44} limits))
+                                                         :dump-wait-ms 44}
+                                                        limits))
                                                  (let [result (f [{:load-deadline-ns 123}])] (swap! events conj :cleanup) result)))
                   mutate/baseline-loop (fn [targets tests received workers snapshot hints-received]
                                          (is (= [['app ["f"]]] targets)) (is (= '[app-test] tests))
                                          (is (= (-> options (assoc :core-paths [] :folder-lock :owned ::mutate/folder-lock {:identity :owned
-                                                                                                                            :ms 3} :lock-ms 3 :resource-locks {} ::mutate/baseline-plan {:jobs []
-                                                                                                                                                                                         :baseline-stages {}} ::mutate/load-deadline-ns 123)
+                                                                                                                            :ms 3}
+                                                                   :lock-ms 3 :resource-locks {} ::mutate/baseline-plan {:jobs []
+                                                                                                                         :baseline-stages {}}
+                                                                   ::mutate/load-deadline-ns 123)
                                                     (dissoc ::mutate/baseline-guard-check!)) received))
                                          (is (= [{:load-deadline-ns 123}] workers)) (is (identical? snapshot! snapshot)) (is (= hints hints-received))
                                          {:baseline-stages {:worker-start-ms 5}})]
@@ -5408,9 +5440,10 @@
                            :init (reset! pending [[:loaded {}]])
                            :baseline-job (do (when (= delay-type :baseline-job) (swap! clock + 100000000))
                                              (reset! pending [[:job-started {:job-id 0}] [:job-retrying {:job-id 0
-                                                                                                         :attempt 2}] [:job-completed {:job-id 0
-                                                                                                                                       :work-ms 0
-                                                                                                                                       :record (empty-loop-record)}]]))
+                                                                                                         :attempt 2}]
+                                                              [:job-completed {:job-id 0
+                                                                               :work-ms 0
+                                                                               :record (empty-loop-record)}]]))
                            :stop (reset! pending [[:stopped {}]])
                            nil))
                        (receive! [_ _]
@@ -5519,7 +5552,8 @@
                                  result (f {:load-deadline-ns (+ (System/nanoTime) 1000000000)
                                             :identity identity
                                             :connection main
-                                            :advance! (fn [] (swap! state worker/step connection (transport/receive! connection 10)))} 1000)]
+                                            :advance! (fn [] (swap! state worker/step connection (transport/receive! connection 10)))}
+                                           1000)]
                              (check!)
                              (is (= :stopped (:phase @state)))
                              (assoc-in result [:baseline-stages :worker-start-ms] 0)))
@@ -5534,7 +5568,8 @@
                 socket-worker/with-worker (fn [& _] (throw (AssertionError. "started without resources")))]
     (let [error (try (mutate/socket-baseline [] [] {:jobs 1
                                                     ::mutate/worker-count 1
-                                                    :folder-lock :owned} (fn []) {}) nil
+                                                    :folder-lock :owned}
+                                             (fn []) {}) nil
                      (catch clojure.lang.ExceptionInfo e e))]
       (is (= {:machine-wait-ms 7} (:baseline-resource-locks (ex-data error)))))))
 
@@ -5669,7 +5704,8 @@
       (let [result (mutate/in-jvm-baseline [] [] {::mutate/nano-time #(deref clock)
                                                   ::mutate/load-wait-ms 10
                                                   ::mutate/job-wait-ms 10
-                                                  ::mutate/stop-wait-ms 10} 2 (fn []) {})]
+                                                  ::mutate/stop-wait-ms 10}
+                                           2 (fn []) {})]
         (is (= 0 (get-in result [:covered :test-count])))
         (is (= 2 (count (filter #{:init} @calls))))
         (is (some #{:baseline-job} @calls))
@@ -5696,7 +5732,8 @@
             (is (= 2 (:exit (@#'mutate/mutate-in-child {} 'app '[app-test] {:cache-dir (str root)
                                                                             :folder-lock :folder
                                                                             :core-paths paths
-                                                                            :handoff-mutant handoff} true))))))))))
+                                                                            :handoff-mutant handoff}
+                                                       true))))))))))
 
 (deftest command-properties-read-the-child-handoff-next-to-folder-identity
   (let [values {"mutacio.folder-lock" "{:token \"parent\"}"
@@ -6025,7 +6062,8 @@
                                          {:exit 0})]
           (binding [*out* (StringWriter.)]
             (@#'mutate/mutate-in-child {} 'a [] {:cache-dir (str (io/file root "cache"))
-                                                 :run-outputs paths} true)))
+                                                 :run-outputs paths}
+                                       true)))
         (is (= paths @seen))))))
 
 (deftest a-killed-jvm-leaves-the-first-target-report
@@ -6078,7 +6116,8 @@
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"stop before starting"
                             (@#'mutate/run-child {:java "java"
                                                   :classpath "cp"
-                                                  :run-outputs paths} [] (io/file "unused.edn")))))
+                                                  :run-outputs paths}
+                                                 [] (io/file "unused.edn")))))
     (is (some #{(str "-Dmutacio.run-outputs=" (pr-str paths))} @seen))))
 
 (deftest output-exclusions-stay-out-of-the-stored-baseline
@@ -6229,7 +6268,8 @@
           failure (try (mutate/baseline-state state (transport/message identity :job-completed
                                                                        (merge {:job-id 0
                                                                                :failure "failed"
-                                                                               :work-ms 7} fields)))
+                                                                               :work-ms 7}
+                                                                              fields)))
                        nil (catch Exception e e))]
       (is (= fields (select-keys (ex-data failure) (keys fields)))))))
 
@@ -6295,7 +6335,8 @@
                                          ::mutate/handoff-functions
                                          {:mutate-in-child (fn [_ target tests options _]
                                                              (swap! calls conj (mutate/child-args target tests options "report.edn"))
-                                                             (if (= 1 (count @calls)) stuck done))}} true nil)
+                                                             (if (= 1 (count @calls)) stuck done))}}
+                             true nil)
     (is (= (repeat 2 ["app" "--trust-coverage" "-r" "report.edn"]) @calls))))
 
 (deftest finish-run-prints-one-coverage-note-across-targets-and-skips-child-output
@@ -6373,9 +6414,11 @@
                    :stopped "stuck"
                    :totals {}
                    :mutants [{:id "a"
-                              :outcome :killed} {:id "b"
-                                                 :outcome :killed} {:id "c"
-                                                                    :outcome :survived}]
+                              :outcome :killed}
+                             {:id "b"
+                              :outcome :killed}
+                             {:id "c"
+                              :outcome :survived}]
                    :plan-ms {"f" plan-ms}
                    :plan-stages {"f" [{:ms plan-ms}]}
                    :trace {:steps [{:kind :mutant
@@ -6505,8 +6548,9 @@
       (let [result (@#'mutate/resume-target {} 'app [] {:prior-trace prior} true summary)]
         (is (= :files-changed (:stop-reason result)))
         (is (= [{:kind :baseline
-                 :ms 10} {:kind :mutant
-                          :ms 5}] (get-in result [:trace :steps])))))))
+                 :ms 10}
+                {:kind :mutant
+                 :ms 5}] (get-in result [:trace :steps])))))))
 
 (deftest baseline-traces-keep-current-tests-and-setup-errors
   (with-redefs [mutate/shared-baseline* (fn [& _]
@@ -6514,7 +6558,8 @@
                                           {:baseline-ms 5})]
     (let [result (@#'mutate/shared-baseline {} [] {:trace-origin-ms (System/currentTimeMillis)})]
       (is (= {:test 'a-test/check
-              :ms 4} (get-in result [:trace :steps 0 :slowest-test])))
+              :ms 4}
+             (get-in result [:trace :steps 0 :slowest-test])))
       (is (= 1 (get-in result [:trace :steps 0 :test-count])))))
   (with-redefs [mutate/shared-baseline* (fn [& _] (throw (ex-info "cancelled" {:reason :cancelled})))]
     (let [failure (try (@#'mutate/shared-baseline {} [] {}) (catch Exception e e))]
@@ -6622,10 +6667,12 @@
         result (@#'mutate/with-child-trace
                 {:trace-origin-ms 200
                  :trace {:steps [{:jvm 1
-                                  :start-ms 1} {:jvm 2
-                                                :start-ms 2
-                                                :work? true}]
-                         :small-steps {[3 :mutant "f"] {:ms 5}}}} options 150 300)
+                                  :start-ms 1}
+                                 {:jvm 2
+                                  :start-ms 2
+                                  :work? true}]
+                         :small-steps {[3 :mutant "f"] {:ms 5}}}}
+                options 150 300)
         next-child (@#'mutate/with-child-trace {} options 300 400)]
     (is (= [2 2 3] (mapv :jvm (get-in result [:trace :steps]))))
     (is (= {[4 :mutant "f"] {:ms 5}} (get-in result [:trace :small-steps])))
@@ -6706,8 +6753,9 @@
         jobs [{:baseline-trace {:origin-ms 100}}]
         failure (@#'mutate/baseline-work-failure cause {:baseline-job-times jobs}
                                                  {:worker-times {2 {:started-at-ms 10
-                                                                    :ready-at-ms 20}}} [{:worker 2
-                                                                                         :generation 1}])]
+                                                                    :ready-at-ms 20}}}
+                                                 [{:worker 2
+                                                   :generation 1}])]
     (is (identical? cause (ex-cause failure)))
     (is (= "failed" (ex-message failure)))
     (is (= {:reason :failed
@@ -6821,7 +6869,8 @@
         approved? (atom false)
         failure (try (scripted-baseline {::process true
                                          ::mutate/stop-wait-ms 10
-                                         ::mutate/baseline-guard-check! #(reset! approved? true)} replies)
+                                         ::mutate/baseline-guard-check! #(reset! approved? true)}
+                                        replies)
                      (catch Exception e e))
         jobs (:baseline-job-times (ex-data failure))]
     (is (str/includes? (ex-message failure) "missing during worker-stop-ms"))
@@ -6875,8 +6924,9 @@
 
 (deftest resumed-runs-print-one-complete-summary
   (doseq [mode [:plain :children]
-          stops [{1 2} {1 2,
-                        2 3}]]
+          stops [{1 2}
+                 {1 2,
+                  2 3}]]
     (let [{:keys [out summary attempts]} (summary-run-output stops mode)]
       (is (= (inc (count stops)) attempts))
       (is (= 1 (count (re-seq #"(?m)^4 mutants:" out))) out)
@@ -6903,7 +6953,8 @@
 (deftest no-progress-prints-one-summary-and-the-final-reason
   (doseq [mode [:plain :children]]
     (let [{:keys [out summary attempts]} (summary-run-output {1 2,
-                                                              2 2} mode)]
+                                                              2 2}
+                                                             mode)]
       (is (= 2 attempts))
       (is (= 1 (count (re-seq #"(?m)^Score " out))))
       (is (= 1 (count (re-seq #"Stopped early: the run made no progress" out))))
@@ -6946,26 +6997,29 @@
           (is (str/includes? out "Stopped early: its tests still run The run reached the limit of 5 new JVMs for this target.")))))))
 
 (deftest final-summary-keeps-its-context-and-console-options
-  (let [summary (with-meta {:stopped "EDN reason"} {:page-context {:target 'app.core
-                                                                   :since "main"
-                                                                   :source "one\ntwo"}
-                                                    ::mutate/console-stop "console reason"})
+  (let [summary (with-meta {:stopped "EDN reason"}
+                  {:page-context {:target 'app.core
+                                  :since "main"
+                                  :source "one\ntwo"}
+                   ::mutate/console-stop "console reason"})
         received (atom nil)]
     (with-redefs [report/print-report (fn [summary options] (reset! received [summary options]))]
       (@#'mutate/print-target-summary summary {:target 'wrong
                                                :since "wrong"
                                                :html "page.html"
                                                :report "run.edn"})
-      (is (= [{:stopped "console reason"} {:target 'app.core
-                                           :since "main"
-                                           :source-lines ["one" "two"]
-                                           :html "page.html"
-                                           :report "run.edn"}] @received))
+      (is (= [{:stopped "console reason"}
+              {:target 'app.core
+               :since "main"
+               :source-lines ["one" "two"]
+               :html "page.html"
+               :report "run.edn"}] @received))
       (@#'mutate/print-target-summary {:stopped "original"} {})
       (is (= [{:stopped "original"} {:source-lines [""]}] @received))
       (@#'mutate/print-target-summary {} {:target 'app.other})
-      (is (= [{:stopped nil} {:target 'app.other
-                              :source-lines [""]}] @received)))))
+      (is (= [{:stopped nil}
+              {:target 'app.other
+               :source-lines [""]}] @received)))))
 
 (deftest final-stops-keep-their-summary-without-a-continuation-line
   (doseq [stop [{:stop-reason :plan-stuck
@@ -6993,7 +7047,8 @@
                 " Going on in a new JVM with " words " left.\n")
            (with-out-str
              (@#'mutate/resume-target {} 'a [] {::mutate/handoff-functions
-                                                {:mutate-in-child (fn [& _] {:totals (totals-of 1 1 0)})}} true
+                                                {:mutate-in-child (fn [& _] {:totals (totals-of 1 1 0)})}}
+                                      true
                                       {:stopped "stuck"
                                        :stop-reason :stuck
                                        :stuck-mutant "f/8:9/if->if-not"
