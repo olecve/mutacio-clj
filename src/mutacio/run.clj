@@ -1037,8 +1037,8 @@
 
   A successful retry can lead to more plan checks and retries. Add the runs' `:ms` values.
   Keep `:retried?` when any run retried. Keep `:timeout-ms` from a later timeout, or otherwise
-  the latest retry's limit. If an expanded plan check stays busy, return `:plan-stuck?` and
-  the accumulated `:ms` without an outcome."
+  the latest retry's limit. If an expanded plan check stays busy, return the mutant with `:plan-stuck?` and
+  the accumulated `:ms`, without an outcome, `:retried?` or `:timeout-ms`."
   [context mutant]
   (loop [plan (test-plan context (:def mutant))
          replay? false
