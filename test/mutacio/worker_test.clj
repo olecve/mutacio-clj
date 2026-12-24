@@ -195,7 +195,7 @@
         (is (= :loaded (:phase loaded)))
         (is (= :loaded (:type reply)))
         (is (nat-int? (:load-ms reply)))
-        (is (pos-int? (:started-at-ms reply)))
+        (is (= (.getStartTime (java.lang.management.ManagementFactory/getRuntimeMXBean)) (:started-at-ms reply)))
         (is (<= (:started-at-ms reply) (:ready-at-ms reply)))
         (worker/step (assoc loaded :phase :ready-for-baseline-job) connection (command identity :baseline-job {:job-id 0
                                                                                                                :job job}))
@@ -431,4 +431,5 @@
                  connection (command identity :init {:targets []
                                                      :test-nss []
                                                      :options options}))
-    (is (<= 0 (:started-at-ms (transport/receive! parent 1)) (System/currentTimeMillis)))))
+    (is (= (.getStartTime (java.lang.management.ManagementFactory/getRuntimeMXBean))
+           (:started-at-ms (transport/receive! parent 1))))))
