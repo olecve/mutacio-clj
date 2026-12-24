@@ -954,9 +954,8 @@
   that [[with-instrument-recording]] recorded. A mutant that only a test of another namespace than
   the target's own test namespace, [[own-test-ns]], kills is returned with `:own-tests-passed?`, so
   the report can tell a far kill from a near one. A default timeout whose threads end within
-  the grace gets one more run with three times the last checked limit. A successful retry can
-  lead to more checks and retries. Mark a result with `:retried?` when a run retried. A timeout
-  or retry also keeps `:timeout-ms`: a later timeout's limit, or otherwise the latest retry's limit.
+  the grace gets one more run with three times the last checked limit. Mark this call's result
+  with `:retried?` when it retries. A timeout or retry also keeps this call's `:timeout-ms`.
   A stuck run or an explicit timeout gets no retry."
   [{:keys [target file timeout-ms active-plan continuation own-plan]
     :as context}
@@ -1034,6 +1033,12 @@
     (run-mutant-stage* context mutant)))
 
 (defn- run-mutant
+  "Run a mutant through its checked plans and return its result.
+
+  A successful retry can lead to more plan checks and retries. Add the runs' `:ms` values.
+  Keep `:retried?` when any run retried. Keep `:timeout-ms` from a later timeout, or otherwise
+  the latest retry's limit. If an expanded plan check stays busy, return `:plan-stuck?` and
+  the accumulated `:ms` without an outcome."
   [context mutant]
   (loop [plan (test-plan context (:def mutant))
          replay? false
