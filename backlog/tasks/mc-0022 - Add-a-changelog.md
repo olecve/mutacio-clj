@@ -1,11 +1,11 @@
 ---
 id: MC-0022
 title: "Add a changelog"
-status: Idea
+status: Done
 labels: ["docs"]
 created_date: "2026-11-28"
-updated_date: "2026-11-28"
-references: []
+updated_date: "2026-12-24"
+references: ["https://github.com/olecve/mutacio-clj/pull/77"]
 ---
 
 ## Description
