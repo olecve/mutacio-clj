@@ -395,7 +395,8 @@
       (let [baseline (git-guard dir)
             first-target (guard/reference baseline)]
         (fixtures/write! dir "out/log.txt" "one")
-        (is (nil? (guard/look first-target)) "the first target learns that git ignores out/")
+        (is (nil? (guard/look first-target))
+            "the first target learns that git ignores out/")
         (let [second-target (guard/reference baseline)]
           (fixtures/write! dir "out/log.txt" "two")
           (is (nil? (guard/look second-target))
@@ -415,9 +416,11 @@
           (is (= (:hashes baseline) (:hashes second-target)))
           (is (not (identical? (:files first-target) (:files second-target)))))
         (let [second-target (guard/reference baseline)]
-          (is (nil? (guard/look second-target)) "the earlier report is in the new reference")
+          (is (nil? (guard/look second-target))
+              "the earlier report is in the new reference")
           (set-time! dir "log.txt" 2000000)
-          (is (nil? (guard/look second-target)) "the same bytes may be written again")
+          (is (nil? (guard/look second-target))
+              "the same bytes may be written again")
           (is (not= @(:files baseline) @(:files second-target)))
           (swap! (:rules second-target) assoc :paths #{"later"})
           (is (= #{"later"} (:paths @(:rules baseline)))

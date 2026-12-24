@@ -75,7 +75,8 @@
         :else (do (Thread/sleep 20) (recur))))))
 
 (defn- process-result [^Process process mode]
-  (is (.waitFor process 60 TimeUnit/SECONDS) "the command ended")
+  (is (.waitFor process 60 TimeUnit/SECONDS)
+      "the command ended")
   {:exit (.exitValue process)
    :out (slurp (io/file *root* (str mode ".out")))})
 

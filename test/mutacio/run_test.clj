@@ -73,7 +73,8 @@
            (fn []
              (let [result (run/run-tests '[mutacio.fixtures.nested-test] (if timeout? 1000 10000))]
                (when timeout?
-                 (is (realized? started) "The inner run started before the outer timeout.")
+                 (is (realized? started)
+                     "The inner run started before the outer timeout.")
                  (deliver outer-released true)
                  (deliver finish true))
                result))))))))
@@ -223,8 +224,10 @@
     (is (= :failed (:outcome (run/run-tests ['mutacio.fixtures.thrown] 10000)))
         "thrown? assertion that fails is recorded before its catch can swallow it")
     (let [{:keys [killed-by]} (run/run-tests ['mutacio.fixtures.thrown] 10000)]
-      (is (= 'mutacio.fixtures.thrown/rejects-zero killed-by) "the failing test, as a symbol")
-      (is (= killed-by (edn/read-string (pr-str killed-by))) "it reads back from EDN"))
+      (is (= 'mutacio.fixtures.thrown/rejects-zero killed-by)
+          "the failing test, as a symbol")
+      (is (= killed-by (edn/read-string (pr-str killed-by)))
+          "it reads back from EDN"))
     (finally (remove-ns 'mutacio.fixtures.thrown))))
 
 (deftest coverage-records-calls-made-on-worker-threads
@@ -741,8 +744,10 @@
               f @(ns-resolve 'mutacio.fixtures.target 'f)]
           (is (= [["body" :passed] ["inc" :passed]] (map (juxt :from :outcome) results))
               "the spec check rejects :bad with every mutant, so no mutant is caught")
-          (is (thrown? clojure.lang.ExceptionInfo (f :bad)) "the original is instrumented after the run")
-          (is (= 2 (f 1)) "and it is the original"))
+          (is (thrown? clojure.lang.ExceptionInfo (f :bad))
+              "the original is instrumented after the run")
+          (is (= 2 (f 1))
+              "and it is the original"))
         (finally (stest/unstrument 'mutacio.fixtures.target/f))))))
 
 (deftest run-all-leaves-a-function-that-is-not-instrumented-alone
@@ -759,7 +764,8 @@
                             :plans (atom {})}
                            (:selected (forms/scope (fixtures/target-of "fdef-not-instrumented") {}))))
             f @(ns-resolve 'mutacio.fixtures.target 'f)]
-        (is (every? #(= :failed (:outcome %)) results) "a defmethod, whose name is no var, runs too")
+        (is (every? #(= :failed (:outcome %)) results)
+            "a defmethod, whose name is no var, runs too")
         (is (thrown? ClassCastException (f :bad))
             "f has an fdef, but nobody instrumented it, so the run does not either")))))
 
@@ -785,7 +791,8 @@
           (is (= [["f" "body" :failed] ["f" "inc" :failed] ["g" "when" :failed] ["g" "false" :failed] ["g" "inc" :passed]]
                  (map (juxt :def :from :outcome) results))
               "g holds nil, and is not instrumented, so it stays nil after its inc mutant")
-          (is (= 0 (f -1)) "the options recorded while the tests loaded hold in a later recording")
+          (is (= 0 (f -1))
+              "the options recorded while the tests loaded hold in a later recording")
           (is (nil? @(ns-resolve 'mutacio.fixtures.target 'g))))
         (finally (stest/unstrument 'mutacio.fixtures.target/f))))))
 
@@ -796,7 +803,8 @@
         (let [{:keys [results]} (run/with-instrument-recording #(run-all-quietly "instrumented-in-fixture"))
               f @(ns-resolve 'mutacio.fixtures.target 'f)]
           (is (= [["f" "body" :failed] ["f" "inc" :failed]] (map (juxt :def :from :outcome) results)))
-          (is (= 0 (f -1)) "the fixture's override holds after the run"))
+          (is (= 0 (f -1))
+              "the fixture's override holds after the run"))
         (finally (stest/unstrument 'mutacio.fixtures.target/f))))))
 
 (deftest with-instrument-recording-records-what-each-call-instrumented
@@ -811,13 +819,16 @@
           any-int (s/fspec :args (s/cat :x int?))
           instrument @#'stest/instrument
           recorded #(run/recorded-instrument-options %)]
-      (is (= 7 (run/with-instrument-recording (constantly 7))) "it returns what f returns")
+      (is (= 7 (run/with-instrument-recording (constantly 7)))
+          "it returns what f returns")
       (run/with-instrument-recording #(stest/instrument 'mutacio.fixtures.spec/a {:spec {'mutacio.fixtures.spec/a any-int}}))
-      (is (= {'mutacio.fixtures.spec/a any-int} (:spec (recorded a))) "a has no fdef, but its override instruments it")
+      (is (= {'mutacio.fixtures.spec/a any-int} (:spec (recorded a)))
+          "a has no fdef, but its override instruments it")
       (run/with-instrument-recording #(stest/instrument))
       (is (= {'mutacio.fixtures.spec/a any-int} (:spec (recorded a)))
           "a call with no arguments instruments only the vars with an fdef, so a keeps its options")
-      (is (nil? (recorded b)) "b gets no options")
+      (is (nil? (recorded b))
+          "b gets no options")
       (binding [*ns* (the-ns 'mutacio.fixtures.spec)]
         (run/with-instrument-recording #(stest/instrument 'b {:spec {'b any-int}
                                                               :replace {'b identity}})))
@@ -825,7 +836,8 @@
               :replace {'mutacio.fixtures.spec/b identity}}
              (recorded b))
           "a short symbol in the options gets its full name, so a replay by the full name matches it")
-      (is (identical? instrument @#'stest/instrument) "spec's own instrument is back"))
+      (is (identical? instrument @#'stest/instrument)
+          "spec's own instrument is back"))
     (finally
       (stest/unstrument '[mutacio.fixtures.spec/a mutacio.fixtures.spec/b])
       (remove-ns 'mutacio.fixtures.spec))))
@@ -879,15 +891,24 @@
               of-target? #(run/of-namespace? % code)]
           (is (of-target? "mutacio.fixtures.target$f"))
           (is (of-target? "mutacio.fixtures.target$f$fn__12"))
-          (is (of-target? "mutacio.fixtures.target.Runner") "a deftype")
-          (is (of-target? "mutacio.fixtures.target.Point") "a defrecord")
-          (is (of-target? "mutacio.fixtures.target.Runner$fn__12") "a function in a type's method")
-          (is (of-target? "mutacio.fixtures.target.Worker$Impl") "a type with a $ in its name")
-          (is (not (of-target? "mutacio.fixtures.target.Point2")) "a class whose name only starts like a type's")
-          (is (not (of-target? "mutacio.fixtures.target.inner$f")) "a function of a child namespace")
-          (is (not (of-target? "mutacio.fixtures.target.inner.Helper")) "a type of a child namespace, imported")
-          (is (not (of-target? "mutacio.fixtures.target.Other")) "a class the namespace does not define")
-          (is (not (of-target? "mutacio.fixtures.target_test$f")) "a namespace whose name only starts the same")
+          (is (of-target? "mutacio.fixtures.target.Runner")
+              "a deftype")
+          (is (of-target? "mutacio.fixtures.target.Point")
+              "a defrecord")
+          (is (of-target? "mutacio.fixtures.target.Runner$fn__12")
+              "a function in a type's method")
+          (is (of-target? "mutacio.fixtures.target.Worker$Impl")
+              "a type with a $ in its name")
+          (is (not (of-target? "mutacio.fixtures.target.Point2"))
+              "a class whose name only starts like a type's")
+          (is (not (of-target? "mutacio.fixtures.target.inner$f"))
+              "a function of a child namespace")
+          (is (not (of-target? "mutacio.fixtures.target.inner.Helper"))
+              "a type of a child namespace, imported")
+          (is (not (of-target? "mutacio.fixtures.target.Other"))
+              "a class the namespace does not define")
+          (is (not (of-target? "mutacio.fixtures.target_test$f"))
+              "a namespace whose name only starts the same")
           (is (not (of-target? "other.target$f"))))))
     (finally (remove-ns 'mutacio.fixtures.target.inner))))
 
@@ -1090,9 +1111,11 @@
                                      :stopped "stuck"}
                                     {:results (mapv #(assoc % :outcome :failed) batch)}))]
       (let [{:keys [results unreached stop-reason stopped]} (run/run-all {} mutants)]
-        (is (= [[1 2] [3]] @batches) "c does not run after b stops")
+        (is (= [[1 2] [3]] @batches)
+            "c does not run after b stops")
         (is (= [1 2] (map :id results)))
-        (is (= [3 4 5] (map :id unreached)) "the rest of b and every later batch")
+        (is (= [3 4 5] (map :id unreached))
+            "the rest of b and every later batch")
         (is (= [:plan-stuck "stuck"] [stop-reason stopped])))
       (reset! batches [])
       (is (= [1 2 4 5] (map :id (:results (run/run-all {} (remove #(= "b" (:def %)) mutants)))))
@@ -1121,8 +1144,10 @@
     (let [result (run/run-tests ['mutacio.fixtures.again] 2000)
           ms (get-in result [:test-ms 'mutacio.fixtures.again/again])]
       (is (= 1 (:test-count result)))
-      (is (<= 400 ms) "the outer call, with the inner call and its own sleep, 200 ms each")
-      (is (< ms 550) "counted once: the inner call again would make it about 600 ms"))
+      (is (<= 400 ms)
+          "the outer call, with the inner call and its own sleep, 200 ms each")
+      (is (< ms 550)
+          "counted once: the inner call again would make it about 600 ms"))
     (finally (remove-ns 'mutacio.fixtures.again))))
 
 (deftest plans-and-results-are-plain-data
@@ -1138,7 +1163,8 @@
                      :plans (atom {})}
             plan (run/test-plan context "label")]
         (is (= :subset (:kind plan)))
-        (is (= plan (edn/read-string (pr-str plan))) "a plan reads back from EDN as it was")))))
+        (is (= plan (edn/read-string (pr-str plan)))
+            "a plan reads back from EDN as it was")))))
 
 (deftest recorded-plans-name-tests-coverage-saw-call-each-definition
   (let [covered {:tests {"a" #{'clojure.core/inc}
@@ -1212,7 +1238,8 @@
                 (run-guarded root {:on-result #(swap! recorded conj (:id %))
                                    :on-forget #(swap! forgotten conj (:id %))})]
             (is (= :files-changed stop-reason))
-            (is (nat-int? unfinished-ms) "the time of the mutant with no outcome stays")
+            (is (nat-int? unfinished-ms)
+                "the time of the mutant with no outcome stays")
             (is (str/starts-with? stopped (str "the tests of the mutant step/3:66/inc->dec changed files in "
                                                (guard/folder-name root)
                                                ", and the runner did not undo them:\n  added note.txt\n")))
@@ -1710,7 +1737,8 @@
             (reset! release true)
             (doseq [^Thread thread @threads]
               (.join thread 2000)
-              (is (not (.isAlive thread)) "the looping test thread ended"))))))))
+              (is (not (.isAlive thread))
+                  "the looping test thread ended"))))))))
 
 (deftest run-batch-finishes-on-a-stuck-final-mutant
   (with-looping-batch
@@ -1888,9 +1916,12 @@
           staged (run-project false)]
       (is (= (:outcomes eager) (:outcomes staged)))
       (is (= [:failed (if survive? :passed :failed) (if survive? :passed :failed)] (map :outcome (:outcomes staged))))
-      (is (= 2 (count (:stages staged))) "the full check runs once, even for later passing mutants")
-      (is (= 1 (->> staged :events (filter #{[:slow 80]}) count)) "the full check runs without a mutation")
-      (is (= 2 (->> staged :events (filter #{[:slow 81]}) count)) "the slow test decides the numeric mutant")
+      (is (= 2 (count (:stages staged)))
+          "the full check runs once, even for later passing mutants")
+      (is (= 1 (->> staged :events (filter #{[:slow 80]}) count))
+          "the full check runs without a mutation")
+      (is (= 2 (->> staged :events (filter #{[:slow 81]}) count))
+          "the slow test decides the numeric mutant")
       (is (= :fast-fixture (first (:events staged)))))))
 
 (deftest staged-plan-timeouts-use-the-stage-that-ran
@@ -1920,9 +1951,11 @@
         (is (= [:fast-fixture [:fast 80] :fast-fixture [:fast 80]] @@(resolve 'mutacio.fixtures.target/events)))
         (is (= 1 (count (get @(:plan-stages context) "other"))))
         (run/test-plan context "width")
-        (is (= 2 (count (filter #{[:fast 80]} @@(resolve 'mutacio.fixtures.target/events)))) "later mutants keep their definition's check")
+        (is (= 2 (count (filter #{[:fast 80]} @@(resolve 'mutacio.fixtures.target/events))))
+            "later mutants keep their definition's check")
         (run/test-plan (assoc context :plans (atom {})) "width")
-        (is (= 3 (count (filter #{[:fast 80]} @@(resolve 'mutacio.fixtures.target/events)))) "a new run checks again")))))
+        (is (= 3 (count (filter #{[:fast 80]} @@(resolve 'mutacio.fixtures.target/events))))
+            "a new run checks again")))))
 
 (deftest a-loop-in-the-lazy-full-check-is-a-stuck-plan
   (doseq [eager? [true false]]
@@ -1952,7 +1985,8 @@
                                       b-test/b 4000
                                       c-test/c 5000})))
     (is (= tests (split tests '{a-test/a 10
-                                b-test/b 20})) "an unknown time keeps one stage")))
+                                b-test/b 20}))
+        "an unknown time keeps one stage")))
 
 (deftest checked-stages-keep-test-order
   (with-staged-project
@@ -1988,7 +2022,8 @@
                             (is (= [:every] (mapv :kind (get @(:plan-stages context) "unused"))))
                             (mapv #(select-keys % [:id :outcome :killed-by]) (:results result))))))]
     (is (= (run-project true) (run-project false)))
-    (is (every? #(= :passed (:outcome %)) (run-project false)) "no failure without a mutation counts as a kill")))
+    (is (every? #(= :passed (:outcome %)) (run-project false))
+        "no failure without a mutation counts as a kill")))
 
 (deftest either-unsafe-stage-falls-back-to-every-test
   (doseq [unsafe [:unsafe-first? :unsafe-full?]]
@@ -2399,7 +2434,8 @@
   (doseq [limit [1000 1400]]
     (try
       (run/merge-baselines merge-inventory merge-jobs (accepted-jobs) {:baseline-limit limit})
-      (is false "The accepted work must stop setup.")
+      (is false
+          "The accepted work must stop setup.")
       (catch clojure.lang.ExceptionInfo e
         (is (:mutacio.error/setup (ex-data e)))
         (is (= (str "The tests ran past " limit " ms before any mutation. Raise --baseline-timeout.") (ex-message e)))))))
@@ -3249,9 +3285,12 @@
                                                           (check-width stage))
                                                         (check-width stage)))}
                            #(quietly-run context [first-mutant mutant]))]
-              (is (identical? fake-look guard/look) "the stuck check still holds its redefinition")
-              (is (identical? fake-stop run/files-changed-stop) "the stuck check still holds its redefinition")
-              (is (= ["first"] (map :id (:results result))) "the first mutant finishes before the stuck check")
+              (is (identical? fake-look guard/look)
+                  "the stuck check still holds its redefinition")
+              (is (identical? fake-stop run/files-changed-stop)
+                  "the stuck check still holds its redefinition")
+              (is (= ["first"] (map :id (:results result)))
+                  "the first mutant finishes before the stuck check")
               (is (= [:captured-look :captured-look :captured-stop] @calls))
               (is (= :files-changed (:stop-reason result)))
               (is (str/includes? (str (:stopped result)) "  added note.txt\n"))
@@ -3284,8 +3323,10 @@
                                                             (check-width stage))
                                                           (check-width stage)))}
                              #(quietly-run context [mutant]))]
-                (is (identical? fake-look guard/look) "the stuck check still holds its redefinition")
-                (is (identical? fake-stop run/files-changed-stop) "the stuck check still holds its redefinition")
+                (is (identical? fake-look guard/look)
+                    "the stuck check still holds its redefinition")
+                (is (identical? fake-stop run/files-changed-stop)
+                    "the stuck check still holds its redefinition")
                 (is (empty? @calls))
                 (is (= :files-changed (:stop-reason result)))
                 (is (str/includes? (str (:stopped result)) "  added note.txt\n"))
@@ -3342,7 +3383,8 @@
         (is (= 14 (:unfinished-ms result) (reduce + (map :ms @ran))))
         (is (empty? (:results result)))
         (is (empty? @recorded))
-        (is (= [mutant] @forgotten) "the cache drops what it held of the mutant")
+        (is (= [mutant] @forgotten)
+            "the cache drops what it held of the mutant")
         (is (= [mutant later] (:unreached result)))))))
 
 (deftest a-stuck-retry-stops-before-the-next-mutant
@@ -3477,10 +3519,14 @@
             result (run-with-restore-failure context [mutant later] 2)]
         (is (= :restore-error (:stop-reason result)))
         (is (= "restore failed" (:restore-error result)))
-        (is (empty? (:results result)) "a partial pass is no survivor")
-        (is (empty? (:recorded result)) "so the cache gets no outcome")
-        (is (= [mutant] (:forgotten result)) "and drops the one it held")
-        (is (= [mutant later] (:unreached result)) "and the next run runs it again")
+        (is (empty? (:results result))
+            "a partial pass is no survivor")
+        (is (empty? (:recorded result))
+            "so the cache gets no outcome")
+        (is (= [mutant] (:forgotten result))
+            "and drops the one it held")
+        (is (= [mutant later] (:unreached result))
+            "and the next run runs it again")
         (is (= [1 2] (mapv :stage (get @(:plan-stages context) "width"))))))))
 
 (deftest a-failed-restore-before-later-stages-keeps-the-unfinished-mutants-stage-time
@@ -3510,8 +3556,10 @@
         (is (= :restore-error (:stop-reason result)))
         (is (= [1 2 3 4 5] (mapv :stage (get @(:plan-stages context) "width"))))
         (is (= [:passed] (mapv :outcome (:results result))))
-        (is (nat-int? (-> result :results first :ms)) "the survivor keeps its time")
-        (is (not (contains? result :unfinished-ms)) "so it is not counted twice")
+        (is (nat-int? (-> result :results first :ms))
+            "the survivor keeps its time")
+        (is (not (contains? result :unfinished-ms))
+            "so it is not counted twice")
         (is (= (:results result) (:recorded result)))
         (is (empty? (:forgotten result)))
         (is (= [later] (:unreached result)))))))

@@ -240,8 +240,10 @@
         (Files/createSymbolicLink (.toPath link) (.toPath target) (make-array java.nio.file.attribute.FileAttribute 0))
         (Files/createSymbolicLink (.toPath (io/file outside "into")) (.toPath docs) (make-array java.nio.file.attribute.FileAttribute 0))
         (with-redefs [cache/source-roots ["docs"]]
-          (is (output/hashed? link root) "a file link in a cache tree still supplies bytes to the key")
-          (is (output/hashed? (io/file outside "into/page.html") root) "a path into a cache tree also changes the key")
+          (is (output/hashed? link root)
+              "a file link in a cache tree still supplies bytes to the key")
+          (is (output/hashed? (io/file outside "into/page.html") root)
+              "a path into a cache tree also changes the key")
           (is (false? (output/hashed? target root)))
           (let [key (cache/sources-hash root ["docs"])]
             (spit target "new")

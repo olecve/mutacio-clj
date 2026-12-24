@@ -209,9 +209,11 @@
         (spit file "(ns app.core)\n(defn label [x]\n  (if (> x 0) :up :down))\n")
         (set-permissions! file "rwxr-xr-x")
         (apply/apply-mutant (str file) "3:8:>" kept)
-        (is (= "rwxr-xr-x" (permissions file)) "after --apply")
+        (is (= "rwxr-xr-x" (permissions file))
+            "after --apply")
         (apply/restore-mutant kept)
-        (is (= "rwxr-xr-x" (permissions file)) "after --restore")))))
+        (is (= "rwxr-xr-x" (permissions file))
+            "after --restore")))))
 
 (deftest restore-mutant-leaves-gone-file-to-user
   (fixtures/with-temp-dir

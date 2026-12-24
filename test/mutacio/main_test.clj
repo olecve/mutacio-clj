@@ -191,7 +191,8 @@
             #(mutate/mutate-source 'mutacio.fixtures.target "target.clj" (fixtures/target-of "instrumented-in-fixture")
                                    ['mutacio.fixtures.target-test] {})))
         (let [f @(ns-resolve 'mutacio.fixtures.target 'f)]
-          (is (= 0 (f -1)) "the fixture's override")
+          (is (= 0 (f -1))
+              "the fixture's override")
           (is (thrown? clojure.lang.ExceptionInfo (f :bad))
               "still instrumented after the coverage pass and the mutants"))
         (finally ((requiring-resolve 'clojure.spec.test.alpha/unstrument) 'mutacio.fixtures.target/f))))))
@@ -246,7 +247,8 @@
                                                            (fixtures/target-of "recording-baseline")
                                                            ['mutacio.fixtures.target-test] {:defs ["label" "unused"]})))
             seconds (some->> output (re-find #"Baseline passed in ([\d.]+) s\.") second parse-double)]
-        (is (<= 1.0 seconds) "the failed recording counts too")
+        (is (<= 1.0 seconds)
+            "the failed recording counts too")
         (is (<= 1000 (:baseline-ms @summary)))
         (is (< (abs (- (:baseline-ms @summary) (* 1000 seconds))) 100))
         (is (str/includes? output "The first recording run failed: test mutacio.fixtures.target-test/labels failed."))
@@ -622,7 +624,8 @@
         ids (reverse (map :id all))
         found (mutate/mutants-of source ids)]
     (is (< 1 (count all)))
-    (is (= ids (map :id found)) "in the order of the ids")
+    (is (= ids (map :id found))
+        "in the order of the ids")
     (is (= (map #(select-keys % [:def :row :col :from :to :place]) (reverse all))
            (map #(select-keys % [:def :row :col :from :to :place]) found))
         "the same mutants, from a second read of the source")
@@ -1465,7 +1468,8 @@
             (is (= 0 (mutate/mutate-in-children jvm '[holds] '[a-test] {:cache-dir (str (io/file dir "cache"))}))
                 "the run goes on while the process still waits to print"))
           (spit (io/file dir "release.txt") "")
-          (is (deref copied 30000 false) "the copy ends once the process ends")
+          (is (deref copied 30000 false)
+              "the copy ends once the process ends")
           (is (= (str "wrote\nA process that the child JVM started still holds its output, so the run goes on without the"
                       " rest of it.\n"
                       "\n1 mutants: 1 killed, 0 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
@@ -1522,7 +1526,8 @@
                                                                       "  mutacio.fixtures.other: 2 mutants: 1 killed, 1 survived, 0 no coverage, 0 unviable, 0 timed out.\n"
                                                                       "4 mutants: 3 killed, 1 survived, 0 no coverage, 0 unviable, 0 timed out.\n"))
                                           output)
-                                      (is (.isDirectory (io/file dir "cache")) "each child uses the requested cache folder")
+                                      (is (.isDirectory (io/file dir "cache"))
+                                          "each child uses the requested cache folder")
                                       (doseq [file ["reports/mutacio.fixtures.target.edn" "reports/mutacio.fixtures.other.edn"]]
                                         (is (.isFile (io/file dir file)) file))))))))))
 
@@ -1653,7 +1658,8 @@
                                                             (load-text target text options))]
                                 (run))]
                 (is (= :restore-error (:stop-reason first-run)))
-                (is (= 14 (:unfinished-ms first-run)) "the two stages it ran")
+                (is (= 14 (:unfinished-ms first-run))
+                    "the two stages it ran")
                 (is (= (:unfinished-ms first-run)
                        (:unfinished-ms (edn/read-string (slurp report-file)))))
                 (is (= "restore failed" (:restore-error first-run)
@@ -1803,7 +1809,8 @@
             (reset! release true)
             (doseq [^Thread thread @threads]
               (.join thread 2000)
-              (is (not (.isAlive thread)) "the looping test thread ended"))))))))
+              (is (not (.isAlive thread))
+                  "the looping test thread ended"))))))))
 
 (defn- run-last-loop [options]
   (run-cached (fixtures/target-of "last-loop") (:file options) (fixtures/tests-of "last-loop")
@@ -1883,7 +1890,8 @@
                                               :defs ["done?"]
                                               :iterate true})]
             (is (= 0 (report/exit-code summary)))
-            (is (= (inc ran) @runs) "only the baseline runs")
+            (is (= (inc ran) @runs)
+                "only the baseline runs")
             (is (true? (-> summary :mutants first :stuck?)))
             (is (str/includes? output "--iterate trusts the caught outcomes"))))))))
 
@@ -2109,7 +2117,8 @@
                 [summary output] (run-cached file "changed tests" {:defs ["label"]
                                                                    :iterate true})]
             (is (str/includes? output "All 2 mutants come from the last run, so no test runs."))
-            (is (not (str/includes? output "Baseline")) "no baseline runs")
+            (is (not (str/includes? output "Baseline"))
+                "no baseline runs")
             (is (= [["label" :every]] (map (juxt :def :tests) (:definitions summary)))
                 "only test calls it, so plan from baseline runs every test")))))))
 
@@ -2628,7 +2637,8 @@
         (forget-baseline-outcomes! root)
         (let [{:keys [baselines reports output]
                :as second-run} (run {})]
-          (is (empty? baselines) "no baseline test runs though mutants still need to run")
+          (is (empty? baselines)
+              "no baseline test runs though mutants still need to run")
           (is (every? :baseline-reused? reports))
           (is (= (baseline-outcomes first-run) (baseline-outcomes second-run)))
           (is (str/includes? output "Baseline: reused the record of 2 tests."))
@@ -3282,7 +3292,8 @@
          output (future (slurp (.getInputStream process)))
          pid (.pid process)]
      (try
-       (is (.waitFor process 120 java.util.concurrent.TimeUnit/SECONDS) "the run ended")
+       (is (.waitFor process 120 java.util.concurrent.TimeUnit/SECONDS)
+           "the run ended")
        {:exit (.exitValue process)
         :out @output
         :pid pid
@@ -3572,7 +3583,8 @@
                                            summary))}}]
         (let [summary (@#'mutate/resume-target :jvm 'a '[a-test] options true nil)]
           (is (= (assoc finished :restarts ["a" "b"] :duration-ms 270 :jvms [(first (:jvms stuck)) (-> stuck-again :jvms first (assoc :start :stuck-mutant)) (-> finished :jvms first (assoc :start :stuck-mutant))]) summary))
-          (is (not (.exists (io/file (:report options)))) "resuming returns a result; the caller writes it")
+          (is (not (.exists (io/file (:report options))))
+              "resuming returns a result; the caller writes it")
           (is (= 1 (report/exit-code summary)))
           (is (= [[:jvm 'a '[a-test] options true]
                   [:jvm 'a '[a-test] (dissoc options :fresh) true]
@@ -3711,7 +3723,8 @@
                            (let [deadline (+ (System/nanoTime) 5000000000)]
                              (while (and (not @(test-var 'written?)) (< (System/nanoTime) deadline))
                                (Thread/yield)))
-                           (is @(test-var 'written?) "the stuck test wrote the file"))
+                           (is @(test-var 'written?)
+                               "the stuck test wrote the file"))
                   run-all run/run-all
                   child-calls (atom [])
                   jvm-calls (atom 0)
@@ -3865,7 +3878,8 @@
                                                          (while (and (not @(test-var 'written?))
                                                                      (< (System/nanoTime) deadline))
                                                            (Thread/yield))
-                                                         (is @(test-var 'written?) "the stuck test wrote the file")))
+                                                         (is @(test-var 'written?)
+                                                             "the stuck test wrote the file")))
                                                      {:target 'mutacio.fixtures.target
                                                       :totals (totals-of 0 0 0)
                                                       :mutants []
@@ -6468,8 +6482,10 @@
                   :mutate-in-child (fn [& _] (let [next (first @children)] (swap! children rest) next))}}
         summary (@#'mutate/resume-target {} 'app [] options true stuck)]
     (is (= :plan-stuck (:stop-reason summary)))
-    (is (= [7] (mapv :ms (:mutants summary))) "the caught stuck mutant keeps its time")
-    (is (= 5 (:unfinished-ms summary)) "the unfinished mutant's time is kept apart")
+    (is (= [7] (mapv :ms (:mutants summary)))
+        "the caught stuck mutant keeps its time")
+    (is (= 5 (:unfinished-ms summary))
+        "the unfinished mutant's time is kept apart")
     (is (empty? @children))))
 
 (deftest child-traces-share-the-command-clock-across-targets

@@ -911,8 +911,10 @@
     (is (= {} (report/merge-run-times nil {})))))
 
 (deftest merge-run-times-sums-unfinished-time-that-only-one-attempt-has
-  (is (= {:unfinished-ms 5} (report/merge-run-times {:unfinished-ms 5} {})) "an earlier attempt's time stays")
-  (is (= {:unfinished-ms 7} (report/merge-run-times {} {:unfinished-ms 7})) "so does the last attempt's")
+  (is (= {:unfinished-ms 5} (report/merge-run-times {:unfinished-ms 5} {}))
+      "an earlier attempt's time stays")
+  (is (= {:unfinished-ms 7} (report/merge-run-times {} {:unfinished-ms 7}))
+      "so does the last attempt's")
   (is (= {:unfinished-ms 12} (report/merge-run-times {:unfinished-ms 5} {:unfinished-ms 7})))
   (is (= {} (report/merge-run-times {} {}))))
 
