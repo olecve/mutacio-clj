@@ -1396,16 +1396,18 @@
   restore. The latter has no outcome, goes to :on-forget, and is first in :unreached when no
   file changed.
   :unfinished-ms keeps the time of a mutant with no outcome: the stages run before a stuck
-  check or failed restore, or the run of a mutant that changed a file. A run
+  check or failed restore, or the run of a mutant that changed a file or whose file check failed. A run
   that stops says why as :stop-reason: :plan-stuck, when the tests of a definition keep
-  running without a mutation, :stuck, when those of a mutant do, :restore-error, or :files-changed, when the snapshot of
+  running without a mutation, :stuck, when those of a mutant do, :restore-error, :file-check-failed,
+  when the file guard throws, or :files-changed, when the snapshot of
   the context's :guard after a mutant that loaded differs from the reference, the last
   snapshot with no change. A mutant that changed a file gets no outcome, and the context's
   :on-forget, when given, gets the mutant, so the cache drops what it held of it and the next
   run runs it again. It is not listed as unreached. A changed file takes precedence over a stuck
   later check. A stuck first check gets no snapshot, since the mutant has not run. A stuck
   final mutant does not stop the run when neither `batch` nor the context's :more-mutants?
-  leaves another mutant to run.
+  leaves another mutant to run. A failed file check also forgets the mutant's outcome and stops
+  the whole run, since files may have changed. Interrupts and cancellations propagate.
 
   The context's :look and :files-changed-stop, or [[guard/look]] and [[files-changed-stop]]
   when it has none, are taken before the first mutant runs, so a test that still runs after
@@ -1422,13 +1424,21 @@
       {:results results}
       (let [{:keys [stuck? restore-error plan-stuck? plan-stuck-after-run? incomplete? outcome]
              :as result} (run-mutant context mutant)
-            changed (when (and guard (or (not plan-stuck?) plan-stuck-after-run?) (not= :unviable outcome))
-                      (look guard))]
+            {:keys [changed failure]} (when (and guard (or (not plan-stuck?) plan-stuck-after-run?) (not= :unviable outcome))
+                                        (try
+                                          {:changed (look guard)}
+                                          (catch InterruptedException e (throw e))
+                                          (catch java.util.concurrent.CancellationException e (throw e))
+                                          (catch Throwable e {:failure e})))]
         (cond
-          changed
+          (or changed failure)
           (do (when-let [on-forget (:on-forget context)]
                 (on-forget mutant))
-              (assoc (stop guard result changed)
+              (assoc (if failure
+                       {:stop-reason :file-check-failed
+                        :stopped (str "the file check failed after mutant " (:id mutant) ": " failure
+                                      "\nFiles may have changed. Check the working directory before running again.")}
+                       (stop guard result changed))
                      :results results
                      :unfinished-ms (:ms result 0)
                      :unreached more))

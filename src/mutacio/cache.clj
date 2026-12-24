@@ -474,7 +474,7 @@
                        " The next run stops here again")
                      " until these tests stop looping.")
     :restore-error " The cache keeps the mutants that finished, so the next run runs any unfinished mutants again."
-    :files-changed " The cache has no outcome of this mutant, so the next run runs it again."
+    (:files-changed :file-check-failed) " The cache has no outcome of this mutant, so the next run runs it again."
     nil))
 
 (defn- result-entry [{:keys [outcome killed-by at-load? stuck? own-tests-passed? place retried? timeout-ms]}]

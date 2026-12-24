@@ -1,6 +1,7 @@
 (ns mutacio.run-test
   (:require
    [clojure.edn :as edn]
+   [clojure.java.shell :as shell]
    [clojure.spec.alpha :as s]
    [clojure.spec.test.alpha :as stest]
    [clojure.string :as str]
@@ -3361,6 +3362,102 @@
         (is (empty? @looks))
         (is (empty? (:results result)))
         (is (= [mutant] (:unreached result)))))))
+
+(deftest a-file-check-failure-after-a-stuck-later-check-forgets-the-mutant-and-stops
+  (let [sh shell/sh]
+    (fixtures/with-temp-dir
+      (fn [root]
+        (with-more-stages {:loop-at :b}
+          (fn [context mutant]
+            (let [check-var (resolve 'mutacio.fixtures.checks-test/check-width)
+                  check-width @check-var
+                  stage run/run-mutant-stage*
+                  mutant (assoc mutant :id "width/number")
+                  first-mutant (assoc mutant :id "first")
+                  later (assoc mutant :id "later")
+                  next-batch (assoc mutant :id "next" :def "next")
+                  ran (atom [])
+                  recorded (atom [])
+                  forgotten (atom [])
+                  broken-sh (fn [& _] (throw (AssertionError. "guard dependency broke")))
+                  context (assoc context :fixed-timeout? true :timeout-ms 100
+                                 :guard (assoc (guard-on root) :git? true)
+                                 :on-result #(swap! recorded conj (:id %))
+                                 :on-forget #(swap! forgotten conj %))
+                  result (with-redefs-fn {#'run/run-mutant-stage* (fn [context m]
+                                                                    (swap! ran conj (:id m))
+                                                                    (if (= "first" (:id m))
+                                                                      (assoc m :outcome :failed :ms 3)
+                                                                      (assoc (stage context m) :ms 7)))
+                                          check-var (fn [stage]
+                                                      (if (= :b stage)
+                                                        (with-redefs [shell/sh broken-sh]
+                                                          (spit (java.io.File. root "note.txt") "changed")
+                                                          (check-width stage))
+                                                        (check-width stage)))}
+                           #(quietly-run context [first-mutant mutant later next-batch]))]
+              (is (identical? broken-sh shell/sh)
+                  "the stuck check still holds its redefinition")
+              (is (= :file-check-failed (:stop-reason result)))
+              (is (str/includes? (:stopped result) (str "the file check failed after mutant " (:id mutant))))
+              (is (str/includes? (:stopped result) "guard dependency broke"))
+              (is (= ["first" (:id mutant)] @ran))
+              (is (= ["first"] @recorded))
+              (is (= ["first"] (mapv :id (:results result))))
+              (is (= [mutant] @forgotten))
+              (is (= 7 (:unfinished-ms result)))
+              (is (= [later next-batch] (:unreached result))))))))
+    (is (identical? sh shell/sh))))
+
+(deftest a-file-check-failure-after-a-finished-mutant-also-stops
+  (doseq [failure [(Exception. "file check broke") (Throwable. "file check broke")]]
+    (let [mutant {:id "one"
+                  :def "f"}
+          later {:id "two"
+                 :def "f"}
+          ran (atom [])
+          callbacks (atom [])]
+      (with-redefs [run/run-mutant (fn [_ m]
+                                     (swap! ran conj m)
+                                     (assoc m :outcome :passed :ms 11))]
+        (let [result (run/run-batch {:guard ::guard
+                                     :look (fn [g] (is (= ::guard g)) (throw failure))
+                                     :on-result #(swap! callbacks conj [:result %])
+                                     :on-forget #(swap! callbacks conj [:forget %])}
+                                    [mutant later])]
+          (is (= :file-check-failed (:stop-reason result)))
+          (is (str/includes? (:stopped result) "file check broke"))
+          (is (= [mutant] @ran))
+          (is (= [[:forget mutant]] @callbacks))
+          (is (empty? (:results result)))
+          (is (= 11 (:unfinished-ms result)))
+          (is (= [later] (:unreached result))))))))
+
+(deftest a-file-check-failure-can-stop-without-a-forget-callback
+  (with-redefs [run/run-mutant (fn [_ m] (assoc m :outcome :failed))]
+    (let [result (run/run-batch {:guard ::guard
+                                 :look (fn [_] (throw (Error.)))}
+                                [{:id "one"}])]
+      (is (= :file-check-failed (:stop-reason result)))
+      (is (str/includes? (:stopped result) "java.lang.Error"))
+      (is (= 0 (:unfinished-ms result)))
+      (is (empty? (:results result)))
+      (is (empty? (:unreached result))))))
+
+(deftest a-file-check-interrupt-or-cancel-propagates
+  (doseq [failure [(InterruptedException. "interrupted")
+                   (java.util.concurrent.CancellationException. "cancelled")]]
+    (let [callbacks (atom [])]
+      (with-redefs [run/run-mutant (fn [_ m] (assoc m :outcome :passed))]
+        (is (identical? failure
+                        (try
+                          (run/run-batch {:guard ::guard
+                                          :look (fn [_] (throw failure))
+                                          :on-result #(swap! callbacks conj %)
+                                          :on-forget #(swap! callbacks conj %)}
+                                         [{:id "one"}])
+                          (catch Throwable e e))))
+        (is (empty? @callbacks))))))
 
 (deftest a-stuck-later-check-with-no-file-change-stops-the-plan
   (fixtures/with-temp-dir
