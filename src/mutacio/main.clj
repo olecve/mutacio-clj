@@ -468,7 +468,7 @@
     (with-folder-lock options #(parallel-baseline targets test-nss % snapshot! hints))))
 
 (defn worker-baseline
-  "Run the baseline through socket workers when `:jobs` is set, or through workers in this JVM otherwise."
+  "Run the baseline with [[socket-baseline]] when `:jobs` is set, or with [[in-jvm-baseline]] otherwise."
   [targets test-nss options n snapshot! hints]
   (if (:jobs options)
     (socket-baseline targets test-nss options snapshot! hints)
@@ -836,7 +836,9 @@
                              :lock-ms lock-ms :resource-locks resource-locks) state))
 
 (defn write-partial!
-  "Write completed targets to the combined report while more targets remain."
+  "Write completed targets to the combined report while more targets remain.
+
+  A report path that the cache key depends on is deferred: it is written only when the run ends."
   [summaries targets path started options]
   (when (and path (< (count summaries) (count targets))
              (not (contains? (get-in options [:report-state :deferred]) (output/resolved path (:report-state options)))))
