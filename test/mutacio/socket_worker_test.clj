@@ -380,7 +380,7 @@
                        :generation 1}
           accepted (promise) stages (atom {}) socket (atom nil) connection (atom nil)
           accepting (transport/daemon "test-accept-worker"
-                                      #(deliver accepted (try (@#'socket-worker/accept-worker! server credentials (socket-worker/deadline 3000) 100 stages socket connection)
+                                      #(deliver accepted (try (socket-worker/accept-worker! server credentials (socket-worker/deadline 3000) 100 stages socket connection)
                                                               (catch Exception e e))))]
       (try
         (doseq [text [(str (transport/encode (assoc credentials :type :hello :token "wrong")) "\n")
@@ -413,7 +413,7 @@
             log (io/file root "worker.log")]
         (try
           (spit attach "")
-          (@#'socket-worker/dump-threads! (str (io/file root "no-jdk" "bin" "java")) process (str root) log 2000)
+          (socket-worker/dump-threads! (str (io/file root "no-jdk" "bin" "java")) process (str root) log 2000)
           (is (not (.exists attach)))
           (finally (.destroyForcibly ^Process process)
                    (.waitFor ^Process process 1000 TimeUnit/MILLISECONDS)))))))
@@ -529,12 +529,12 @@
 
 (deftest pool-registration-after-cancellation-stops-the-late-worker
   (let [control (atom {:stops []}) calls (atom [])]
-    (@#'socket-worker/register-pool-stop! control #(swap! calls conj :first))
-    (@#'socket-worker/register-pool-stop! control #(throw (IOException. "already closed")))
-    (@#'socket-worker/register-pool-stop! control #(swap! calls conj :last))
-    (@#'socket-worker/stop-pool! control)
+    (socket-worker/register-pool-stop! control #(swap! calls conj :first))
+    (socket-worker/register-pool-stop! control #(throw (IOException. "already closed")))
+    (socket-worker/register-pool-stop! control #(swap! calls conj :last))
+    (socket-worker/stop-pool! control)
     (is (= [:first :last] @calls))
-    (@#'socket-worker/register-pool-stop! control #(swap! calls conj :late))
+    (socket-worker/register-pool-stop! control #(swap! calls conj :late))
     (is (= [:first :last :late] @calls))
     (is (= 3 (count (:stops @control))))))
 
@@ -556,7 +556,7 @@
                                       :work-ms 13}
                                      {:worker 2
                                       :work-ms 17}]}
-        times (@#'socket-worker/worker-times identity result 100 19)]
+        times (socket-worker/worker-times identity result 100 19)]
     (is (= (merge identity {:start-ms 19
                             :load-ms 11
                             :work-ms 30
@@ -566,7 +566,7 @@
                             :worker-connect-ms 0
                             :worker-auth-ms 0
                             :main-transport-times {:write-ms 9}}) times))
-    (is (zero? (:idle-ms (@#'socket-worker/worker-times identity result 1 19))))
+    (is (zero? (:idle-ms (socket-worker/worker-times identity result 1 19))))
     (is (= {:worker 3
             :start-ms 0
             :load-ms 0
@@ -577,20 +577,20 @@
             :worker-connect-ms 0
             :worker-auth-ms 0
             :main-transport-times nil}
-           (@#'socket-worker/worker-times {:worker 3} {} 100 0)))))
+           (socket-worker/worker-times {:worker 3} {} 100 0)))))
 
 (deftest pool-process-cancellation-is-registered-before-launch
-  (@#'worker-io/with-fake-worker {}
-                                 (fn [{:keys [invoke! alive? server-closed?]}]
-                                   (let [scope @#'socket-worker/with-worker-process stop (atom nil)]
-                                     (with-redefs-fn {#'socket-worker/with-worker-process
-                                                      (fn [description identity limits f stages]
-                                                        (scope (assoc description :register-stop! #(reset! stop %)) identity limits f stages))}
-                                       #(is (thrown-with-msg? clojure.lang.ExceptionInfo #"cancelled"
-                                                              (invoke! (fn [& _]
-                                                                         (is (fn? @stop)) (@stop)
-                                                                         (is (false? @alive?)) (is @server-closed?)
-                                                                         (throw (ex-info "cancelled" {})))))))))))
+  (worker-io/with-fake-worker {}
+    (fn [{:keys [invoke! alive? server-closed?]}]
+      (let [scope socket-worker/with-worker-process stop (atom nil)]
+        (with-redefs-fn {#'socket-worker/with-worker-process
+                         (fn [description identity limits f stages]
+                           (scope (assoc description :register-stop! #(reset! stop %)) identity limits f stages))}
+          #(is (thrown-with-msg? clojure.lang.ExceptionInfo #"cancelled"
+                                 (invoke! (fn [& _]
+                                            (is (fn? @stop)) (@stop)
+                                            (is (false? @alive?)) (is @server-closed?)
+                                            (throw (ex-info "cancelled" {})))))))))))
 
 (deftest fixture-worker-conditions-exclude-the-test-jvm-even-with-worker-properties
   (let [previous (System/getProperty "mutacio.worker")]
@@ -730,10 +730,10 @@
     (is (not-any? #(.exists (io/file %)) @directories))))
 
 (deftest pool-worker-times-preserve-connect-and-authentication-as-worker-work
-  (let [times (@#'socket-worker/worker-times {:worker 2}
-                                             {:baseline-stages {:worker-connect-ms 17
-                                                                :worker-auth-ms 3}}
-                                             100 20)]
+  (let [times (socket-worker/worker-times {:worker 2}
+                                          {:baseline-stages {:worker-connect-ms 17
+                                                             :worker-auth-ms 3}}
+                                          100 20)]
     (is (= 17 (:worker-connect-ms times)))
     (is (= 3 (:worker-auth-ms times)))
     (is (= 80 (:idle-ms times)))))

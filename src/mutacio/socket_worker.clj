@@ -42,7 +42,9 @@
   (transport/send! connection (assoc credentials :type :authenticated))
   (->AuthenticatedTransport connection credentials false nil))
 
-(defn- accept-worker! [^ServerSocket server credentials until stop-wait-ms stages socket connection]
+(defn accept-worker!
+  "Accept and authenticate a worker before the startup deadline."
+  [^ServerSocket server credentials until stop-wait-ms stages socket connection]
   (loop []
     (when (zero? (remaining-ms until)) (throw (error/setup-error "Baseline worker authentication timed out.")))
     (run/time-stage! stages :worker-connect-ms
@@ -131,7 +133,9 @@
       (ex-info (failure-message details reason (some-> tail deref) live?)
                (assoc (ex-data cause) ::error/setup true :baseline-worker-failure details ::reason reason ::live? (boolean live?)) cause))))
 
-(defn- refresh-failure [{:keys [identity diagnostics tail]} cause]
+(defn refresh-failure
+  "Update a worker failure with its final output and test progress."
+  [{:keys [identity diagnostics tail]} cause]
   (let [data (ex-data cause) details (:baseline-worker-failure data)]
     (if (and details (= (:worker identity) (:worker details)))
       (let [{:keys [last-test timeout-frame]} (some-> diagnostics deref)
@@ -145,7 +149,9 @@
         updated)
       cause)))
 
-(defn- drain-output! [^Process process file tail open?]
+(defn drain-output!
+  "Copy worker output to its log and keep a bounded tail while output is open."
+  [^Process process file tail open?]
   (try
     (with-open [input (.getInputStream process) output (io/output-stream file :append true)]
       (let [buffer (byte-array
@@ -173,7 +179,9 @@
     (catch IOException _ nil)
     (catch InterruptedException _ nil)))
 
-(defn- observe-output! [diagnostics text]
+(defn observe-output!
+  "Update worker test progress from complete lifecycle lines."
+  [diagnostics text]
   (doseq [[_ event value] (re-seq #"(?m)\[mutacio worker \d+\] \S+ (test started|test timed out at|test timed out|retry for job|plain fallback for job|job started|job completed|job failed)(?: ([^\r\n]+))?\r?\n" text)]
     (swap! diagnostics
            #(case event
@@ -182,12 +190,16 @@
               ("retry for job" "plain fallback for job" "job started") (dissoc % :last-test :timeout-frame)
               ("test timed out" "job completed" "job failed") (dissoc % :timeout-frame)))))
 
-(defn- drain-worker-output! [process file tail open? diagnostics]
+(defn drain-worker-output!
+  "Copy worker output and track test progress until the copy ends."
+  [process file tail open? diagnostics]
   (add-watch tail ::progress (fn [_ _ _ text] (observe-output! diagnostics text)))
   (try (drain-output! process file tail open?)
        (finally (remove-watch tail ::progress))))
 
-(defn- stop-output! [^Thread copying open? wait-ms]
+(defn stop-output!
+  "Wait for the output copier, then interrupt it within the remaining time."
+  [^Thread copying open? wait-ms]
   (let [until (deadline wait-ms)]
     (try
       ;; Let bytes already in the pipe reach the log before stopping the copier.
@@ -209,7 +221,7 @@
   [^ProcessBuilder builder]
   (.start builder))
 
-(defn- dump-threads!
+(defn dump-threads!
   "Append a thread dump of `worker` to `log`, within `wait-ms`.
 
   jcmd attaches to the worker, and the JVM writes `.attach_pid<pid>` in the worker's folder for that. An attach cut short
@@ -227,10 +239,18 @@
       (catch IOException _ (spit log "\nCould not collect the worker thread dump.\n" :append true))
       (finally (io/delete-file (io/file dir (str ".attach_pid" (.pid worker))) true)))))
 
-(defn- server-socket [] (ServerSocket.))
-(defn- worker-socket [] (Socket.))
-(defn- add-shutdown-hook! [hook] (.addShutdownHook (Runtime/getRuntime) hook))
-(defn- remove-shutdown-hook! [hook] (.removeShutdownHook (Runtime/getRuntime) hook))
+(defn server-socket
+  "Create an unbound server socket for a worker connection."
+  [] (ServerSocket.))
+(defn worker-socket
+  "Create an unconnected socket for the worker."
+  [] (Socket.))
+(defn add-shutdown-hook!
+  "Register a thread to run when the JVM shuts down."
+  [hook] (.addShutdownHook (Runtime/getRuntime) hook))
+(defn remove-shutdown-hook!
+  "Remove a thread from the JVM shutdown hooks."
+  [hook] (.removeShutdownHook (Runtime/getRuntime) hook))
 
 (defn bounded-task!
   "Run blocking diagnostic work on a daemon, giving the caller one bounded wait."
@@ -257,7 +277,7 @@
       (catch ExecutionException e (throw (.getCause e)))
       (finally (.cancel task true)))))
 
-(defn- with-worker-process
+(defn with-worker-process
   "Start one worker from the parent's JVM description and call `f` with its transport.
 
   Keep startup and loading within `load-wait-ms` from launch. Always clean up this Process,
@@ -374,25 +394,33 @@
     (lock/with-resources (select-keys limits [:cores :core-wait-ms :machine-wait-ms])
       #(with-worker* (merge description %) identity limits f))))
 
-(defn- pool-event! [^LinkedBlockingQueue events until]
+(defn pool-event!
+  "Wait for a worker pool event until the deadline and throw any reported failure."
+  [^LinkedBlockingQueue events until]
   (let [{:keys [failure]
          :as event} (.poll events (remaining-ms until) TimeUnit/MILLISECONDS)]
     (when-not event (throw (error/setup-error "Baseline worker pool wait timed out.")))
     (when failure (throw failure))
     event))
 
-(defn- stop-pool! [control]
+(defn stop-pool!
+  "Mark the worker pool as stopping and call every registered stop function."
+  [control]
   (locking control
     (swap! control assoc :stopping? true)
     (doseq [stop! (:stops @control)]
       (try (stop!) (catch Exception _ nil)))))
 
-(defn- register-pool-stop! [control stop!]
+(defn register-pool-stop!
+  "Register a worker stop function, or call it if the pool is already stopping."
+  [control stop!]
   (locking control
     (if (:stopping? @control) (stop!)
         (swap! control update :stops conj stop!))))
 
-(defn- worker-times [identity result elapsed start-ms]
+(defn worker-times
+  "Combine one worker slot's reported times with its elapsed and startup times."
+  [identity result elapsed start-ms]
   (let [stages (:baseline-stages result)
         reported (some #(when (= (:worker identity) (:worker %)) %) (:baseline-worker-times result))
         work-ms (->> result :baseline-job-times (filter #(= (:worker identity) (:worker %))) (map :work-ms) (reduce + 0))
