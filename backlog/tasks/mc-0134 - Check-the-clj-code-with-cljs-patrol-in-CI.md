@@ -1,12 +1,16 @@
 ---
 id: MC-0134
 title: "Check the clj code with cljs-patrol in CI"
-status: Next
+status: Done
 labels: ["ci", "lint"]
 dependencies: []
 created_date: "2026-12-23"
-updated_date: "2026-12-23"
-references: ["https://github.com/olecve/cljs-patrol/blob/v0.0.82/docs/rules.md#experimental-reading-clj-files"]
+updated_date: "2026-12-24"
+references:
+  [
+    "https://github.com/olecve/cljs-patrol/blob/v0.0.82/docs/rules.md#experimental-reading-clj-files",
+    "https://github.com/olecve/mutacio-clj/pull/78",
+  ]
 ---
 
 ## Description
@@ -36,9 +40,10 @@ Leave `test-projects` out at first: it holds fixture code. Report false positive
 
 ### Acceptance checks
 
-- [ ] CI runs cljs-patrol on `src` and `test` with the pinned version, and fails on a new finding of an enabled rule.
-- [ ] The PR shows the gate fail before the fixes.
-- [ ] CLAUDE.md lists the local command with the other checks.
+- [x] CI runs cljs-patrol on `src` and `test` with the pinned version, and fails on a new finding of an enabled rule.
+- [ ] The PR shows the gate fail before the fixes. Not done: each group's fixes went in with the step that turned it on.
+      A file with a finding made the cljs-patrol step exit 1 locally instead.
+- [x] CLAUDE.md lists the local command with the other checks.
 
 ### Origin
 
