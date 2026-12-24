@@ -46,7 +46,15 @@
                                  (catch Exception e e))))))
 
 (deftest diagnosed-receiver-restarts-the-phase-only-when-the-deadline-moves
-  (doseq [next-until [100 200]]
+  (doseq [[next-until expected-diagnostics]
+          [[100 {:phase :load
+                 :since-ns 7
+                 :limit-ms 9
+                 :job-id nil}]
+           [200 {:phase :job
+                 :since-ns 23
+                 :limit-ms 50
+                 :job-id 3}]]]
     (let [diagnostics (atom {:phase :load
                              :since-ns 7
                              :limit-ms 9
@@ -56,15 +64,7 @@
       (with-redefs-fn {#'socket-worker/nano-time (constantly 23)}
         #(is (= next-until (receive! w :jobs-ms 100 50 3 2))))
       (is (= [[w :jobs-ms 100 50 3 2]] @calls))
-      (is (= (if (= 100 next-until)
-               {:phase :load
-                :since-ns 7
-                :limit-ms 9
-                :job-id nil}
-               {:phase :job
-                :since-ns 23
-                :limit-ms 50
-                :job-id 3}) @diagnostics)))))
+      (is (= expected-diagnostics @diagnostics)))))
 
 (defn- run-target
   ([options] (run-target fixtures/target-source options))
@@ -872,11 +872,12 @@
           (let [file (io/file dir "one.edn")
                 [code output] (run "mutacio.fixtures.target/label" "-r" (str file))]
             (is (= 0 code) output)
-            (when (.isFile file)
-              (let [summary (edn/read-string (slurp file))]
-                (is (= 'mutacio.fixtures.target (:target summary)))
-                (is (= #{"label"} (->> summary :mutants (map :def) set)))
-                (is (= 2 (get-in summary [:totals :mutants])))))))))))
+            (is (.isFile file))
+
+            (let [summary (edn/read-string (slurp file))]
+              (is (= 'mutacio.fixtures.target (:target summary)))
+              (is (= #{"label"} (->> summary :mutants (map :def) set)))
+              (is (= 2 (get-in summary [:totals :mutants]))))))))))
 
 (deftest qualified-targets-group-definitions-by-namespace
   (fixtures/with-temp-dir
@@ -889,10 +890,11 @@
                                    "mutacio.fixtures.target/positive?" "-r" (str file) "--html" (str pages))]
             (is (= 1 code) output)
             (is (str/includes? output "Totals of 2 targets:"))
-            (when (.isFile file)
-              (let [targets (:targets (edn/read-string (slurp file)))]
-                (is (= '[mutacio.fixtures.target mutacio.fixtures.other] (mapv :target targets)))
-                (is (= [#{"label" "positive?"} #{"width"}] (mapv #(->> % :mutants (map :def) set) targets)))))
+            (is (.isFile file))
+
+            (let [targets (:targets (edn/read-string (slurp file)))]
+              (is (= '[mutacio.fixtures.target mutacio.fixtures.other] (mapv :target targets)))
+              (is (= [#{"label" "positive?"} #{"width"}] (mapv #(->> % :mutants (map :def) set) targets))))
             (doseq [target '[mutacio.fixtures.target mutacio.fixtures.other]]
               (is (.isFile (io/file dir "cache" (str target ".edn"))))
               (is (.isFile (io/file pages (str target ".html")))))))))))
@@ -913,10 +915,11 @@
                                        "mutacio.fixtures.target/positive?" "--jvm-per-target" "-r" (str file))]
                 (is (= 1 code) output)
                 (is (str/includes? output "Totals of 2 targets:"))
-                (when (.isFile file)
-                  (let [targets (:targets (edn/read-string (slurp file)))]
-                    (is (= '[mutacio.fixtures.target mutacio.fixtures.other] (mapv :target targets)))
-                    (is (= [#{"label" "positive?"} #{"width"}] (mapv #(->> % :mutants (map :def) set) targets)))))))))))))
+                (is (.isFile file))
+
+                (let [targets (:targets (edn/read-string (slurp file)))]
+                  (is (= '[mutacio.fixtures.target mutacio.fixtures.other] (mapv :target targets)))
+                  (is (= [#{"label" "positive?"} #{"width"}] (mapv #(->> % :mutants (map :def) set) targets))))))))))))
 
 (deftest plain-target-wins-over-qualified-target
   (fixtures/with-temp-dir
@@ -930,10 +933,11 @@
               (is (= 1 code) output)
               (is (not (str/includes? output "Totals of")))
               (is (not (str/includes? output "Warning:")))
-              (when (.isFile file)
-                (let [summary (edn/read-string (slurp file))]
-                  (is (= 'mutacio.fixtures.target (:target summary)))
-                  (is (= #{"label" "positive?" "unused"} (->> summary :mutants (map :def) set))))))))))))
+              (is (.isFile file))
+
+              (let [summary (edn/read-string (slurp file))]
+                (is (= 'mutacio.fixtures.target (:target summary)))
+                (is (= #{"label" "positive?" "unused"} (->> summary :mutants (map :def) set)))))))))))
 
 (deftest def-option-adds-to-one-qualified-namespace
   (fixtures/with-temp-dir
@@ -944,10 +948,11 @@
                 [code output] (run "mutacio.fixtures.target/label" "mutacio.fixtures.target/positive?"
                                    "-d" "unused" "-r" (str file))]
             (is (= 1 code) output)
-            (when (.isFile file)
-              (let [summary (edn/read-string (slurp file))]
-                (is (= 'mutacio.fixtures.target (:target summary)))
-                (is (= #{"label" "positive?" "unused"} (->> summary :mutants (map :def) set)))))))))))
+            (is (.isFile file))
+
+            (let [summary (edn/read-string (slurp file))]
+              (is (= 'mutacio.fixtures.target (:target summary)))
+              (is (= #{"label" "positive?" "unused"} (->> summary :mutants (map :def) set))))))))))
 
 (deftest def-option-with-several-namespaces-asks-for-qualified-names
   (doseq [targets [["my.a" "my.b"] ["my.a/f" "my.b/h"]]]
@@ -3707,7 +3712,9 @@
         (is (str/includes? out "The 1 mutant comes from the last run, so no test runs."))))))
 
 (deftest a-stuck-test-that-writes-during-handoff-stops-the-run
-  (doseq [when-write [:before :during :after :later]]
+  (doseq [[when-write expected-children]
+          [[:before []] [:during '[mutacio.fixtures.target]]
+           [:after '[mutacio.fixtures.target]] [:later '[mutacio.fixtures.target]]]]
     (fixtures/with-temp-dir
       (fn [dir]
         (fixtures/with-namespaces "handoff-loop"
@@ -3765,7 +3772,7 @@
                     (is (str/includes? output "did not undo them"))
                     (is (str/includes? output "Its tests also still run after the timeout"))
                     (is (str/includes? output "the tests of the mutant done?/"))
-                    (is (= (if (= :before when-write) [] '[mutacio.fixtures.target]) @child-calls))))
+                    (is (= expected-children @child-calls))))
                 (finally
                   (reset! (test-var 'release) true)
                   (when-let [thread @(test-var 'thread)] (.join ^Thread thread 5000)))))))))))
@@ -3870,16 +3877,16 @@
                             mutate/mutate-in-child (fn [& _]
                                                      (is (= 1 (swap! calls inc)))
                                                      (child dir report-file page-file)
-                                                     (when (:write-during-child? (options dir))
-                                                       (let [test-var #(deref (ns-resolve
-                                                                               'mutacio.fixtures.target-test %))
-                                                             deadline (+ (System/nanoTime) 5000000000)]
-                                                         (reset! (test-var 'write?) true)
-                                                         (while (and (not @(test-var 'written?))
-                                                                     (< (System/nanoTime) deadline))
-                                                           (Thread/yield))
-                                                         (is @(test-var 'written?)
-                                                             "the stuck test wrote the file")))
+                                                     (let [write-during? (boolean (:write-during-child? (options dir)))
+                                                           test-var #(deref (ns-resolve 'mutacio.fixtures.target-test %))]
+                                                       (when write-during?
+                                                         (let [deadline (+ (System/nanoTime) 5000000000)]
+                                                           (reset! (test-var 'write?) true)
+                                                           (while (and (not @(test-var 'written?))
+                                                                       (< (System/nanoTime) deadline))
+                                                             (Thread/yield))))
+                                                       (is (= write-during? @(test-var 'written?))
+                                                           "the stuck test writes the file when requested"))
                                                      {:target 'mutacio.fixtures.target
                                                       :totals (totals-of 0 0 0)
                                                       :mutants []
@@ -4164,7 +4171,8 @@
             (is (= (repeat 4 (or baseline-targets '[b a])) @seen))))))))
 
 (deftest run-child-passes-baseline-targets-only-when-present
-  (doseq [targets [nil '[b a]]]
+  (doseq [[targets expected-properties]
+          [[nil nil] ['[b a] ["-Dmutacio.baseline-targets=[b a]"]]]]
     (let [command (atom nil)]
       (with-redefs [mutate/without-option-variables (fn [builder]
                                                       (reset! command (vec (.command ^ProcessBuilder builder)))
@@ -4172,7 +4180,7 @@
         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Command captured"
                               (@#'mutate/run-child (assoc (@#'mutate/this-jvm) :baseline-targets targets)
                                                    ["--help"] (io/file "unused.edn")))))
-      (is (= (when targets [(str "-Dmutacio.baseline-targets=" (pr-str targets))])
+      (is (= expected-properties
              (seq (filter #(str/starts-with? % "-Dmutacio.baseline-targets=") @command)))))))
 
 (deftest mutate-keeps-the-given-baseline-command-or-makes-one-for-fresh
@@ -4198,7 +4206,8 @@
             (is (check (first @seen)) (str "options " options))))))))
 
 (deftest run-child-passes-the-baseline-command-property-only-when-present
-  (doseq [command-id [nil "command-id"]]
+  (doseq [[command-id expected-properties]
+          [[nil nil] ["command-id" ["-Dmutacio.baseline-command=command-id"]]]]
     (let [command (atom nil)]
       (with-redefs [mutate/without-option-variables (fn [builder]
                                                       (reset! command (vec (.command ^ProcessBuilder builder)))
@@ -4206,7 +4215,7 @@
         (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Command captured"
                               (@#'mutate/run-child (assoc (@#'mutate/this-jvm) :baseline-command command-id)
                                                    ["--help"] (io/file "unused.edn")))))
-      (is (= (when command-id [(str "-Dmutacio.baseline-command=" command-id)])
+      (is (= expected-properties
              (seq (filter #(str/starts-with? % "-Dmutacio.baseline-command=") @command)))))))
 
 (deftest preparation-with-no-time-starts-at-the-source-read-time
@@ -4990,7 +4999,7 @@
                     (with-out-str (@#'mutate/shared-baseline loop-targets loop-test-nss (merge {:jobs 2} extra))))]
           (is (= [expected] @calls))
           (is (= (= expected :serial) (str/includes? out "--jobs uses the serial baseline")))
-          (when (= expected :jobs) (is (str/includes? out "using 2 workers"))))))))
+          (is (= (= expected :jobs) (str/includes? out "using 2 workers"))))))))
 
 (deftest jobs-with-an-explicit-limit-rejects-the-combined-suite-before-every-test-mutants
   (fixtures/with-project "serial-baseline-limit"
@@ -5409,12 +5418,13 @@
     (is (= [:lock :cleanup :guard] @events))))
 
 (deftest shared-baseline-selects-socket-jobs-and-keeps-serial-exceptions
-  (doseq [[options expected] [[{:jobs 1} :socket]
-                              [{:jobs 1
-                                :timeout 20} :serial]
-                              [{:jobs 1
-                                :all-tests true} :serial]
-                              [{} :serial]]]
+  (doseq [[options expected expected-mode expected-targets]
+          [[{:jobs 1} :socket :jobs []]
+           [{:jobs 1
+             :timeout 20} :serial :serial {}]
+           [{:jobs 1
+             :all-tests true} :serial :serial {}]
+           [{} :serial :serial {}]]]
     (let [calls (atom []) result (atom nil)]
       (with-redefs [mutate/socket-baseline (fn [targets tests received snapshot! hints]
                                              (is (= 0 (::mutate/worker-count received)))
@@ -5426,7 +5436,7 @@
                                    (is (not (contains? received ::mutate/worker-count)))
                                    (swap! calls conj [:serial (:baseline-mode received) targets tests]) (empty-loop-record))]
         (with-out-str (reset! result (@#'mutate/shared-baseline {} [] options))))
-      (is (= [[expected (if (= expected :socket) :jobs :serial) (if (= expected :socket) [] {}) []]] @calls))
+      (is (= [[expected expected-mode expected-targets []]] @calls))
       (is (false? (:baseline-reused? @result))))))
 
 (deftest exact-socket-baseline-reuse-needs-no-worker-or-test-inventory
@@ -5531,7 +5541,8 @@
       (is (= [[1 :init nil] [2 :init nil] [1 :snapshot nil] [2 :snapshot nil] [1 :baseline-job 0] [2 :baseline-job 1]] (vec (take 6 @sent)))))))
 
 (deftest child-lock-directory-follows-the-run-also-with-an-inherited-folder
-  (doseq [folder-lock [nil {:owner "run"}]]
+  (doseq [[folder-lock expected-core-properties]
+          [[nil []] [{:owner "run"} ["-Dmutacio.core-paths=[\"reserved\"]"]]]]
     (let [command (atom nil)]
       (with-redefs [mutate/without-option-variables (fn [builder]
                                                       (reset! command (vec (.command ^ProcessBuilder builder)))
@@ -5540,7 +5551,7 @@
                               (@#'mutate/run-child (assoc (@#'mutate/this-jvm) :folder-lock folder-lock :core-paths ["reserved"]) [] (io/file "unused.edn")))))
       (is (= [(str "-Dmutacio.lock-dir=" (.getCanonicalPath (io/file (System/getProperty "mutacio.lock-dir"))))]
              (filterv #(str/starts-with? % "-Dmutacio.lock-dir=") @command)))
-      (is (= (if folder-lock ["-Dmutacio.core-paths=[\"reserved\"]"] [])
+      (is (= expected-core-properties
              (filterv #(str/starts-with? % "-Dmutacio.core-paths=") @command))))))
 
 (deftest main-keeps-machine-access-through-worker-shutdown-exact-reuse-and-mutants
@@ -5661,17 +5672,19 @@
 
 (deftest coordinator-failure-names-unaccepted-jobs-and-keeps-zero-unmeasured-work
   (with-redefs [run/time-stage! (fn [_ _ f] (f))]
-    (doseq [replies [(assoc (successful-loop-replies) :init [[0 :loaded {:failure "load failed"}]])
-                     (assoc (successful-loop-replies) :baseline-job
-                            [[0 :job-started {:job-id 0}]
-                             [0 :job-completed {:job-id 0
-                                                :failure "job failed"}]])]]
+    (doseq [[replies expected-messages]
+            [[(assoc (successful-loop-replies) :init [[0 :loaded {:failure "load failed"}]]) ["load failed"]]
+             [(assoc (successful-loop-replies) :baseline-job
+                     [[0 :job-started {:job-id 0}]
+                      [0 :job-completed {:job-id 0
+                                         :failure "job failed"}]])
+              ["job failed" "pending jobs: (0)"]]]]
       (let [failure (try (scripted-baseline {::mutate/transport-wait-ms 10} replies)
                          (catch clojure.lang.ExceptionInfo e e))]
         (is (= 0 (:baseline-failed-work-ms (ex-data failure))))
         (is (true? (:mutacio.error/setup (ex-data failure))))
-        (when (str/includes? (ex-message failure) "job failed")
-          (is (str/includes? (ex-message failure) "pending jobs: (0)")))))
+        (doseq [message expected-messages]
+          (is (str/includes? (ex-message failure) message)))))
     (let [failure (try (scripted-baseline {::mutate/transport-wait-ms 10}
                                           (fn [message]
                                             (if (= :stop (:type message))
@@ -5914,31 +5927,35 @@
         (let [path (str (io/file root "new/run.edn"))
               html (str (io/file root "pages"))
               seen (atom [])
+              observed (atom nil)
               summary (assoc (report/summarize {}) :exit 0)
               execute (fn [target options]
                         (swap! seen conj target)
                         (when (= target 'b)
-                          (let [partial (edn/read-string (slurp path))]
-                            (is (= '[a] (mapv :target (:targets partial))))
-                            (is (= '[b a c] (:targets-pending partial)))
-                            (is (true? (:partial? partial)))
-                            (is (= 2 (:exit partial)))
-                            (is (nat-int? (:report-write-ms partial)))
-                            (is (.isFile (io/file html "a.html")))
-                            (is (seq (:run-outputs options))))
+                          (reset! observed {:partial (edn/read-string (slurp path))
+                                            :html? (.isFile (io/file html "a.html"))
+                                            :outputs (:run-outputs options)})
                           (throw (ex-info "cancelled" {})))
                         summary)]
           (io/make-parents path)
           (spit path "old run")
           (with-fake-target-run root execute
             #(binding [*out* (StringWriter.)]
-               (is (thrown-with-msg? clojure.lang.ExceptionInfo #"cancelled"
-                                     (if children?
-                                       (mutate/mutate-in-children {} '[a b a c] [] {:report path
-                                                                                    :html html})
-                                       (mutate/mutate '[a b a c] [] {:report path
-                                                                     :html html}))))))
+               (let [options {:report path
+                              :html html}
+                     run (if children?
+                           (fn [] (mutate/mutate-in-children {} '[a b a c] [] options))
+                           (fn [] (mutate/mutate '[a b a c] [] options)))]
+                 (is (thrown-with-msg? clojure.lang.ExceptionInfo #"cancelled" (run))))))
           (is (= '[a b] @seen))
+          (let [{:keys [partial html? outputs]} @observed]
+            (is (= '[a] (mapv :target (:targets partial))))
+            (is (= '[b a c] (:targets-pending partial)))
+            (is (true? (:partial? partial)))
+            (is (= 2 (:exit partial)))
+            (is (nat-int? (:report-write-ms partial)))
+            (is (true? html?))
+            (is (seq outputs)))
           (is (not (.exists (io/file (output/temporary path)))))
           (is (= '[a] (mapv :target (:targets (edn/read-string (slurp path)))))))))))
 
@@ -5948,23 +5965,24 @@
       (fn [root]
         (let [folder (str (io/file root "reports"))
               summary (assoc (report/summarize {}) :exit 0)
+              observed (atom nil)
               execute (fn [target _]
                         (when (= target 'b)
-                          (let [written (edn/read-string (slurp (io/file folder "a.edn")))]
-                            (is (= 0 (:exit written)))
-                            (is (not (contains? written :partial?)))
-                            (is (not (contains? written :targets-pending)))))
+                          (reset! observed (edn/read-string (slurp (io/file folder "a.edn")))))
                         summary)]
           (with-fake-target-run root execute
             #(binding [*out* (StringWriter.)]
                (is (= 0 (if children?
                           (mutate/mutate-in-children {} '[a b] [] {:report folder})
                           (mutate/mutate '[a b] [] {:report folder}))))))
+          (is (= 0 (:exit @observed)))
+          (is (not (contains? @observed :partial?)))
+          (is (not (contains? @observed :targets-pending)))
           (is (.isFile (io/file folder "b.edn"))))))))
 
 (deftest final-reports-clear-partial-markers-and-preserve-early-stops
   (doseq [children? [false true]
-          stopped? [false true]]
+          [stopped? expected-exit expected-targets] [[false 0 '[a b]] [true 2 '[a]]]]
     (fixtures/with-temp-dir
       (fn [root]
         (let [path (str (io/file root "run.edn"))
@@ -5972,13 +5990,13 @@
                         stopped? (assoc :exit 2 :stopped "changed" :stop-reason :files-changed))]
           (with-fake-target-run root (fn [_ _] summary)
             #(binding [*out* (StringWriter.)]
-               (is (= (if stopped? 2 0)
-                      (if children?
-                        (mutate/mutate-in-children {} '[a b] [] {:report path})
-                        (mutate/mutate '[a b] [] {:report path}))))))
+               (let [exit (if children?
+                            (mutate/mutate-in-children {} '[a b] [] {:report path})
+                            (mutate/mutate '[a b] [] {:report path}))]
+                 (is (= expected-exit exit)))))
           (let [written (edn/read-string (slurp path))]
-            (is (= (if stopped? '[a] '[a b]) (mapv :target (:targets written))))
-            (is (= (if stopped? 2 0) (:exit written)))
+            (is (= expected-targets (mapv :target (:targets written))))
+            (is (= expected-exit (:exit written)))
             (is (not (contains? written :partial?)))
             (is (not (contains? written :targets-pending)))
             (is (nat-int? (:report-write-ms written)))))))))
@@ -6111,12 +6129,12 @@
           (.destroyForcibly process)
           (is (.waitFor process 3 java.util.concurrent.TimeUnit/SECONDS))
           (is (.isFile report) (slurp log))
-          (when (.isFile report)
-            (let [written (edn/read-string (slurp report))]
-              (is (= '[a] (mapv :target (:targets written))))
-              (is (= '[b] (:targets-pending written)))
-              (is (true? (:partial? written)))
-              (is (= 2 (:exit written)))))
+
+          (let [written (edn/read-string (slurp report))]
+            (is (= '[a] (mapv :target (:targets written))))
+            (is (= '[b] (:targets-pending written)))
+            (is (true? (:partial? written)))
+            (is (= 2 (:exit written))))
           (finally
             (.destroyForcibly process)
             (.waitFor process 3 java.util.concurrent.TimeUnit/SECONDS)))))))
@@ -6221,7 +6239,7 @@
 
 (deftest coordinator-keeps-the-slot-phase-job-and-last-test-for-read-and-write-failures
   (doseq [[command phase job-id] [[:init :load nil] [:baseline-job :job 0] [:stop :stop 0]]
-          write? [false true]]
+          [write? expected-message] [[false "read failed"] [true "write failed"]]]
     (let [identity {:run-id "diagnostics"
                     :worker 2
                     :generation 1
@@ -6261,7 +6279,7 @@
              (dissoc details :waited-ms :job-id)))
       (is (= job-id (:job-id details)))
       (is (nat-int? (:waited-ms details)))
-      (is (str/includes? (ex-message failure) (if write? "write failed" "read failed"))))))
+      (is (str/includes? (ex-message failure) expected-message)))))
 
 (deftest coordinator-preserves-the-kind-and-location-of-a-failed-test-or-timeout
   (doseq [fields [{:baseline-failure-kind :test
@@ -6397,7 +6415,7 @@
 (deftest shared-jvm-command-prints-the-coverage-count-only-in-the-parent
   (fixtures/with-project "shared-coverage"
     (fn []
-      (doseq [child? [false true]]
+      (doseq [[child? expected-count] [[false 1] [true 0]]]
         (let [out (with-redefs [mutate/source-file (constantly (io/file "test-projects/shared-coverage/src/mutacio/fixtures/target.clj"))]
                     (with-out-str
                       (is (= 1 (mutate/mutate '[mutacio.fixtures.target] '[mutacio.fixtures.target-test]
@@ -6405,12 +6423,12 @@
                                                :timeout 1000
                                                :trust-coverage true
                                                :in-child? child?})))))]
-          (is (= (if child? 0 1) (count (re-seq #"1 mutant had no test that calls their function" out)))))))))
+          (is (= expected-count (count (re-seq #"1 mutant had no test that calls their function" out)))))))))
 
 (deftest per-target-command-prints-the-coverage-count-only-in-the-parent
   (fixtures/with-temp-dir
     (fn [dir]
-      (doseq [child? [false true]]
+      (doseq [[child? expected-count] [[false 1] [true 0]]]
         (with-children {'app {:totals (assoc (totals-of 1 0 0) :no-coverage 1)
                               :mutants [{:tests-run? false}]}}
           (fn [_]
@@ -6419,7 +6437,7 @@
                                                             {:cache-dir (str dir)
                                                              :trust-coverage true
                                                              :in-child? child?}))))]
-              (is (= (if child? 0 1) (count (re-seq #"1 mutant had no test that calls their function" out)))))))))))
+              (is (= expected-count (count (re-seq #"1 mutant had no test that calls their function" out)))))))))))
 
 (deftest resumed-target-retains-two-stuck-attempts-without-counting-reuse
   (let [attempt (fn [id ms plan-ms]
@@ -6954,9 +6972,9 @@
       (is (str/includes? out (str "The mutant at loop1/4:16/body->nil is stuck. Its loop counts as caught."
                                   " Going on in a new JVM with 2 mutants left.\n")))
       (is (= (count stops) (count (re-seq #"Going on in a new JVM" out))))
-      (when (= 2 (count stops))
-        (is (str/includes? out (str "The mutant at loop2/5:16/body->nil is stuck. Its loop counts as caught."
-                                    " Going on in a new JVM with 1 mutant left.\n")))))))
+      (is (= (= 2 (count stops))
+             (str/includes? out (str "The mutant at loop2/5:16/body->nil is stuck. Its loop counts as caught."
+                                     " Going on in a new JVM with 1 mutant left.\n")))))))
 
 (deftest a-child-leaves-the-console-summary-to-its-parent
   (let [{:keys [out summary attempts]} (summary-run-output {1 2} :child)]
