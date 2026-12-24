@@ -150,7 +150,7 @@
 (deftest closing-a-forwarding-stream-prints-an-unfinished-character
   (let [bytes (java.io.ByteArrayOutputStream.)]
     (run/with-console (text-stream bytes) (text-stream bytes)
-      #(doto ^java.io.PrintStream (@#'run/forwarding-stream :err)
+      #(doto ^java.io.PrintStream (run/forwarding-stream :err)
          (.write (int 0xC3))
          (.close)))
     (is (= "\uFFFD" (.toString bytes "UTF-8")))))
@@ -547,7 +547,7 @@
                      :plans (atom {})}
             plan (run/test-plan context "label")]
         (is (= 32000 (:timeout-ms plan)))
-        (is (= 77000 (:timeout-ms (@#'run/checked-test-plan (@#'run/next-test-plan context "label" plan)))))
+        (is (= 77000 (:timeout-ms (run/checked-test-plan (run/next-test-plan context "label" plan)))))
         (is (= 100000 (:timeout-ms (run/test-plan (assoc context :fixed-timeout? true :plans (atom {})) "label"))))))))
 
 (defn- retry-context [options]
@@ -817,7 +817,7 @@
     (let [a (ns-resolve 'mutacio.fixtures.spec 'a)
           b (ns-resolve 'mutacio.fixtures.spec 'b)
           any-int (s/fspec :args (s/cat :x int?))
-          instrument @#'stest/instrument
+          instrument stest/instrument
           recorded #(run/recorded-instrument-options %)]
       (is (= 7 (run/with-instrument-recording (constantly 7)))
           "it returns what f returns")
@@ -836,7 +836,7 @@
               :replace {'mutacio.fixtures.spec/b identity}}
              (recorded b))
           "a short symbol in the options gets its full name, so a replay by the full name matches it")
-      (is (identical? instrument @#'stest/instrument)
+      (is (identical? instrument stest/instrument)
           "spec's own instrument is back"))
     (finally
       (stest/unstrument '[mutacio.fixtures.spec/a mutacio.fixtures.spec/b])
@@ -1367,7 +1367,7 @@
       (reset! @(ns-resolve 'mutacio.fixtures.target-test 'fail-before-interrupt?) false)
       (let [waiting @(ns-resolve 'mutacio.fixtures.target-test 'waiting)
             interrupted @(ns-resolve 'mutacio.fixtures.target-test 'interrupted)
-            interrupt! @#'run/interrupt-test-thread!]
+            interrupt! run/interrupt-test-thread!]
         (with-redefs-fn {#'run/interrupt-test-thread!
                          (fn [^Thread thread]
                            (is (true? (deref waiting 5000 :unfinished)))
@@ -1497,7 +1497,7 @@
     #(fixtures/with-project "recording-spec-state"
        (fn []
          (let [v (ns-resolve 'mutacio.fixtures.target 'label)
-               entry (@#'run/spec-entry v)
+               entry (run/spec-entry v)
                options (run/recorded-instrument-options v)
                wrapper @v]
            (try
@@ -1973,7 +1973,7 @@
           (finally (reset! @(resolve 'mutacio.fixtures.target/release) true)))))))
 
 (deftest first-stage-budget-is-one-second-whatever-the-plan-takes
-  (let [split (fn [tests times] (:tests (first (@#'run/test-stages tests times))))
+  (let [split (fn [tests times] (:tests (first (run/test-stages tests times))))
         tests '[a-test/a b-test/b c-test/c]]
     (is (= '[a-test/a b-test/b] (split tests '{a-test/a 400
                                                b-test/b 500
@@ -1992,7 +1992,7 @@
 (deftest checked-stages-keep-test-order
   (with-staged-project
     (fn [context _]
-      (let [check @#'run/check-stage
+      (let [check run/check-stage
             tests '[mutacio.fixtures.fast-test/a-number mutacio.fixtures.fast-test/b-number]]
         (check context "one" tests 1)
         (check context "two" (vec (reverse tests)) 1)
@@ -2186,7 +2186,7 @@
                   run/run-mutant-stage (fn [& _] (let [[run & more] @stage-runs]
                                                    (reset! stage-runs more)
                                                    run))]
-      (let [result (@#'run/run-mutant {} {:def "f"})]
+      (let [result (first (:results (run/run-batch {} [{:def "f"}])))]
         (is (= :timeout (:outcome result)))
         (is (:retried? result))
         (is (= 8300 (:timeout-ms result)))))))
@@ -2482,7 +2482,7 @@
     :whole? true}])
 
 (defn- assignments [inventory jobs]
-  (mapv #(vec (@#'run/assigned-tests inventory %)) jobs))
+  (mapv #(vec (run/assigned-tests inventory %)) jobs))
 
 (deftest packing-by-time-keeps-fixture-units-and-assigns-missing-times
   (let [hints {'a/slow 100
@@ -2745,7 +2745,7 @@
     (is (= :ok (run/time-stage! times :work-ms (constantly :ok))))
     (is (thrown-with-msg? Exception #"failed" (run/time-stage! times :work-ms #(throw (Exception. "failed")))))
     (is (nat-int? (:work-ms @times)))
-    (is (nat-int? (:ms (@#'run/timed (constantly {})))))
+    (is (nat-int? (:ms (run/timed (constantly {})))))
     (let [failure (try (run/with-failure-times times #(throw (ex-info "failed" {}))) nil
                        (catch Exception e e))]
       (is (every? nat-int? (vals (:baseline-stages (ex-data failure)))))))
@@ -2772,7 +2772,7 @@
 
 (deftest worker-timeout-observer-sees-the-blocked-test-thread-before-interrupt
   (let [queue (java.util.concurrent.LinkedBlockingQueue.) frames (atom nil) ended (promise)
-        interrupt @#'run/interrupt-test-thread!]
+        interrupt run/interrupt-test-thread!]
     (with-redefs-fn {#'run/execute-job! (fn [_] (try (.take queue) (finally (deliver ended true))))
                      #'run/interrupt-test-thread! (fn [thread]
                                                     (is (seq @frames))
@@ -2852,24 +2852,25 @@
 
 (deftest trust-coverage-records-the-measured-time
   (let [calls (atom 0)]
-    (with-redefs-fn {#'run/timed (fn [f] (swap! calls inc) (assoc (f) :ms 42))}
+    (with-redefs-fn {#'run/timed (fn [f] (swap! calls inc) (assoc (f) :ms 42))
+                     #'run/test-plan (fn [& _] {:kind :uncovered})}
       #(is (= {:id "one"
                :outcome :no-coverage
                :tests-run? false
                :ms 42}
-              (@#'run/uncovered-result {:trust-coverage true} {:kind :uncovered} {:id "one"}))))
+              (first (:results (run/run-batch {:trust-coverage true} [{:id "one"}]))))))
     (is (= 1 @calls))))
 
 (deftest trace-test-times-include-active-outer-calls-and-whole-milliseconds
   (is (= {'done 7
           'active 5
           'nested 9}
-         (@#'run/observed-test-times {'done 7
-                                      'active 2}
-                                     {'done '()
-                                      'active '(7000001)
-                                      'nested '(9000000 1000000)}
-                                     10000001))))
+         (run/observed-test-times {'done 7
+                                   'active 2}
+                                  {'done '()
+                                   'active '(7000001)
+                                   'nested '(9000000 1000000)}
+                                  10000001))))
 
 (deftest trace-counts-failed-tests-and-records-their-elapsed-time
   (fixtures/with-project "labels"
@@ -2924,9 +2925,9 @@
                 :def "f"}]
     (with-redefs [run/test-plan (fn [& _] {:kind :stuck})
                   run/run-mutant-stage* (fn [_ m] (assoc m :plan-stuck? true))]
-      (is (:plan-stuck? (@#'run/run-mutant {:trace trace
-                                            :trace-origin-ms 0}
-                                           mutant)))
+      (is (= :plan-stuck (:stop-reason (run/run-batch {:trace trace
+                                                       :trace-origin-ms 0}
+                                                      [mutant]))))
       (is (= {} @trace)))))
 
 (deftest trace-observes-continuations-retries-and-own-test-checks
@@ -2938,9 +2939,9 @@
                                      :test-count 1
                                      :test-ms {(symbol (str "test/" n)) n}}))]
       (report/trace-step! trace (System/currentTimeMillis) {:kind :baseline}
-                          #(do (@#'run/run-stage {:retry-plan {:timeout-ms 2}} {:timeout-ms 1} [{:timeout-ms 2}])
-                               (@#'run/own-tests-run {:test-nss '[own-test]} 'own-test nil 2)
-                               (@#'run/own-tests-run {:test-nss '[own-test]} 'own-test '[own-test/check] 2))))
+                          #(do (run/run-stage {:retry-plan {:timeout-ms 2}} {:timeout-ms 1} [{:timeout-ms 2}])
+                               (run/own-tests-run {:test-nss '[own-test]} 'own-test nil 2)
+                               (run/own-tests-run {:test-nss '[own-test]} 'own-test '[own-test/check] 2))))
     (is (= 5 @calls))
     (is (= 5 (get-in @trace [:steps 0 :test-count])))
     (is (= {:test (symbol "test" "5")
@@ -2954,7 +2955,7 @@
       (report/trace-step! trace (System/currentTimeMillis) {:kind :baseline}
                           #(with-redefs [report/observe-tests! (fn [& _] (throw (ex-info "mutated observer" {})))
                                          report/slowest-test (fn [& _] (throw (ex-info "mutated chooser" {})))]
-                             (@#'run/observed-tests [] 1))))
+                             (run/run-stage {} {:timeout-ms 1} nil))))
     (is (= {:test 'a/check
             :ms 8}
            (get-in @trace [:steps 0 :slowest-test])))))
@@ -2977,7 +2978,7 @@
 
 (deftest stages-use-cumulative-budgets-and-skip-budgets-a-unit-passes
   (let [tests '[a/a b/b c/c d/d e/e]
-        split (fn [times] (mapv :tests (@#'run/test-stages tests (zipmap tests times))))]
+        split (fn [times] (mapv :tests (run/test-stages tests (zipmap tests times))))]
     (is (= '[[a/a] [b/b] [c/c] [d/d] [e/e]] (split [1000 9000 50000 120000 1])))
     (is (= '[[a/a] [b/b] [c/c] [d/d e/e]] (split [1000 9000 50000 60000 60000])))
     (is (= '[[a/a] [b/b c/c d/d e/e]] (split [200000 1 1 1 1])))
@@ -2985,7 +2986,7 @@
     (is (= '[[a/a] [b/b] [c/c] [d/d e/e]] (split [2000 20000 200000 1 1])))
     (is (= [tests] (split [1 1 1 1 1])))
     (is (= [tests] (split [1000 9000 50000 120000])))
-    (is (= [tests] (mapv :tests (@#'run/test-stages tests {'a/a 1}))))
+    (is (= [tests] (mapv :tests (run/test-stages tests {'a/a 1}))))
     (is (= '[[a/a b/b] [c/c d/d e/e]] (split [1000 0 9000 0 0])))))
 
 (defn- with-more-stages
@@ -3061,7 +3062,7 @@
       (let [trace (atom {})
             times (atom [])
             calls (atom [])
-            execute @#'run/run-mutant-stage*
+            execute run/run-mutant-stage*
             run-tests run/run-tests
             context (assoc context :trace trace :trace-origin-ms (System/currentTimeMillis))
             results (with-redefs-fn {#'report/trace-detail-ms -1
@@ -3156,7 +3157,7 @@
                            outcome))]
             (is (= expected-warmup warmup)))
           (let [limits (atom [])
-                own-run @#'run/own-tests-run
+                own-run run/own-tests-run
                 result (with-redefs [run/own-tests-run (fn [& args]
                                                          (swap! limits conj (last args))
                                                          (apply own-run args))]
@@ -3243,7 +3244,7 @@
         (fn [context mutant]
           (let [check-var (resolve 'mutacio.fixtures.checks-test/check-width)
                 check-width @check-var
-                stage @#'run/run-mutant-stage*
+                stage run/run-mutant-stage*
                 mutant (assoc mutant :id "width/number")
                 later (assoc mutant :id "later")
                 recorded (atom [])
@@ -3279,7 +3280,7 @@
           (fn [context mutant]
             (let [check-var (resolve 'mutacio.fixtures.checks-test/check-width)
                   check-width @check-var
-                  stage @#'run/run-mutant-stage*
+                  stage run/run-mutant-stage*
                   first-mutant (assoc mutant :id "first")
                   calls (atom [])
                   fake-look (fn [_] (swap! calls conj :look) nil)
@@ -3381,7 +3382,7 @@
 (deftest a-stuck-later-check-keeps-the-unfinished-mutants-stage-time
   (with-more-stages {:loop-at :c}
     (fn [context mutant]
-      (let [stage @#'run/run-mutant-stage*
+      (let [stage run/run-mutant-stage*
             ran (atom [])
             recorded (atom [])
             forgotten (atom [])
@@ -3547,7 +3548,7 @@
 (deftest a-failed-restore-before-later-stages-keeps-the-unfinished-mutants-stage-time
   (with-more-stages {:kill-at :c}
     (fn [context mutant]
-      (let [stage @#'run/run-mutant-stage*
+      (let [stage run/run-mutant-stage*
             ran (atom [])
             later (assoc mutant :id "later")
             result (with-redefs [run/run-mutant-stage* (fn [context mutant]

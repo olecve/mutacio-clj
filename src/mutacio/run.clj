@@ -101,7 +101,7 @@
   (or (find-var test-sym)
       (throw (ex-info (str "No test " test-sym " is loaded.") {:test test-sym}))))
 
-(defn- interrupt-test-thread!
+(defn interrupt-test-thread!
   "Interrupt the test thread, with a separate call so a test can wait for the interrupt's effects."
   [^Thread thread]
   (.interrupt thread))
@@ -184,7 +184,8 @@
       (.print stream ^String text)
       (.write stream bytes (int offset) (int length)))))
 
-(defn- forwarding-stream
+(defn forwarding-stream
+  "Return a stream that sends bytes to the current scope's `channel`."
   [channel]
   (PrintStream.
    (proxy [OutputStream] []
@@ -278,7 +279,8 @@
   Leave nil for other runs."
   nil)
 
-(defn- observed-test-times
+(defn observed-test-times
+  "Add elapsed whole milliseconds for active tests to the completed test times."
   [completed starts now]
   (reduce-kv (fn [times test clocks]
                (if (seq clocks)
@@ -402,7 +404,7 @@
 (defonce ^:private instrument-options
   (atom {}))
 
-(defn- spec-entry
+(defn spec-entry
   "Return what spec keeps of the var `v` it instrumented, {:raw … :wrapped …}, or nil.
 
   Spec keeps it in a private atom. When the spec test namespace is not loaded, nothing is
@@ -734,7 +736,7 @@
   [ms]
   (long (+ 2000 (* 1.5 ms))))
 
-(defn- timed
+(defn timed
   "Call `run!`, which returns a test run, and add how many milliseconds it took as :ms."
   [run!]
   (let [started (System/nanoTime)
@@ -767,7 +769,8 @@
   "Bound stages by cumulative baseline time before the final stage."
   [1000 10000 60000 180000])
 
-(defn- test-stages
+(defn test-stages
+  "Split ordered tests into stages by cumulative baseline time, keeping fixture groups whole."
   [tests test-ms]
   (if (every? #(contains? test-ms %) tests)
     (loop [[unit & more :as units] (test-units tests (into #{} (comp (distinct) (filter whole-namespace?)) (map (comp symbol namespace) tests)))
@@ -807,7 +810,8 @@
                                                          :kind (:kind checked)}))
     checked))
 
-(defn- check-stage
+(defn check-stage
+  "Check a stage without a mutation and record its tests, time and trace."
   [{:keys [trace trace-origin-ms]
     :as context} def-name tests stage]
   (if trace
@@ -842,12 +846,14 @@
         (swap! plans assoc def-name plan)
         plan)))
 
-(defn- checked-test-plan
+(defn checked-test-plan
+  "Return the checked prefix of a plan with the last checked stage's timeout."
   [plan]
   (let [checked (take (:checked-count plan) (:stages plan))]
     (assoc (last checked) :tests (vec (mapcat :tests checked)))))
 
-(defn- next-test-plan
+(defn next-test-plan
+  "Check the next stage's full prefix and save the expanded plan in the context."
   [{:keys [plans]
     :as context} def-name plan]
   (let [n (:checked-count plan)
@@ -904,7 +910,7 @@
   [test-sym]
   (symbol (namespace test-sym)))
 
-(defn- own-tests-run
+(defn own-tests-run
   "Run the tests of `own-ns` on the loaded mutant, and return the run.
 
   These are the tests of `own-ns` among the ones the mutant ran, `tests`, and none there is a
@@ -919,7 +925,8 @@
       {:outcome :passed})
     (observed-tests [own-ns] timeout-ms nil target test-nss)))
 
-(defn- run-stage
+(defn run-stage
+  "Run checked stages in order, retrying a default timeout when its threads end."
   [{:keys [target test-nss fixed-timeout? retry-plan]} plan continuation]
   (loop [[stage & more] (cons plan continuation)]
     (let [run (observed-tests test-nss (:timeout-ms stage) (:tests stage) target)
@@ -931,7 +938,7 @@
               result (if retry? (observed-tests test-nss limit (:tests retry-plan) target) run)]
           (assoc result :stuck? (if retry? (stuck? result) stuck) :retried? retry? :timeout-ms limit))))))
 
-(defn- run-mutant-stage*
+(defn run-mutant-stage*
   "Apply a mutant, run the tests, restore the namespace, and return the mutant with its :outcome and :ms.
 
   The time runs from loading the mutant through restoring the original, rounded to whole milliseconds.
@@ -1111,7 +1118,9 @@
       (swap! instrumented-vars #(if entry (assoc % v entry) (dissoc % v))))
     (swap! instrument-options #(if options (assoc % v options) (dissoc % v)))))
 
-(defn- assigned-tests [inventory {:keys [type namespaces tests jobs]}]
+(defn assigned-tests
+  "Return the tests a job assigns from the full inventory, in job order."
+  [inventory {:keys [type namespaces tests jobs]}]
   (case type
     :namespaces (mapcat (fn [n]
                           (if-let [entry (some #(when (= n (:ns %)) %) inventory)]

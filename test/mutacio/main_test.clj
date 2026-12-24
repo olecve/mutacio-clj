@@ -1652,7 +1652,7 @@
                 mutant (->> (forms/scope source options) :selected cache/with-ids (filter #(= :number (:swap %))) first)
                 restores (atom 0)
                 load-text run/load-text
-                stage @#'run/run-mutant-stage*]
+                stage run/run-mutant-stage*]
             (with-redefs [run/stage-budgets-ms [10 20 30 40]]
               (let [first-run (with-redefs [run/run-mutant-stage* #(assoc (stage %1 %2) :ms 7)
                                             run/load-text (fn [target text options]
@@ -5562,7 +5562,7 @@
                _ (spit source (fixtures/target-of "baseline-jobs"))
                started (atom 0) checked (atom 0)
                machine (.getCanonicalPath (io/file (System/getProperty "mutacio.lock-dir") "machine.lock"))
-               check! (fn [] (is (nil? (@#'lock/take-file! machine false))))
+               check! (fn [] (is (nil? (lock/take-file! machine false))))
                options {:core-wait-ms 0
                         :machine-wait-ms 0
                         :jobs 1

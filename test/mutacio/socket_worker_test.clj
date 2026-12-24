@@ -27,23 +27,24 @@
        (doseq [file (file-seq (io/file "test-projects" project)) :when (.isFile ^File file)]
          (let [relative (-> (io/file "test-projects" project) .toPath (.relativize (.toPath ^File file)) str)]
            (fixtures/write! root relative (change (slurp file)))))
-       (let [jvm (@#'main/this-jvm) resource io/resource registry @(ns-resolve 'clojure.spec.alpha 'registry-ref) specs @registry instrumented @(ns-resolve 'clojure.spec.test.alpha 'instrumented-vars) wrappers @instrumented instrument-options @@#'run/instrument-options
+       (let [jvm (@#'main/this-jvm) resource io/resource registry @(ns-resolve 'clojure.spec.alpha 'registry-ref) specs @registry instrumented @(ns-resolve 'clojure.spec.test.alpha 'instrumented-vars) wrappers @instrumented
              processes (atom []) start-process! socket-worker/start-process!]
-         (try
-           (doseq [n nss] (fixtures/sample-ns n) (run/load-text n (slurp (io/file root (fixtures/project-path n)))))
-           (with-redefs-fn {#'socket-worker/start-process! (fn [builder] (let [process (start-process! builder)] (swap! processes conj process) process))
-                            #'main/this-jvm #(update jvm :classpath (fn [cp] (str (io/file root "src") File/pathSeparator (io/file root "test") File/pathSeparator cp)))
-                            #'lock/lock-dir (constantly (io/file root "locks"))
-                            #'io/resource (fn [path] (or (some #(let [file (io/file root % path)] (when (.isFile file) (.toURL (.toURI file)))) ["src" "test"]) (resource path)))}
-             #(f root (assoc waits :jobs 1 :cache-dir (str (io/file root "cache")))))
-           (finally
-             (doseq [^Process process @processes]
-               (when (.isAlive process) (.destroyForcibly process))
-               (is (.waitFor process 1000 TimeUnit/MILLISECONDS)))
-             (doseq [n (reverse nss)] (remove-ns n))
-             (reset! registry specs)
-             (reset! instrumented wrappers)
-             (reset! @#'run/instrument-options instrument-options))))))))
+         (with-redefs-fn {#'run/instrument-options (atom {})}
+           (fn []
+             (try
+               (doseq [n nss] (fixtures/sample-ns n) (run/load-text n (slurp (io/file root (fixtures/project-path n)))))
+               (with-redefs-fn {#'socket-worker/start-process! (fn [builder] (let [process (start-process! builder)] (swap! processes conj process) process))
+                                #'main/this-jvm #(update jvm :classpath (fn [cp] (str (io/file root "src") File/pathSeparator (io/file root "test") File/pathSeparator cp)))
+                                #'lock/lock-dir (constantly (io/file root "locks"))
+                                #'io/resource (fn [path] (or (some #(let [file (io/file root % path)] (when (.isFile file) (.toURL (.toURI file)))) ["src" "test"]) (resource path)))}
+                 #(f root (assoc waits :jobs 1 :cache-dir (str (io/file root "cache")))))
+               (finally
+                 (doseq [^Process process @processes]
+                   (when (.isAlive process) (.destroyForcibly process))
+                   (is (.waitFor process 1000 TimeUnit/MILLISECONDS)))
+                 (doseq [n (reverse nss)] (remove-ns n))
+                 (reset! registry specs)
+                 (reset! instrumented wrappers))))))))))
 
 (deftest real-worker-baseline-equals-serial-calls-and-conservative-flags
   (with-project "baseline-jobs" (cons 'mutacio.fixtures.target test-nss)
