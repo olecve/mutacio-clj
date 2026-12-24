@@ -468,7 +468,7 @@
     (with-folder-lock options #(parallel-baseline targets test-nss % snapshot! hints))))
 
 (defn worker-baseline
-  "Run the baseline in child JVMs when jobs are requested, or in this JVM otherwise."
+  "Run the baseline through socket workers when `:jobs` is set, or through workers in this JVM otherwise."
   [targets test-nss options n snapshot! hints]
   (if (:jobs options)
     (socket-baseline targets test-nss options snapshot! hints)

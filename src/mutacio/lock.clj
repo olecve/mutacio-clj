@@ -74,7 +74,9 @@
             (throw e)))))))
 
 (defn release-file!
-  "Release one holder of a file lock and close its last channel."
+  "Release one holder of the file lock at `path`.
+
+  When it was the last holder, release the lock and close its channel."
   [path]
   (locking registry
     (when-let [{:keys [holders]
@@ -209,7 +211,9 @@
   [ms] (Thread/sleep (long ms)))
 
 (defn wait-for!
-  "Try to acquire a lock until it succeeds or the wait ends, and return the time spent."
+  "Call `acquire!` until it returns a lock or `wait-ms` passes.
+
+  Return a map with `:ms`, the time spent, and `:held`, the lock, when it got one."
   [acquire! wait-ms]
   (let [started (nano-time)
         until (+ started (* 1000000 wait-ms))]

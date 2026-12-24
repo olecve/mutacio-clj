@@ -541,6 +541,11 @@
     (is (= (str expected-usage "\n" @summary "\n") out))
     (is (str/starts-with? out "Usage: clojure -M:test:mutate"))
     (is (str/includes? out "-h, --help"))
+    (doseq [option ["--all-tests" "--apply" "--baseline-timeout" "--def" "--fresh" "--html" "--iterate" "--jobs"
+                    "--jvm-per-target" "--report" "--restore" "--show-test-output" "--since" "--src-dir" "--test"
+                    "--test-dir" "--test-regex" "--timeout" "--trust-coverage"]]
+      (is (str/includes? out option)
+          (str "the help lists " option)))
     (is (not (str/includes? out "Unknown option")))
     (is (= "" err))
     (is (= [] @calls))))

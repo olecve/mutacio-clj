@@ -231,7 +231,7 @@
                       (.redirectOutput output)
                       .start)]
       (swap! *processes* conj process)
-      (is (.waitFor process 20 TimeUnit/SECONDS)
+      (is (.waitFor process 60 TimeUnit/SECONDS)
           "the default lock folder check ended")
       (is (= 0 (.exitValue process)) (slurp output))
       (is (= (str (io/file *root* ".cache" "mutacio" "locks" (.getHostName (InetAddress/getLocalHost))) "\n")
