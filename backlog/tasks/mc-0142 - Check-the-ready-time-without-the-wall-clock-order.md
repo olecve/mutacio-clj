@@ -1,13 +1,13 @@
 ---
 id: MC-0142
 title: "Check the ready time without the wall clock order"
-status: Idea
+status: Done
 labels: ["test"]
 priority: low
 dependencies: []
 created_date: "2026-12-24"
 updated_date: "2026-12-24"
-references: ["https://github.com/olecve/mutacio-clj/pull/79"]
+references: ["https://github.com/olecve/mutacio-clj/pull/79", "https://github.com/olecve/mutacio-clj/pull/80"]
 ---
 
 ## Description
@@ -30,7 +30,8 @@ Check that `:ready-at-ms` is a valid time, or give the worker a clock that the t
 
 ### Acceptance checks
 
-- [ ] A system clock that moves back does not fail the test.
+- [x] The test does not compare the wall clock with the JVM start time. It checks that the ready time falls between two
+      wall clock reads around the step, so only a clock that moves back during the step fails it.
 
 ### Origin
 

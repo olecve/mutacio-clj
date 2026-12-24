@@ -1,13 +1,13 @@
 ---
 id: MC-0144
 title: "Say that the worker callback keeps the load deadline"
-status: Idea
+status: Done
 labels: ["docs"]
 priority: low
 dependencies: []
 created_date: "2026-12-24"
 updated_date: "2026-12-24"
-references: ["https://github.com/olecve/mutacio-clj/pull/79"]
+references: ["https://github.com/olecve/mutacio-clj/pull/79", "https://github.com/olecve/mutacio-clj/pull/80"]
 ---
 
 ## Description
@@ -30,7 +30,7 @@ Say in the docstring that `f` must keep to the remaining load time it gets.
 
 ### Acceptance checks
 
-- [ ] The docstring says who keeps the load deadline after the worker connects.
+- [x] The docstring says who keeps the load deadline after the worker connects.
 
 ### Origin
 

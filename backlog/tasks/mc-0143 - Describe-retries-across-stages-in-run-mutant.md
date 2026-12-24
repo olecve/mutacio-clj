@@ -1,13 +1,13 @@
 ---
 id: MC-0143
 title: "Describe retries across stages in run-mutant"
-status: Idea
+status: Done
 labels: ["docs"]
 priority: low
 dependencies: []
 created_date: "2026-12-24"
 updated_date: "2026-12-24"
-references: ["https://github.com/olecve/mutacio-clj/pull/79"]
+references: ["https://github.com/olecve/mutacio-clj/pull/79", "https://github.com/olecve/mutacio-clj/pull/80"]
 ---
 
 ## Description
@@ -30,7 +30,7 @@ Move the part about retries across stages to the docstring of `run-mutant`.
 
 ### Acceptance checks
 
-- [ ] Each docstring describes only the retry facts that its own function returns.
+- [x] Each docstring describes only the retry facts that its own function returns.
 
 ### Origin
 

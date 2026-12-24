@@ -1,13 +1,13 @@
 ---
 id: MC-0141
 title: "Check that the hung worker reached its hang"
-status: Idea
+status: Done
 labels: ["test"]
 priority: low
 dependencies: []
 created_date: "2026-12-24"
 updated_date: "2026-12-24"
-references: ["https://github.com/olecve/mutacio-clj/pull/79"]
+references: ["https://github.com/olecve/mutacio-clj/pull/79", "https://github.com/olecve/mutacio-clj/pull/80"]
 ---
 
 ## Description
@@ -29,7 +29,7 @@ Check that the worker's output has `worker hangs in load`.
 
 ### Acceptance checks
 
-- [ ] The test fails when the worker stalls before it loads the fixture.
+- [x] The test fails when the worker stalls before it loads the fixture.
 
 ### Origin
 
