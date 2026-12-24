@@ -529,7 +529,8 @@
   holds no outcome of the mutant, or is missing or no cache that [[open!]] would read, nothing
   is written."
   [{:keys [entry file write-whole]
-    :or {write-whole apply/write-whole}} {:keys [id place]}]
+    :or {write-whole apply/write-whole}}
+   {:keys [id place]}]
   (let [held? (fn [[result-id result]] (or (= id result-id) (= place (:place result))))
         on-disk (when-let [path @file]
                   (try (checked-entry path) (catch Exception _ nil)))]

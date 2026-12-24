@@ -242,7 +242,8 @@
         (doseq [w workers]
           (send! w :init {:targets targets
                           :test-nss test-nss
-                          :options (baseline-options options)} :worker-load-ms until)
+                          :options (baseline-options options)}
+                 :worker-load-ms until)
           (when (:advance! w)
             (await! w #(contains? (:loaded %) (get-in w [:identity :worker])) :worker-load-ms (deadline load-wait-ms) load-wait-ms nil)))
         (doseq [w workers :when (not (:advance! w))]
@@ -262,7 +263,8 @@
                             (run/time-stage! stages :state-ms #(swap! state (fn [s] (-> s (assoc :phase :running) (update :dispatched conj (:id job)) (assoc-in [:attempts (:id job)] 1)))))
                             (let [until (deadline job-wait-ms)]
                               (send! w :baseline-job {:job-id (:id job)
-                                                      :job job} :jobs-ms until)
+                                                      :job job}
+                                     :jobs-ms until)
                               (when (:advance! w)
                                 (await! w #(contains? (:records %) (:id job)) :jobs-ms (deadline job-wait-ms) job-wait-ms (:id job)))
                               (swap! active assoc (get-in w [:identity :worker]) {:job job
@@ -478,7 +480,8 @@
         cache-root (or cache-dir (some-> cache :file io/file .getParentFile))
         state (when (or cache-dir (:root cache))
                 (run/time-stage! stages :cache-key-ms #(reusable-baseline (or baseline-targets (keys targets)) test-nss {:cache-root cache-root
-                                                                                                                         :root (or (:root cache) guard-root ".")} options)))
+                                                                                                                         :root (or (:root cache) guard-root ".")}
+                                                                          options)))
         write-check (when-let [old (:old state)]
                       (run/time-stage! stages :write-check-ms #(let [started (System/nanoTime)]
                                                                  {:matches? (and (or (and (not fresh) (nil? baseline-command))
@@ -1223,7 +1226,8 @@
         files-changed-stop (get-in options [::handoff-functions :files-changed-stop] #'run/files-changed-stop)]
     (when-let [changed (some-> handoff-guard look)]
       (let [stop (files-changed-stop handoff-guard {:id handoff-mutant
-                                                    :stuck? true} changed)]
+                                                    :stuck? true}
+                                     changed)]
         (when cache-dir
           (let [forget! (get-in options [::handoff-functions :forget!] cache/forget!)]
             (forget! {:entry (atom {})

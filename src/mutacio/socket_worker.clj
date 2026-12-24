@@ -79,7 +79,8 @@
                          :load "loading namespaces"
                          :job "running tests"
                          :stop "acknowledging stop"
-                         :exit "exiting after its tests had finished"} phase (name phase))
+                         :exit "exiting after its tests had finished"}
+                        phase (name phase))
         hint (cond
                test-failed? "A test failed in a worker. Check the same tests with --jobs 1, then without --jobs."
                ended? "The process ended early. Check the log for an exception, an out-of-memory error or a forced exit."
@@ -89,7 +90,8 @@
                :else (get {:start "The worker did not start or authenticate. Check Java, its classpath and available resources."
                            :load "The worker did not load. Look for namespace initialization that waits or starts work."
                            :stop "The worker did not acknowledge stop. Look for a test or background thread still running."
-                           :exit "The worker did not exit. Look for a shutdown hook or a thread that is still running."} phase))
+                           :exit "The worker did not exit. Look for a shutdown hook or a thread that is still running."}
+                          phase))
         lines (when-not test-failed? (some-> tail str/split-lines))]
     (str "Worker " (:worker details) " failed while " phase-name "."
          (when (and limit-ms (not test-failed?)) (str " Waited " (:waited-ms details) " ms; limit " limit-ms " ms."))
@@ -309,7 +311,8 @@
                                                        :identity identity
                                                        :credentials credentials
                                                        :core-paths core-paths
-                                                       :command-wait-ms command-wait-ms} (remaining-ms @until)))
+                                                       :command-wait-ms command-wait-ms}
+                                             (remaining-ms @until)))
           (let [authenticated (accept-worker! server credentials @until stop-wait-ms stages socket connection)]
             (reset! result (f (assoc (context) :connection authenticated :load-deadline-ns @until) (remaining-ms @until))))))
       (catch Throwable e
