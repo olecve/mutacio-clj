@@ -259,6 +259,7 @@
           (is (<= @given-deadline (+ @started 30000000000))
               "the workers' load deadline comes from the load wait option")
           (is (< (/ (- (System/nanoTime) @started) 1e6) 10000))
+          (is (str/includes? (slurp (io/file root "cache/workers/1.log")) "worker hangs in load"))
           (is (empty? (filter #(str/starts-with? (.getName ^File %) ".baseline-") (file-seq (io/file root "cache")))))
           (finally
             (when (.isAlive ^Process other) (.destroyForcibly ^Process other))
