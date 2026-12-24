@@ -70,7 +70,10 @@ jobs:
         shell: bash
         run: |
           ./.cache/cljs-patrol --only comments,docstrings,idioms,layout,tests src test 2>&1 | tee .cache/cljs-patrol.log
-          ! grep -Eq "WARN: could not (parse|read folder)" .cache/cljs-patrol.log
+          # grep exits 1 when no line matches; 0 is a warning and 2 a failed read, so only 1 passes.
+          status=0
+          grep -Eq "WARN: could not (parse|read folder)" .cache/cljs-patrol.log || status=$?
+          test "$status" -eq 1
       - run: clojure -M:cljfmt check src test test-projects
       - run: clojure -M:clj-kondo --lint src test test-projects
       - run: clojure -M:test

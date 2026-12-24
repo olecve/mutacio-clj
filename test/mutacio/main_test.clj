@@ -541,11 +541,11 @@
     (is (= (str expected-usage "\n" @summary "\n") out))
     (is (str/starts-with? out "Usage: clojure -M:test:mutate"))
     (is (str/includes? out "-h, --help"))
-    (doseq [option ["--all-tests" "--apply" "--baseline-timeout" "--def" "--fresh" "--html" "--iterate" "--jobs"
-                    "--jvm-per-target" "--report" "--restore" "--show-test-output" "--since" "--src-dir" "--test"
-                    "--test-dir" "--test-regex" "--timeout" "--trust-coverage"]]
-      (is (str/includes? @summary option)
-          (str "the option summary lists " option)))
+    (is (= #{"--all-tests" "--apply" "--baseline-timeout" "--def" "--fresh" "--help" "--html" "--iterate" "--jobs"
+             "--jvm-per-target" "--report" "--restore" "--show-test-output" "--since" "--src-dir" "--test"
+             "--test-dir" "--test-regex" "--timeout" "--trust-coverage"}
+           (set (map second (re-seq #"(?m)^\s*(?:-\w, )?(--[a-z-]+)" @summary))))
+        "the option summary declares each long option once per line")
     (is (not (str/includes? out "Unknown option")))
     (is (= "" err))
     (is (= [] @calls))))
