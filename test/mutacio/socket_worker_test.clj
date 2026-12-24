@@ -25,7 +25,7 @@
    (fixtures/with-temp-dir
      (fn [root]
        (doseq [file (file-seq (io/file "test-projects" project)) :when (.isFile ^File file)]
-         (let [relative (str (.relativize (.toPath (io/file "test-projects" project)) (.toPath ^File file)))]
+         (let [relative (-> (io/file "test-projects" project) .toPath (.relativize (.toPath ^File file)) str)]
            (fixtures/write! root relative (change (slurp file)))))
        (let [jvm (@#'main/this-jvm) resource io/resource registry @(ns-resolve 'clojure.spec.alpha 'registry-ref) specs @registry instrumented @(ns-resolve 'clojure.spec.test.alpha 'instrumented-vars) wrappers @instrumented instrument-options @@#'run/instrument-options
              processes (atom []) start-process! socket-worker/start-process!]
@@ -73,7 +73,7 @@
         (is (= 2 (:baseline-worker-count result)))
         (is (= [1 2] (mapv :worker (:baseline-worker-times result))))
         (is (= 2 (count (:baseline-job-times result))))
-        (is (<= (reduce + 0 (map :accepted-ms (:baseline-job-times result))) (:ms result)))
+        (is (<= (->> result :baseline-job-times (map :accepted-ms) (reduce + 0)) (:ms result)))
         (doseq [worker (:baseline-worker-times result) k [:start-ms :load-ms :work-ms :idle-ms :stop-ms :duration-ms]]
           (is (nat-int? (get worker k))))))))
 
@@ -333,7 +333,7 @@
         (try
           (is (await-file (io/file root "worker.pid") 30000) (slurp (io/file root "parent.log")))
           (when (.isFile (io/file root "worker.pid"))
-            (reset! worker (.orElse (java.lang.ProcessHandle/of (parse-long (slurp (io/file root "worker.pid")))) nil))
+            (reset! worker (-> (slurp (io/file root "worker.pid")) parse-long java.lang.ProcessHandle/of (.orElse nil)))
             (is (some? @worker))
             (when suspend? (signal! "-STOP" @worker))
             (if force? (.destroyForcibly parent) (.destroy parent))

@@ -672,7 +672,7 @@
     (is (= [false false nil] (map :tests-run? (:mutants summary))))
     (is (= [0 1 nil] (map :ms (:mutants summary))))
     (is (= 3 (get-in summary [:totals :no-coverage])))
-    (is (= 1 (count (filter #{note} (str/split-lines (with-out-str (report/print-report summary {})))))))
+    (is (= 1 (->> (with-out-str (report/print-report summary {})) str/split-lines (filter #{note}) count)))
     (is (not (str/includes? (with-out-str (report/print-report summary {:defer-coverage-note? true})) note)))))
 
 (deftest coverage-only-results-stay-uncovered-when-a-cached-kill-reached-the-definition
@@ -912,7 +912,7 @@
         step-bytes (/ (bytes (vec steps)) 10000.0)]
     (is (= 100 (count (:steps trace))))
     (is (= 99 (count (:small-steps trace))))
-    (is (= 9900 (reduce + (map :count (vals (:small-steps trace))))))
+    (is (= 9900 (->> trace :small-steps vals (map :count) (reduce +))))
     (is (< 180 step-bytes 350))
     (is (< (bytes trace) 50000))))
 

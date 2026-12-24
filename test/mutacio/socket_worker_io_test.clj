@@ -235,7 +235,7 @@
              #'transport/socket-transport
              (fn [s lost! stop-ms check!]
                (is (identical? socket s)) (is (= 20 stop-ms)) (is (nil? (lost!)))
-               (let [bootstrap (transport/decode (str (.toString stdin "UTF-8")))
+               (let [bootstrap (-> stdin (.toString "UTF-8") str transport/decode)
                      hello (assoc (:credentials bootstrap) :type :hello)]
                  (is (= hello (check! hello)))
                  (reify transport/Transport
@@ -826,7 +826,7 @@
         (is (str/includes? message text)))
       (is (str/includes? message "Last log lines:\nline 10\n"))
       (is (str/ends-with? message "line 19"))
-      (is (= 10 (count (str/split-lines (last (str/split message #"Last log lines:\n"))))))
+      (is (= 10 (-> message (str/split #"Last log lines:\n") last str/split-lines count)))
       (is (true? (:original (ex-data failure)))))))
 
 (deftest unknown-progress-is-omitted-and-an-existing-worker-failure-is-preserved
@@ -1018,7 +1018,7 @@
         failure (socket-worker/worker-failure {:identity {:worker 1}
                                                :log "1.log"
                                                :tail (atom text)} (ex-info "failure" {}))
-        lines (str/split-lines (last (str/split (ex-message failure) #"Last log lines:\n")))]
+        lines (-> (ex-message failure) (str/split #"Last log lines:\n") last str/split-lines)]
     (is (= 10 (count lines)))
     (is (str/starts-with? (first lines) "2:"))
     (is (every? #(= 200 (count %)) lines))

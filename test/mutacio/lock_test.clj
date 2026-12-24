@@ -335,7 +335,7 @@
         parent (spawn "parent" control)]
     (try
       (await-file (io/file control "ready"))
-      (let [child (.get (ProcessHandle/of (parse-long (slurp (io/file control "child.pid")))))]
+      (let [child (-> (slurp (io/file control "child.pid")) parse-long ProcessHandle/of .get)]
         (try
           (.destroyForcibly parent)
           (is (.waitFor parent 20 TimeUnit/SECONDS))

@@ -34,7 +34,7 @@ clojure -M:test                                     # the tests
 clojure -M:cljfmt check src test test-projects      # formatting; fix with: clojure -M:cljfmt fix src test test-projects
 clojure -M:clj-kondo --lint src test test-projects  # lint
 npm exec --yes prettier@3.9.9 -- --check "**/*.md"  # markdown, printWidth 120, proseWrap always
-~/.cache/cljs-patrol/cljs-patrol-$(cat .cljs-patrol-version)-macos-aarch64 --only comments,docstrings src test  # cljs-patrol
+~/.cache/cljs-patrol/cljs-patrol-$(cat .cljs-patrol-version)-macos-aarch64 --only comments,docstrings,idioms src test  # cljs-patrol
 ```
 
 The test projects follow the same formatting and lint as our own code. They share namespace names, such as

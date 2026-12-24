@@ -1,3 +1,5 @@
 {:experimental-clj true
  :rules {:comments/* :error
-         :docstrings/* :error}}
+         :docstrings/* :error
+         :idioms/* :error
+         :idioms/short-thread :off}}

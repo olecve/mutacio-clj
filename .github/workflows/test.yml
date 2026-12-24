@@ -65,7 +65,7 @@ jobs:
           chmod +x .cache/cljs-patrol
 
       # The groups in --only are the ones .cljs-patrol/config.edn turns on.
-      - run: ./.cache/cljs-patrol --only comments,docstrings src test
+      - run: ./.cache/cljs-patrol --only comments,docstrings,idioms src test
       - run: clojure -M:cljfmt check src test test-projects
       - run: clojure -M:clj-kondo --lint src test test-projects
       - run: clojure -M:test

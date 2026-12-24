@@ -29,7 +29,7 @@
     (let [replies (repeatedly 4 #(transport/receive! main 1))]
       (is (= [:loaded :job-started :job-completed :stopped] (mapv :type replies)))
       (is (every? #(= identity (select-keys % transport/identity-keys)) replies))
-      (is (= (record) (dissoc (:record (nth replies 2)) :baseline-trace))))
+      (is (= (record) (-> replies (nth 2) :record (dissoc :baseline-trace)))))
     (is (= 2 @recording))
     (is (= [[{} assigned options]] @calls))))
 
@@ -138,7 +138,7 @@
                                                                :job job})))
     (let [replies (repeatedly 4 #(transport/receive! main 1))]
       (is (= [:job-started :job-retrying :job-retrying :job-completed] (mapv :type replies)))
-      (is (= [2 3] (mapv :attempt (take 2 (rest replies)))))
+      (is (= [2 3] (->> replies rest (take 2) (mapv :attempt))))
       (is (every? #(= 0 (:job-id %)) replies))
       (is (string? (get-in (last replies) [:record :note]))))))
 

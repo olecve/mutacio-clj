@@ -244,7 +244,7 @@
           (let [key (cache/sources-hash root ["docs"])]
             (spit target "new")
             (is (not= key (cache/sources-hash root ["docs"])))))
-        (with-redefs [cache/source-roots [(str (.relativize (.toPath (.getCanonicalFile (io/file "."))) (.toPath docs)))]]
+        (with-redefs [cache/source-roots [(-> (io/file ".") .getCanonicalFile .toPath (.relativize (.toPath docs)) str)]]
           (let [state (output/prepare! '[a] {:report (str link)})
                 options {:report (str link)
                          :report-state state}]
