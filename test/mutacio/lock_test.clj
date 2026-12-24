@@ -218,13 +218,23 @@
       (is (thrown-with-msg? Exception #"Another mutacio run" (main/mutate-in-children {} '[missing] [] {}))))))
 
 (deftest default-lock-folder-separates-hosts
-  (let [previous (System/getProperty "user.home")]
-    (System/clearProperty "mutacio.lock-dir")
-    (System/setProperty "user.home" (str *root*))
-    (try
-      (when-not (System/getenv "MUTACIO_LOCK_DIR")
-        (is (= (io/file *root* ".cache" "mutacio" "locks" (.getHostName (InetAddress/getLocalHost))) (lock/lock-dir))))
-      (finally (System/setProperty "user.home" previous)))))
+  (let [output (io/file *root* "default-lock-dir.out")
+        builder (ProcessBuilder.
+                 ^java.util.List [(str (io/file (System/getProperty "java.home") "bin" "java"))
+                                  (str "-Duser.home=" *root*)
+                                  "-cp" (main/absolute-classpath (System/getProperty "java.class.path"))
+                                  "clojure.main" "-e"
+                                  "(require '[mutacio.lock :as lock]) (println (str (lock/lock-dir)))"])]
+    (.remove (.environment builder) "MUTACIO_LOCK_DIR")
+    (let [process (-> builder main/without-option-variables
+                      (.redirectErrorStream true)
+                      (.redirectOutput output)
+                      .start)]
+      (swap! *processes* conj process)
+      (is (.waitFor process 20 TimeUnit/SECONDS) "the default lock folder check ended")
+      (is (= 0 (.exitValue process)) (slurp output))
+      (is (= (str (io/file *root* ".cache" "mutacio" "locks" (.getHostName (InetAddress/getLocalHost))) "\n")
+             (slurp output))))))
 
 (deftest property-selects-the-complete-lock-folder
   (is (= (io/file *root* "locks") (lock/lock-dir)))

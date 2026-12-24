@@ -332,24 +332,25 @@
             worker (atom nil)]
         (try
           (is (await-file (io/file root "worker.pid") 30000) (slurp (io/file root "parent.log")))
-          (when (.isFile (io/file root "worker.pid"))
-            (reset! worker (-> (slurp (io/file root "worker.pid")) parse-long java.lang.ProcessHandle/of (.orElse nil)))
-            (is (some? @worker))
-            (when suspend? (signal! "-STOP" @worker))
-            (if force? (.destroyForcibly parent) (.destroy parent))
-            (is (.waitFor parent 2000 TimeUnit/MILLISECONDS))
-            (when (and suspend? @worker)
-              (with-redefs [lock/lock-dir (constantly (io/file root "locks"))]
-                (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Another mutacio run uses this folder"
-                                      (lock/with-folder (lock/project-folder) nil identity))))
-              (signal! "-CONT" @worker))
-            (when @worker
-              (let [until (socket-worker/deadline 2000)]
-                (while (and (.isAlive ^java.lang.ProcessHandle @worker) (pos? (socket-worker/remaining-ms until))) (Thread/sleep 10)))
-              (is (not (.isAlive ^java.lang.ProcessHandle @worker)))
-              (when suspend?
-                (with-redefs [lock/lock-dir (constantly (io/file root "locks"))]
-                  (is (= :available (lock/with-folder (lock/project-folder) nil (constantly :available))))))))
+          (reset! worker (-> (slurp (io/file root "worker.pid")) parse-long java.lang.ProcessHandle/of (.orElse nil)))
+          (is (some? @worker))
+          (when suspend? (signal! "-STOP" @worker))
+          (if force? (.destroyForcibly parent) (.destroy parent))
+          (is (.waitFor parent 2000 TimeUnit/MILLISECONDS))
+          (let [failure (when suspend?
+                          (with-redefs [lock/lock-dir (constantly (io/file root "locks"))]
+                            (try (lock/with-folder (lock/project-folder) nil identity)
+                                 nil
+                                 (catch clojure.lang.ExceptionInfo e e))))]
+            (is (= (boolean suspend?) (instance? clojure.lang.ExceptionInfo failure)))
+            (is (= (boolean suspend?)
+                   (boolean (some-> failure ex-message (str/includes? "Another mutacio run uses this folder"))))))
+          (when suspend? (signal! "-CONT" @worker))
+          (let [until (socket-worker/deadline 2000)]
+            (while (and (.isAlive ^java.lang.ProcessHandle @worker) (pos? (socket-worker/remaining-ms until))) (Thread/sleep 10)))
+          (is (not (.isAlive ^java.lang.ProcessHandle @worker)))
+          (with-redefs [lock/lock-dir (constantly (io/file root "locks"))]
+            (is (= :available (lock/with-folder (lock/project-folder) nil (constantly :available)))))
           (finally
             (when (.isAlive parent) (.destroyForcibly parent))
             (is (.waitFor parent 1000 TimeUnit/MILLISECONDS))
@@ -450,8 +451,9 @@
                             (when (and (= slot 2) (= failure-phase :stop)) (throw (ex-info "stop failed" {})))
                             (assoc-in result [:baseline-stages :worker-shutdown-ms] 0))
                           (catch Exception e
+                            (is (or (not= failure-phase :work) (empty? @stops))
+                                "A work failure reaches the dump before any worker is stopped.")
                             (when (= failure-phase :work)
-                              (is (empty? @stops))
                               (swap! events conj [:dump slot]))
                             (throw e))
                           (finally (swap! events conj [:ended slot])))))]
@@ -497,7 +499,7 @@
         (is (nat-int? (get-in result [:baseline-stages :worker-shutdown-ms])))))))
 
 (deftest pool-start-work-and-stop-failures-end-every-owned-scope
-  (doseq [phase [:start :work :stop]]
+  (doseq [[phase expected-stops] [[:start #{1 2}] [:work #{}] [:stop #{}]]]
     (with-fake-pool phase
       (fn [invoke! {:keys [events stops threads]}]
         (is (thrown-with-msg? clojure.lang.ExceptionInfo (re-pattern (str (name phase) " failed"))
@@ -505,15 +507,17 @@
                                          (when (= phase :work) (throw (ex-info "work failed" {})))
                                          {:baseline-stages {}}))))
         (is (= #{[:ended 1] [:ended 2]} (set (filter #(= :ended (first %)) @events))))
-        (is (= (if (= phase :start) #{1 2} #{}) (set @stops)))
+        (is (= expected-stops (set @stops)))
         (is (not-any? #(.isAlive ^Thread %) @threads))))))
 
 (deftest pool-starts-every-slot-with-no-cores-or-with-one-core-per-slot
-  (doseq [paths [[] ["a" "b"]]]
+  (doseq [[paths expected-starts]
+          [[[] #{[:start 1 []] [:start 2 []]}]
+           [["a" "b"] #{[:start 1 ["a"]] [:start 2 ["b"]]}]]]
     (with-fake-pool paths
       (fn [invoke! {:keys [events]}]
         (invoke! (constantly {:baseline-stages {}}))
-        (is (= (if (empty? paths) #{[:start 1 []] [:start 2 []]} #{[:start 1 ["a"]] [:start 2 ["b"]]})
+        (is (= expected-starts
                (set (filter #(= :start (first %)) @events))))))))
 
 (deftest pool-startup-wait-is-bounded-and-cancels-pending-starts
@@ -708,7 +712,11 @@
               (is (str/includes? (ex-message failure) "job missing"))
               (is (= :job (get-in (ex-data failure) [:baseline-worker-failure :phase])))
               (is (= 'app-test/final (get-in (ex-data failure) [:baseline-worker-failure :last-test])))))
-          (finally (when-let [^Thread scope @thread] (.join scope 500) (is (not (.isAlive scope))))))))))
+          (finally
+            (let [^Thread scope @thread]
+              (is (some? scope))
+              (when scope (.join scope 500))
+              (is (not (some-> scope .isAlive))))))))))
 
 (deftest fake-pool-logs-use-a-private-directory-and-leave-no-files
   (let [directories (atom [])]

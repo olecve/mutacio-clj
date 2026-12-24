@@ -283,8 +283,12 @@
                         run/baseline (fn [& _]
                                        (let [result (run/run-tests '[mutacio.fixtures.target-test] 1000)]
                                          (try (is (= :passed (:outcome result)))
-                                              (finally (when-let [^Thread thread (:thread result)]
-                                                         (.interrupt thread) (.join thread 1000) (is (not (.isAlive thread)))))))
+                                              (finally
+                                                (let [^Thread thread (:thread result)]
+                                                  (when thread
+                                                    (.interrupt thread)
+                                                    (.join thread 1000))
+                                                  (is (not (some-> thread .isAlive)))))))
                                        (record))]
             (worker/step {:phase :ready-for-baseline-job
                           :identity identity

@@ -137,7 +137,11 @@
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Missing baseline worker hello" (socket-worker/authenticate! parent credentials 20)))))
 
 (deftest accept-bounds-both-socket-and-authentication-waits
-  (doseq [remaining [0 1 17 2000]]
+  (doseq [[remaining expected-result expected-waits connected?]
+          [[0 {:failure "Baseline worker authentication timed out."} [] false]
+           [1 {:value :authenticated} [[:accept 1] [:auth 1]] true]
+           [17 {:value :authenticated} [[:accept 17] [:auth 17]] true]
+           [2000 {:value :authenticated} [[:accept 2000] [:auth 1000]] true]]]
     (let [waits (atom []) socket (proxy [Socket] []) connection (atom nil) selected (atom nil)
           server (proxy [ServerSocket] []
                    (setSoTimeout [ms] (swap! waits conj [:accept ms]))
@@ -152,14 +156,12 @@
                       socket-worker/authenticate! (fn [c credentials ms]
                                                     (is (identical? raw c)) (is (= {} credentials))
                                                     (swap! waits conj [:auth ms]) :authenticated)]
-          (if (zero? remaining)
-            (is (thrown-with-msg? clojure.lang.ExceptionInfo #"timed out"
-                                  (@#'socket-worker/accept-worker! server {} 123 23 (atom {}) selected connection)))
-            (do
-              (is (= :authenticated (@#'socket-worker/accept-worker! server {} 123 23 (atom {}) selected connection)))
-              (is (identical? raw @connection))
-              (is (identical? socket @selected)))))
-        (is (= (if (zero? remaining) [] [[:accept remaining] [:auth (min 1000 remaining)]]) @waits))
+          (is (= expected-result
+                 (try {:value (@#'socket-worker/accept-worker! server {} 123 23 (atom {}) selected connection)}
+                      (catch clojure.lang.ExceptionInfo e {:failure (ex-message e)}))))
+          (is (= connected? (identical? raw @connection)))
+          (is (= connected? (identical? socket @selected))))
+        (is (= expected-waits @waits))
         (finally (.close socket) (.close server))))))
 
 (defn- fake-process [{:keys [output alive code timed-exit? clock]
@@ -337,15 +339,16 @@
       (is @server-closed?) (is (empty? @dump-calls)) (is (= [:add :remove] (mapv first @hooks))))))
 
 (deftest successful-reply-with-nonzero-or-hung-exit-is-still-a-failure
-  (doseq [[config expected] [[{:timed-exit? true
-                               :code 3} #"exited with code 3"]
-                             [{} #"did not exit during shutdown"]]]
+  (doseq [[config expected expected-cleanups]
+          [[{:timed-exit? true
+             :code 3} #"exited with code 3" 0]
+           [{} #"did not exit during shutdown" 1]]]
     (with-fake-worker config
       (fn [{:keys [invoke! alive? hooks dump-calls socket-closed? connection-closed? destroyed]}]
         (is (thrown-with-msg? clojure.lang.ExceptionInfo expected (invoke! (fn [& _] {:baseline-stages {}}))))
         (is (false? @alive?)) (is @socket-closed?) (is @connection-closed?)
-        (is (= (if (:timed-exit? config) 0 1) @destroyed))
-        (is (= (if (:timed-exit? config) 0 1) (count @dump-calls))) (is (= [:add :remove] (mapv first @hooks)))))))
+        (is (= expected-cleanups @destroyed))
+        (is (= expected-cleanups (count @dump-calls))) (is (= [:add :remove] (mapv first @hooks)))))))
 
 (deftest shutdown-hook-ends-the-owned-process-and-cleanup-survives-process-errors
   (with-fake-worker {}
@@ -360,7 +363,7 @@
       (is @socket-closed?) (is @connection-closed?) (is (= [:add :remove] (mapv first @hooks))))))
 
 (deftest thread-dumps-bound-the-attach-process-and-remove-its-file
-  (doseq [timed-exit? [true false]]
+  (doseq [[timed-exit? expected-destroyed] [[true 0] [false 1]]]
     (fixtures/with-temp-dir
       (fn [root]
         (let [{worker :process} (fake-process {})
@@ -376,7 +379,7 @@
             (is (.redirectErrorStream ^ProcessBuilder @builder))
             (is (= (java.lang.ProcessBuilder$Redirect/appendTo log) (.redirectOutput ^ProcessBuilder @builder)))
             (is (= [[17 TimeUnit/MILLISECONDS] [17 TimeUnit/MILLISECONDS]] @waits))
-            (is (= (if timed-exit? 0 1) @destroyed))
+            (is (= expected-destroyed @destroyed))
             (is (not (.exists attach-file)))
             (finally (finish!)))))))
   (fixtures/with-temp-dir
@@ -422,7 +425,8 @@
       (is (= [:output :input] @closed)) (is (zero? @reads)) (is (zero? @flushed)) (is (= "previous" @tail)))))
 
 (deftest output-copier-handles-short-reads-eof-and-io-errors
-  (doseq [n [0 -1 :error 1]]
+  (doseq [[n expected-flushed expected-tail]
+          [[0 0 ""] [-1 0 ""] [:error 0 ""] [1 1 "x"]]]
     (let [flushed (atom 0) closed (atom []) tail (atom "") open? (atom true)
           input (proxy [ByteArrayInputStream] [(byte-array 1 (byte 120))]
                   (available [] 1)
@@ -438,8 +442,8 @@
       (with-redefs [io/output-stream (fn [& _] output)]
         (copy-output! process "unused" tail open?))
       (is (= [:output :input] @closed))
-      (is (= (if (= n 1) 1 0) @flushed))
-      (is (= (if (= n 1) "x" "") @tail)))))
+      (is (= expected-flushed @flushed))
+      (is (= expected-tail @tail)))))
 
 (defn- run-private-worker [properties ack f]
   (let [identity {:run-id "run"
@@ -487,9 +491,10 @@
            :waits waits}))))
 
 (deftest worker-main-authenticates-joins-liveness-serves-and-closes-in-this-jvm
-  (doseq [properties [{}
-                      {:wait-ms "17"
-                       :folder-lock "{:owner \"inherited\"}"}]]
+  (doseq [[properties expected-wait expected-lock]
+          [[{} 300000 nil]
+           [{:wait-ms "17"
+             :folder-lock "{:owner \"inherited\"}"} 17 {:owner "inherited"}]]]
     (run-private-worker properties {:type :authenticated}
                         (fn [run! {:keys [sent credentials identity closed connects lock-calls lost waits]}]
                           (let [lines (atom [])]
@@ -504,10 +509,10 @@
                                                                                            :resource-waits {:core-wait-ms 5
                                                                                                             :machine-wait-ms 4}}))] @sent))
                           (is (= [:connection :socket] @closed))
-                          (is (= [["127.0.0.1" 4321 (if (empty? properties) 300000 17)]] @connects))
-                          (is (= [[(lock/project-folder) (when (:folder-lock properties) {:owner "inherited"}) true]] @lock-calls))
+                          (is (= [["127.0.0.1" 4321 expected-wait]] @connects))
+                          (is (= [[(lock/project-folder) expected-lock true]] @lock-calls))
                           (is (= 1 @lost))
-                          (is (= [(if (empty? properties) 300000 17) 23] @waits))))))
+                          (is (= [expected-wait 23] @waits))))))
 
 (deftest worker-main-refuses-wrong-acknowledgments-before-serving
   (doseq [[ack expected] [[{:type :loaded} #"Missing authentication acknowledgment"]
@@ -845,7 +850,7 @@
     (is (identical? failure (socket-worker/worker-failure {} failure)))))
 
 (deftest live-failures-dump-before-kill-including-a-jvm-that-acknowledged-stop
-  (doseq [phase [:start :load :job :stop :exit]]
+  (doseq [[phase expected-limit] [[:start 41] [:load 41] [:job 41] [:stop 41] [:exit 10]]]
     (with-fake-worker {}
       (fn [{:keys [invoke! destroyed alive? root]}]
         (let [events (atom [])
@@ -861,7 +866,7 @@
                               nil (catch clojure.lang.ExceptionInfo e e)))]
           (is (= [:dump] @events)) (is (= 1 @destroyed)) (is (false? @alive?))
           (is (= phase (get-in (ex-data failure) [:baseline-worker-failure :phase])))
-          (is (= (if (= phase :exit) 10 41) (get-in (ex-data failure) [:baseline-worker-failure :limit-ms])))
+          (is (= expected-limit (get-in (ex-data failure) [:baseline-worker-failure :limit-ms])))
           (is (str/includes? (slurp (io/file root "workers/2.log")) "THREAD DUMP SECRET"))
           (is (not (str/includes? (ex-message failure) "THREAD DUMP SECRET"))))))))
 
@@ -1170,7 +1175,10 @@
                (is (not (contains? (ex-data failure) :baseline-worker-failure)))))
           (finally
             (.countDown release)
-            (when-let [^Thread scope @thread] (.join scope 1000) (is (not (.isAlive scope))))))))))
+            (let [^Thread scope @thread]
+              (is (some? scope))
+              (when scope (.join scope 1000))
+              (is (not (some-> scope .isAlive))))))))))
 
 (deftest lifecycle-boundaries-discard-recovered-timeout-diagnostics
   (doseq [[event last-test] [["test started app-test/new" 'app-test/new]
@@ -1310,7 +1318,10 @@
                (is (not (.isAlive ^Thread @scope)))))
           (finally
             (.countDown release)
-            (when-let [^Thread thread @scope] (.join thread 1000) (is (not (.isAlive thread))))))))))
+            (let [^Thread thread @scope]
+              (is (some? thread))
+              (when thread (.join thread 1000))
+              (is (not (some-> thread .isAlive))))))))))
 
 (deftest worker-times-select-only-the-report-of-the-current-slot
   (let [times (@#'socket-worker/worker-times {:worker 2}
