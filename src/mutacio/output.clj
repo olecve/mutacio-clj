@@ -77,7 +77,7 @@
 
 (defn- inside? [file tree]
   (or (.startsWith (absolute-path file) (absolute-path tree))
-      (.startsWith (absolute-path (canonical file)) (absolute-path (canonical tree)))))
+      (-> file canonical absolute-path (.startsWith (absolute-path (canonical tree))))))
 
 (defn- classpath-trees
   "Include missing classpath folders because an output write can create a new cache input."
@@ -106,7 +106,7 @@
                                      (when-not combined (keep #(target-path report % ".edn" one?) targets))
                                      (keep #(target-path html % ".html" one?) targets))))
         paths (into {} (map #(vector (str %) (canonical %))) files)
-        ignored (vec (distinct (mapcat #(concat [(canonical %) (temporary %)] (missing-folders %)) (vals paths))))
+        ignored (->> paths vals (mapcat #(concat [(canonical %) (temporary %)] (missing-folders %))) distinct vec)
         deferred (into #{} (comp (filter #(hashed? % report-root report-classpath)) (map canonical)) files)]
     (doseq [file (vals paths)
             path [file (temporary file)]]

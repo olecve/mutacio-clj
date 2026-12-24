@@ -29,9 +29,11 @@
       (swap! tests
              (fn [observed]
                {:test-count (+ (:test-count observed 0) (or test-count (count test-ms)))
-                :slowest-test (reduce slower (:slowest-test observed)
-                                      (map (fn [[test ms]] {:test test
-                                                            :ms ms}) (sort-by (comp str key) test-ms)))})))))
+                :slowest-test (->> test-ms
+                                   (sort-by (comp str key))
+                                   (map (fn [[test ms]] {:test test
+                                                         :ms ms}))
+                                   (reduce slower (:slowest-test observed)))})))))
 
 (defn observe-tests!
   "Add a test run's observations to the current step."

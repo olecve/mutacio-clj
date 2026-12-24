@@ -49,7 +49,7 @@
   the definition, the line, the column and the swap. An id that no mutant of `source` has stops
   the run with a setup error."
   [source ids]
-  (let [by-id (into {} (map (juxt :id identity)) (cache/with-ids (:selected (forms/scope source {}))))]
+  (let [by-id (->> (forms/scope source {}) :selected cache/with-ids (into {} (map (juxt :id identity))))]
     (mapv #(or (by-id %)
                (throw (error/setup-error (str "No mutant " % " in the source."))))
           ids)))
@@ -117,7 +117,7 @@
                          (do (when-not (= :loading (:phase state)) (throw (error/setup-error "Unexpected baseline load reply.")))
                              (when failure (throw (error/setup-error (str "Baseline worker " worker " failed to load: " failure))))
                              (let [state (-> state (update :loaded conj worker) (update-in [:worker-times worker] merge (select-keys reply [:load-ms :started-at-ms :ready-at-ms])))]
-                               (cond-> state (= (set (keys (:workers state))) (:loaded state)) (assoc :phase :loaded)))))
+                               (cond-> state (= (-> state :workers keys set) (:loaded state)) (assoc :phase :loaded)))))
       (= :stopped type) (if (= :stopping (:phase state)) (-> state (update :stopped conj worker) (update-in [:worker-times worker] merge (select-keys reply [:transport-times :lock-ms :resource-waits]))) (throw (error/setup-error "Unexpected baseline stop reply.")))
       (contains? #{:job-started :job-retrying :job-completed} type)
       (cond
@@ -133,11 +133,11 @@
                                                    " (worker " worker ", generation " generation ")")
                                               (merge (select-keys reply [:baseline-failure-kind :baseline-failed-test :baseline-timeout-frame])
                                                      {::error/setup true
-                                                      :baseline-job-times (baseline-job-traces (conj (vec (vals (:records state))) reply))
+                                                      :baseline-job-times (-> state :records vals vec (conj reply) baseline-job-traces)
                                                       :baseline-stages (:baseline-stages reply)
                                                       :baseline-failed-work-ms (:work-ms reply)}))))
                 (let [state (assoc-in state [:records job-id] reply)]
-                  (cond-> state (= (set (map :id (:jobs state))) (set (keys (:records state)))) (assoc :phase :ready-to-merge)))))
+                  (cond-> state (= (->> state :jobs (map :id) set) (-> state :records keys set)) (assoc :phase :ready-to-merge)))))
       :else (throw (error/setup-error "Unexpected reply in baseline coordinator.")))))
 
 (defn- baseline-options [options]
@@ -302,9 +302,9 @@
       (catch Exception e
         (reset! failed? true)
         (throw (ex-info (str (ex-message e) " Baseline phase: " (name (:phase @state))
-                             "; pending jobs: " (pr-str (remove (set (keys (:records @state))) (:dispatched @state))) ".")
+                             "; pending jobs: " (pr-str (remove (-> @state :records keys set) (:dispatched @state))) ".")
                         (assoc (ex-data e)
-                               :baseline-job-times (or (:baseline-job-times (ex-data e)) (baseline-job-traces (vals (:records @state))))
+                               :baseline-job-times (or (:baseline-job-times (ex-data e)) (-> @state :records vals baseline-job-traces))
                                :baseline-worker-times (mapv (fn [identity] (merge identity (get-in @state [:worker-times (:worker identity)]))) identities)
                                :baseline-failed-work-ms (long (get @stages :jobs-ms 0))) e)))
       (finally
@@ -390,8 +390,11 @@
 (defn- baseline-worker-count
   "Limit workers to the number of fixture-aware units in the loaded inventory."
   [test-nss requested]
-  (min requested (reduce + 0 (map (fn [{:keys [tests whole?]}]
-                                    (if whole? 1 (count tests))) (run/test-inventory test-nss)))))
+  (min requested (->> test-nss
+                      run/test-inventory
+                      (map (fn [{:keys [tests whole?]}]
+                             (if whole? 1 (count tests))))
+                      (reduce + 0))))
 
 (defn- worker-limits [options]
   {:cache-dir (:cache-dir options)
@@ -1263,7 +1266,7 @@
           (do
             (println (str "The mutant at " (:stuck-mutant summary) " is stuck. Its loop counts as caught."
                           " Going on in a new JVM with "
-                          (counted (reduce + 0 (map :mutants (:unreached summary))) "mutant") " left."))
+                          (counted (->> summary :unreached (map :mutants) (reduce + 0)) "mutant") " left."))
             (recur (update (mutate-in-child jvm target test-nss (dissoc options :fresh) one-target?) :jvms (fn [entries] (mapv #(assoc % :start :stuck-mutant) entries)))
                    (conj restarts (:stuck-mutant summary))
                    jvms
@@ -1463,7 +1466,7 @@
   Return `:targets` as namespace symbols and `:defs-by-target` as their definition names.
   A plain namespace selects all its definitions, so its entry is nil."
   [targets]
-  {:targets (vec (distinct (map target-namespace targets)))
+  {:targets (->> targets (map target-namespace) distinct vec)
    :defs-by-target (into {} (map (fn [[target names]]
                                    [target (when (every? namespace names) (mapv name names))]))
                          (group-by target-namespace targets))})
@@ -1472,7 +1475,7 @@
   "Return what is wrong with the parsed command-line `options` and `targets`, each as a sentence; none means it can run."
   [options targets]
   (let [editing? (or (:apply options) (:restore options))
-        target-count (count (distinct (map target-namespace targets)))
+        target-count (->> targets (map target-namespace) distinct count)
         test-search? (or (seq (:test-dir options)) (:test-regex options))
         run-option? (or (seq (:test options))
                         test-search?

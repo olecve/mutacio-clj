@@ -103,7 +103,7 @@
          (when (and live? (not test-failed?)) " (thread dump requested before termination)")
          "\n" reason
          (when (some (complement str/blank?) lines)
-           (str "\nLast log lines:\n" (str/join "\n" (map short-log-line (take-last 10 lines))))))))
+           (str "\nLast log lines:\n" (->> lines (take-last 10) (map short-log-line) (str/join "\n")))))))
 
 (defn worker-failure
   "Describe a failed worker with its last known progress and private output tail."
@@ -392,7 +392,7 @@
 (defn- worker-times [identity result elapsed start-ms]
   (let [stages (:baseline-stages result)
         reported (some #(when (= (:worker identity) (:worker %)) %) (:baseline-worker-times result))
-        work-ms (reduce + 0 (map :work-ms (filter #(= (:worker identity) (:worker %)) (:baseline-job-times result))))
+        work-ms (->> result :baseline-job-times (filter #(= (:worker identity) (:worker %))) (map :work-ms) (reduce + 0))
         stop-ms (+ (:stop-ms reported 0) (:worker-shutdown-ms stages 0))
         load-ms (:load-ms reported 0)]
     (merge identity reported {:start-ms start-ms
@@ -467,7 +467,7 @@
       (catch Throwable e
         (begin-cleanup!)
         (deliver release {:failure e})
-        (let [missing (first (sort (remove @ready-slots (keys @contexts))))
+        (let [missing (->> @contexts keys (remove @ready-slots) sort first)
               slot (or (get-in (ex-data e) [:baseline-worker-failure :worker]) missing)
               context (when-let [context (get @contexts slot)] (context))
               failure (if context (worker-failure context e) e)]
@@ -487,7 +487,7 @@
                               (let [slot (get-in (ex-data failure) [:baseline-worker-failure :worker])
                                     context (when-let [context (get @contexts slot)] (context))
                                     failure (if context (refresh-failure context failure) failure)
-                                    times (vec (sort-by :worker (mapcat (fn [failure] (:baseline-worker-times (ex-data failure))) @failures)))]
+                                    times (->> @failures (mapcat (fn [failure] (:baseline-worker-times (ex-data failure)))) (sort-by :worker) vec)]
                                 (reset! pool-failure (ex-info (ex-message failure) (cond-> (ex-data failure) (seq times) (assoc :baseline-worker-times times)) failure))))
                             (when (some (fn [thread] (.isAlive ^Thread thread)) @threads)
                               (swap! control dissoc :diagnosing-worker)

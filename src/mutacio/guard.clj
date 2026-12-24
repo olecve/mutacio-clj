@@ -167,7 +167,7 @@
   "Return true when every folder that the baseline created is still a folder, without following links."
   [root folders]
   (try
-    (every? #(some-> (file-attributes (.resolve (root-path root) ^String %)) .isDirectory) folders)
+    (every? #(some-> (-> root root-path (.resolve ^String %) file-attributes) .isDirectory) folders)
     (catch FileSystemException _ false)))
 
 (defn changes

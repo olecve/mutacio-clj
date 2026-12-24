@@ -163,7 +163,7 @@
   (and (map? job) (vector? test-nss) (every? symbol? test-nss)
        (case type
          :namespaces (and (vector? namespaces) (every? (set test-nss) namespaces))
-         :tests (and (vector? tests) (every? qualified-symbol? tests) (every? (set test-nss) (map (comp symbol namespace) tests)) (<= (count (set (map namespace tests))) 1))
+         :tests (and (vector? tests) (every? qualified-symbol? tests) (every? (set test-nss) (map (comp symbol namespace) tests)) (<= (->> tests (map namespace) set count) 1))
          :batch (and (vector? jobs) (every? #(and (job? %) (= test-nss (:test-nss %))) jobs))
          false)))
 

@@ -55,8 +55,8 @@
 
 (defn- job-test-count [job]
   (case (:type job)
-    :batch (reduce + 0 (map job-test-count (:jobs job)))
-    :namespaces (count (run/test-vars-of (:namespaces job)))
+    :batch (->> job :jobs (map job-test-count) (reduce + 0))
+    :namespaces (-> job :namespaces run/test-vars-of count)
     :tests (count (:tests job))))
 
 (defn step

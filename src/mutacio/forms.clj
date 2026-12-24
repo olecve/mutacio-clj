@@ -159,7 +159,7 @@
   reads, a splicing one each form of it."
   [loc]
   (case (z/tag loc)
-    :meta (map #(assoc % :wrapper loc) (unwrapped (parser/last-written-child loc)))
+    :meta (->> loc parser/last-written-child unwrapped (map #(assoc % :wrapper loc)))
     :reader-macro (when-let [branch (read-branch loc)]
                     (if (and (= "?@" (z/string (z/down loc))) (= :vector (z/tag branch)))
                       (mapcat unwrapped (parser/written-child-locs branch))
