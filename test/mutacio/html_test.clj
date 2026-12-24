@@ -542,7 +542,8 @@
     (is (str/includes? html "<h3>Test namespace times</h3>"))
     (is (str/includes? html "<li><code>a-test</code>: 0 ms</li>"))
     (is (str/includes? html "<li><code>z-test</code>: 1235 ms</li>"))
-    (is (< (.indexOf html "<code>z-test</code>") (.indexOf html "<code>a-test</code>")) "slowest first"))
+    (is (< (.indexOf html "<code>z-test</code>") (.indexOf html "<code>a-test</code>"))
+        "slowest first"))
   (is (not (str/includes? (page (summary mutants)) "Test namespace times")))
   (is (not (str/includes? (page (summary mutants :test-namespace-ms {})) "Test namespace times"))))
 

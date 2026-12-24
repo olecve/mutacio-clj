@@ -5,3 +5,4 @@
 .mutate-applied.edn
 .mutate-cache/
 .DS_Store
+.cache/

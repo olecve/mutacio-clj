@@ -101,7 +101,7 @@
   (or (find-var test-sym)
       (throw (ex-info (str "No test " test-sym " is loaded.") {:test test-sym}))))
 
-(defn- interrupt-test-thread!
+(defn interrupt-test-thread!
   "Interrupt the test thread, with a separate call so a test can wait for the interrupt's effects."
   [^Thread thread]
   (.interrupt thread))
@@ -150,7 +150,7 @@
                 (.put held)
                 (.put bytes (int offset) (int length))
                 (.flip))
-        output (CharBuffer/allocate (inc (.remaining input)))
+        output (-> input .remaining inc CharBuffer/allocate)
         decoder (doto (.newDecoder StandardCharsets/UTF_8)
                   (.onMalformedInput CodingErrorAction/REPLACE)
                   (.onUnmappableCharacter CodingErrorAction/REPLACE))]
@@ -184,7 +184,8 @@
       (.print stream ^String text)
       (.write stream bytes (int offset) (int length)))))
 
-(defn- forwarding-stream
+(defn forwarding-stream
+  "Return a stream that sends bytes to the current scope's `channel`."
   [channel]
   (PrintStream.
    (proxy [OutputStream] []
@@ -247,7 +248,7 @@
 
   An empty test list runs nothing. Keep all loaded test namespaces in `test-nss` for nested call identity."
   [test-nss tests]
-  (when (or (not-every? qualified-symbol? tests) (< 1 (count (distinct (map namespace tests)))))
+  (when (or (not-every? qualified-symbol? tests) (< 1 (->> tests (map namespace) distinct count)))
     (throw (error/setup-error "A test job must name tests of one namespace.")))
   {:type :tests
    :test-nss (vec test-nss)
@@ -257,7 +258,7 @@
   (cond
     (map? job) job
     (and (seq job) (every? map? job)) {:type :batch
-                                       :test-nss (vec (distinct (mapcat :test-nss job)))
+                                       :test-nss (->> job (mapcat :test-nss) distinct vec)
                                        :jobs (vec job)}
     :else (namespace-job job)))
 
@@ -278,7 +279,8 @@
   Leave nil for other runs."
   nil)
 
-(defn- observed-test-times
+(defn observed-test-times
+  "Add elapsed whole milliseconds for active tests to the completed test times."
   [completed starts now]
   (reduce-kv (fn [times test clocks]
                (if (seq clocks)
@@ -402,7 +404,7 @@
 (defonce ^:private instrument-options
   (atom {}))
 
-(defn- spec-entry
+(defn spec-entry
   "Return what spec keeps of the var `v` it instrumented, {:raw … :wrapped …}, or nil.
 
   Spec keeps it in a private atom. When the spec test namespace is not loaded, nothing is
@@ -533,7 +535,7 @@
   (when (seq captures)
     (str "Warning: " (count captures) " captured function "
          (if (= 1 (count captures)) "copy hides" "copies hide")
-         " calls from test selection: " (str/join "; " (map capture-pair (take 3 captures)))
+         " calls from test selection: " (->> captures (take 3) (map capture-pair) (str/join "; "))
          (when (< 3 (count captures)) (str "; " (- (count captures) 3) " more"))
          ". See docs/mutation-testing.md.")))
 
@@ -542,7 +544,7 @@
     (str "\nRecording replaces each function of the target with a wrapper."
          " These vars hold a copy of a target's function taken at load time,"
          " so code that compares the two finds them different:\n  "
-         (str/join "\n  " (map capture-pair (take 10 captures)))
+         (->> captures (take 10) (map capture-pair) (str/join "\n  "))
          (when (< 10 (count captures)) (str "\n  " (- (count captures) 10) " more pairs left out"))
          "\nDo not keep a copy: read the var each time the value is needed. For a call, #(f %) does it. Where code compares functions, read the var where it collects them.")))
 
@@ -566,7 +568,7 @@
 
 (defn- test-units [tests whole-nss]
   (mapcat (fn [group]
-            (if (contains? whole-nss (symbol (namespace (first group))))
+            (if (contains? whole-nss (-> group first namespace symbol))
               [(vec group)]
               (mapv vector group)))
           (partition-by namespace tests)))
@@ -589,9 +591,9 @@
         weighted (map-indexed (fn [i unit]
                                 {:order i
                                  :unit (dissoc unit :assigned)
-                                 :cost (max 1 (reduce + 0 (map #(max 1 (get test-ms % 1)) (:assigned unit))))}) units)
+                                 :cost (max 1 (->> unit :assigned (map #(max 1 (get test-ms % 1))) (reduce + 0)))}) units)
         packed (reduce (fn [jobs unit]
-                         (let [i (first (sort-by #(vector (:cost (nth jobs %)) %) (range n)))]
+                         (let [i (->> n range (sort-by #(vector (:cost (nth jobs %)) %)) first)]
                            (-> jobs (update-in [i :cost] + (:cost unit)) (update-in [i :units] conj unit))))
                        (vec (repeat n {:cost 0
                                        :units []}))
@@ -619,9 +621,11 @@
   [tests test-ms]
   (let [groups (group-by namespace tests)
         totals (test-namespace-ms (select-keys test-ms tests))]
-    (vec (mapcat (fn [[_ tests]]
-                   (sort-by #(vector (get test-ms % ##Inf) (str %)) tests))
-                 (sort-by (fn [[ns-name _]] [(get totals (symbol ns-name) 0) ns-name]) groups)))))
+    (->> groups
+         (sort-by (fn [[ns-name _]] [(get totals (symbol ns-name) 0) ns-name]))
+         (mapcat (fn [[_ tests]]
+                   (sort-by #(vector (get test-ms % ##Inf) (str %)) tests)))
+         vec)))
 
 (defn target-coverage
   "Return the part of the shared `covered` record that the plans of `target` need.
@@ -720,7 +724,7 @@
                                           (instrument! v)))
                                       (doseq [[test-var test-fn] tests]
                                         (alter-meta! test-var assoc :test test-fn))))))
-           tests-ms (reduce + 0 (vals (:test-ms result)))
+           tests-ms (->> result :test-ms vals (reduce + 0))
            stages (-> @stages
                       (assoc :tests-ms tests-ms
                              :fixtures-and-test-overhead-ms (max 0 (- (:test-run-ms @stages) tests-ms)))
@@ -732,7 +736,7 @@
   [ms]
   (long (+ 2000 (* 1.5 ms))))
 
-(defn- timed
+(defn timed
   "Call `run!`, which returns a test run, and add how many milliseconds it took as :ms."
   [run!]
   (let [started (System/nanoTime)
@@ -765,7 +769,8 @@
   "Bound stages by cumulative baseline time before the final stage."
   [1000 10000 60000 180000])
 
-(defn- test-stages
+(defn test-stages
+  "Split ordered tests into stages by cumulative baseline time, keeping fixture groups whole."
   [tests test-ms]
   (if (every? #(contains? test-ms %) tests)
     (loop [[unit & more :as units] (test-units tests (into #{} (comp (distinct) (filter whole-namespace?)) (map (comp symbol namespace) tests)))
@@ -805,7 +810,8 @@
                                                          :kind (:kind checked)}))
     checked))
 
-(defn- check-stage
+(defn check-stage
+  "Check a stage without a mutation and record its tests, time and trace."
   [{:keys [trace trace-origin-ms]
     :as context} def-name tests stage]
   (if trace
@@ -840,16 +846,18 @@
         (swap! plans assoc def-name plan)
         plan)))
 
-(defn- checked-test-plan
+(defn checked-test-plan
+  "Return the checked prefix of a plan with the last checked stage's timeout."
   [plan]
   (let [checked (take (:checked-count plan) (:stages plan))]
     (assoc (last checked) :tests (vec (mapcat :tests checked)))))
 
-(defn- next-test-plan
+(defn next-test-plan
+  "Check the next stage's full prefix and save the expanded plan in the context."
   [{:keys [plans]
     :as context} def-name plan]
   (let [n (:checked-count plan)
-        tests (vec (mapcat :tests (take (inc n) (:stages plan))))
+        tests (->> plan :stages (take (inc n)) (mapcat :tests) vec)
         checked (check-stage context def-name tests (inc n))
         expanded (if (= :subset (:kind checked))
                    (-> plan
@@ -873,7 +881,7 @@
    select?]
   (into {}
         (keep (fn [def-name]
-                (let [def-tests (vec (sort (get tests def-name)))]
+                (let [def-tests (-> tests (get def-name) sort vec)]
                   (when covered
                     (cond
                       (or (not (contains? recorded def-name)) (contains? reached-outside def-name))
@@ -902,7 +910,7 @@
   [test-sym]
   (symbol (namespace test-sym)))
 
-(defn- own-tests-run
+(defn own-tests-run
   "Run the tests of `own-ns` on the loaded mutant, and return the run.
 
   These are the tests of `own-ns` among the ones the mutant ran, `tests`, and none there is a
@@ -917,7 +925,8 @@
       {:outcome :passed})
     (observed-tests [own-ns] timeout-ms nil target test-nss)))
 
-(defn- run-stage
+(defn run-stage
+  "Run checked stages in order, retrying a default timeout when its threads end."
   [{:keys [target test-nss fixed-timeout? retry-plan]} plan continuation]
   (loop [[stage & more] (cons plan continuation)]
     (let [run (observed-tests test-nss (:timeout-ms stage) (:tests stage) target)
@@ -929,7 +938,7 @@
               result (if retry? (observed-tests test-nss limit (:tests retry-plan) target) run)]
           (assoc result :stuck? (if retry? (stuck? result) stuck) :retried? retry? :timeout-ms limit))))))
 
-(defn- run-mutant-stage*
+(defn run-mutant-stage*
   "Apply a mutant, run the tests, restore the namespace, and return the mutant with its :outcome and :ms.
 
   The time runs from loading the mutant through restoring the original, rounded to whole milliseconds.
@@ -988,7 +997,7 @@
                            own-plan (or own-plan plan)
                            own-timeout-ms (if (:stages own-plan)
                                             (max limit (if (= (:checked-count own-plan) (count (:stages own-plan)))
-                                                         (:timeout-ms (last (:stages own-plan)))
+                                                         (-> own-plan :stages last :timeout-ms)
                                                          timeout-ms))
                                             limit)
                            own-run (when (and own-ns (= :failed outcome) (not stuck) killed-by
@@ -1079,7 +1088,7 @@
   [{:keys [outcome killed-by output]} limit]
   (if (= :timeout outcome)
     (str "the tests ran past " limit " ms.")
-    (let [lines (str/split-lines (str/trim (str output)))
+    (let [lines (-> output str str/trim str/split-lines)
           shown (take note-output-lines lines)]
       (str (if killed-by (str "test " killed-by " failed.") "the tests failed.")
            (when (seq (str/trim (str output))) (str "\n" (str/join "\n" shown)))
@@ -1109,14 +1118,16 @@
       (swap! instrumented-vars #(if entry (assoc % v entry) (dissoc % v))))
     (swap! instrument-options #(if options (assoc % v options) (dissoc % v)))))
 
-(defn- assigned-tests [inventory {:keys [type namespaces tests jobs]}]
+(defn assigned-tests
+  "Return the tests a job assigns from the full inventory, in job order."
+  [inventory {:keys [type namespaces tests jobs]}]
   (case type
     :namespaces (mapcat (fn [n]
                           (if-let [entry (some #(when (= n (:ns %)) %) inventory)]
                             (:tests entry)
                             (throw (error/setup-error (str "Unknown job namespace: " n))))) namespaces)
     :tests (do
-             (when (or (not-every? qualified-symbol? tests) (< 1 (count (distinct (map namespace tests)))))
+             (when (or (not-every? qualified-symbol? tests) (< 1 (->> tests (map namespace) distinct count)))
                (throw (error/setup-error "A test job must name tests of one namespace.")))
              tests)
     :batch (mapcat #(assigned-tests inventory %) jobs)
@@ -1143,7 +1154,7 @@
         namespaces (frequencies (mapcat namespace-runs jobs))]
     (when (some #(not= 1 (get namespaces (:ns %))) (filter :whole? inventory))
       (throw (error/setup-error "A baseline namespace with once fixtures or a hook must run whole, exactly once.")))
-    (when (or (not= (count jobs) (count (set (map :id jobs))))
+    (when (or (not= (count jobs) (->> jobs (map :id) set count))
               (some #(nil? (:id %)) jobs)
               (not= (count tests) (count (set tests)))
               (not= (frequencies tests) (frequencies assigned)))
@@ -1168,7 +1179,7 @@
      (let [ms (reduce + 0 (map :ms accepted))
            plain? (some :note accepted)
            covered (mapv :covered accepted)
-           captures (vec (sort (set (mapcat :captured-functions accepted))))
+           captures (->> accepted (mapcat :captured-functions) set sort vec)
            count-tests (count (mapcat :tests inventory))
            notes (fn [key]
                    (seq (keep (fn [[job result]]

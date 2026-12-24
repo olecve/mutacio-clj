@@ -637,7 +637,7 @@
         (let [reopened (open file {:make-key (key-of "s1")})
               {:keys [reused to-run]} (cache/plan-run reopened (map #(mutant (name %)) [:failed :passed :no-coverage :timeout]))]
           (is (empty? to-run))
-          (is (= #{:failed :passed :no-coverage :timeout} (set (map :outcome (vals reused)))))
+          (is (= #{:failed :passed :no-coverage :timeout} (->> reused vals (map :outcome) set)))
           (is (every? :retried? (vals reused)))
           (is (= [7200 7200 7200 7200] (map :timeout-ms (vals reused)))))))))
 
@@ -975,7 +975,8 @@
       (cache/record! (open file {:make-key #(cache/run-key {:test-nss '[b-test]})}) (outcome "b" "p1") {} nil)
       (let [store (open file {:make-key #(cache/run-key {:test-nss '[b-test]})})]
         (is (= {:test-nss '[a-test]
-                :all-tests false} (:previous-tests store)))
+                :all-tests false}
+               (:previous-tests store)))
         (is (= {:not-compared :other-tests}
                (:progress (cache/with-progress (summary-of {:id "b"
                                                             :outcome :survived}) store {"b" "p1"}))))))))
@@ -1089,7 +1090,8 @@
         (fixtures/write! dir "baseline.edn" "{:key {} :results {}}")
         (cache/write-baseline! record (inputs {}) saved-baseline)
         (is (= {:key {}
-                :results {}} (edn/read-string (slurp outcomes))))
+                :results {}}
+               (edn/read-string (slurp outcomes))))
         (is (= (:covered saved-baseline) (:covered (cache/read-baseline record))))))))
 
 (deftest baseline-record-files-are-specific-to-the-coverage-key
@@ -1156,8 +1158,9 @@
                               [[:covered :test-ms] {'a/b "slow"}] [[:covered :test-ms] {'a/b -1}] [[:covered :test-ms] {'a/b 0
                                                                                                                         'unqualified 0}]
                               [[:covered :test-ms] {'a/b 0
-                                                    'c/d "slow"}] [[:covered :test-ms] {'a/b 0
-                                                                                        'c/d -1}]
+                                                    'c/d "slow"}]
+                              [[:covered :test-ms] {'a/b 0
+                                                    'c/d -1}]
                               [[:covered :tests] {['a 'b] #{'a/t}
                                                   ['a 'c] #{'unqualified}}]
                               [[:covered :tests] {['a 'b] #{'a/t 'unqualified}}]
@@ -1361,7 +1364,7 @@
         (cache/record! store tested {} nil)
         (cache/record! store (dissoc skipped :tests-run?) {} nil)
         (cache/record! store skipped {"unused" {:kind :uncovered}} nil)
-        (is (= #{"ordinary" "tested"} (set (keys (:results (read-cache file))))))
+        (is (= #{"ordinary" "tested"} (-> file read-cache :results keys set)))
         (cache/finish! store {"skip-place" :no-coverage} {})
         (let [next-store (open file options)
               plan (cache/plan-run next-store [skipped ordinary tested])]

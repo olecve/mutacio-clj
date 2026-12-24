@@ -43,6 +43,37 @@ jobs:
           node-version: 22
 
       - run: npm exec --yes prettier@3.9.9 -- --check "**/*.md"
+
+      - name: Read the cljs-patrol version
+        id: cljs-patrol-version
+        run: echo "version=$(cat .cljs-patrol-version)" >> "$GITHUB_OUTPUT"
+
+      - name: Cache the cljs-patrol binary
+        id: cache-cljs-patrol
+        uses: actions/cache@v6
+        with:
+          path: .cache/cljs-patrol
+          key: cljs-patrol-v${{ steps.cljs-patrol-version.outputs.version }}-linux-x86_64
+
+      - name: Download the cljs-patrol binary
+        if: steps.cache-cljs-patrol.outputs.cache-hit != 'true'
+        env:
+          CLJS_PATROL_VERSION: ${{ steps.cljs-patrol-version.outputs.version }}
+        run: |
+          mkdir -p .cache
+          curl -fsSL --retry 3 "https://github.com/olecve/cljs-patrol/releases/download/v${CLJS_PATROL_VERSION}/cljs-patrol-${CLJS_PATROL_VERSION}-linux-x86_64" -o .cache/cljs-patrol
+          chmod +x .cache/cljs-patrol
+
+      # The groups in --only are the ones .cljs-patrol/config.edn turns on. A file or folder that cljs-patrol cannot
+      # read only gives a warning, so fail on that warning too.
+      - name: Run cljs-patrol
+        shell: bash
+        run: |
+          ./.cache/cljs-patrol --only comments,docstrings,idioms,layout,tests src test 2>&1 | tee .cache/cljs-patrol.log
+          # grep exits 1 when no line matches; 0 is a warning and 2 a failed read, so only 1 passes.
+          status=0
+          grep -Eq "WARN: could not (parse|read folder)" .cache/cljs-patrol.log || status=$?
+          test "$status" -eq 1
       - run: clojure -M:cljfmt check src test test-projects
       - run: clojure -M:clj-kondo --lint src test test-projects
       - run: clojure -M:test

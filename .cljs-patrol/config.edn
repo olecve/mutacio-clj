@@ -1,0 +1,8 @@
+{:experimental-clj true
+ :rules {:comments/* :error
+         :docstrings/* :error
+         :idioms/* :error
+         :idioms/short-thread :off
+         :layout/* :error
+         :tests/* :error
+         :tests/deftest-leading-article :off}}

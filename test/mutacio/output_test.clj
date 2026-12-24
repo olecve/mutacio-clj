@@ -21,7 +21,8 @@
         (is (<= 7 @(:write-ms state)))
         (is (= (str (.getCanonicalPath file) ".mutacio.tmp") (output/temporary file)))
         (is (= {:report-write-ms @(:write-ms state)
-                :report-prepare-ms 0} (output/report-data {} state)))
+                :report-prepare-ms 0}
+               (output/report-data {} state)))
         (is (= {:exit 0} (output/report-data {:exit 0} nil)))))))
 
 (deftest write-failure-keeps-the-last-report-and-cleans-the-sibling
@@ -52,7 +53,7 @@
     (fn [root]
       (let [file (io/file root "run.edn")
             calls (atom [])
-            move @#'output/move!]
+            move output/move!]
         (spit file "previous")
         (with-redefs [output/move! (fn [from to atomic?]
                                      (swap! calls conj atomic?)
@@ -160,7 +161,8 @@
           :exit 2}
          (output/partial-summary {:targets [:done]
                                   :totals {:mutants 1}
-                                  :exit 0} '[a b a c] 1))))
+                                  :exit 0}
+                                 '[a b a c] 1))))
 
 (deftest paths-follow-links-and-normalize-relative-parts
   (fixtures/with-temp-dir
@@ -173,9 +175,9 @@
 
 (deftest move-options-request-replacement-and-only-use-atomic-when-asked
   (is (= [java.nio.file.StandardCopyOption/REPLACE_EXISTING java.nio.file.StandardCopyOption/ATOMIC_MOVE]
-         (vec (@#'output/move-options true))))
+         (vec (output/move-options true))))
   (is (= [java.nio.file.StandardCopyOption/REPLACE_EXISTING]
-         (vec (@#'output/move-options false)))))
+         (vec (output/move-options false)))))
 
 (deftest write-times-count-rendering-and-whole-milliseconds
   (fixtures/with-temp-dir
@@ -192,7 +194,7 @@
   (fixtures/with-temp-dir
     (fn [root]
       (let [file (io/file root "run.edn")
-            move @#'output/move!]
+            move output/move!]
         (spit file "old")
         (with-redefs [output/move! (fn [from to atomic?]
                                      (is (= "old" (slurp file)))
@@ -238,13 +240,15 @@
         (Files/createSymbolicLink (.toPath link) (.toPath target) (make-array java.nio.file.attribute.FileAttribute 0))
         (Files/createSymbolicLink (.toPath (io/file outside "into")) (.toPath docs) (make-array java.nio.file.attribute.FileAttribute 0))
         (with-redefs [cache/source-roots ["docs"]]
-          (is (output/hashed? link root) "a file link in a cache tree still supplies bytes to the key")
-          (is (output/hashed? (io/file outside "into/page.html") root) "a path into a cache tree also changes the key")
+          (is (output/hashed? link root)
+              "a file link in a cache tree still supplies bytes to the key")
+          (is (output/hashed? (io/file outside "into/page.html") root)
+              "a path into a cache tree also changes the key")
           (is (false? (output/hashed? target root)))
           (let [key (cache/sources-hash root ["docs"])]
             (spit target "new")
             (is (not= key (cache/sources-hash root ["docs"])))))
-        (with-redefs [cache/source-roots [(str (.relativize (.toPath (.getCanonicalFile (io/file "."))) (.toPath docs)))]]
+        (with-redefs [cache/source-roots [(-> (io/file ".") .getCanonicalFile .toPath (.relativize (.toPath docs)) str)]]
           (let [state (output/prepare! '[a] {:report (str link)})
                 options {:report (str link)
                          :report-state state}]

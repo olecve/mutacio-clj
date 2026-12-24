@@ -182,9 +182,12 @@
                                                                     :attempt attempt})]
       (is (= message (transport/validate! message)))))
   (doseq [payload [{:job-id nil
-                    :attempt 2} {:job-id 0
-                                 :attempt 1} {:job-id 0
-                                              :attempt 4} {:job-id 0}]]
+                    :attempt 2}
+                   {:job-id 0
+                    :attempt 1}
+                   {:job-id 0
+                    :attempt 4}
+                   {:job-id 0}]]
     (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Invalid" (transport/validate! (transport/message identity-fields :job-retrying payload))))))
 
 (defn- with-sockets [f]
@@ -316,7 +319,8 @@
 
 (deftest encoding-fixes-each-print-setting-before-writing
   (let [message (with-meta {:a/b {:c/d [1 2 3]}
-                            :text "snow\n雪"} {:private true})
+                            :text "snow\n雪"}
+                  {:private true})
         expected "{:a/b {:c/d [1 2 3]}, :text \"snow\\n雪\"}"]
     (doseq [settings [{#'*print-length* 1} {#'*print-level* 1} {#'*print-meta* true}
                       {#'*print-dup* true} {#'*print-readably* false} {#'*print-namespace-maps* true}]]
@@ -331,8 +335,9 @@
   (is (= 0 (transport/send-wait-ms 7 0 1000000))))
 
 (deftest failed-work-and-resource-times-validate-every-optional-field
-  (doseq [work [nil 0 7] stages [nil {} {:recording-ms 0
-                                         :plain-ms 7}]]
+  (doseq [work [nil 0 7] stages [nil {}
+                                 {:recording-ms 0
+                                  :plain-ms 7}]]
     (let [message (transport/message identity-fields :job-completed
                                      {:job-id 0
                                       :failure "failed"
@@ -346,9 +351,11 @@
     (is (thrown? clojure.lang.ExceptionInfo
                  (transport/validate! (transport/message identity-fields :job-completed
                                                          (merge {:job-id 0
-                                                                 :failure "failed"} fields))))))
-  (doseq [waits [nil {} {:core-wait-ms 0
-                         :machine-wait-ms 7}]]
+                                                                 :failure "failed"}
+                                                                fields))))))
+  (doseq [waits [nil {}
+                 {:core-wait-ms 0
+                  :machine-wait-ms 7}]]
     (let [message (transport/message identity-fields :stopped {:resource-waits waits})]
       (is (= message (transport/validate! message)))))
   (doseq [waits [[] "slow" {:core-wait-ms 0
@@ -384,16 +391,19 @@
     (is @closed?)))
 
 (deftest job-failure-diagnostics-validate-kinds-tests-and-timeout-locations
-  (doseq [fields [{} {:baseline-failure-kind :test
-                      :baseline-failed-test 'app-test/fails}
+  (doseq [fields [{}
+                  {:baseline-failure-kind :test
+                   :baseline-failed-test 'app-test/fails}
                   {:baseline-failure-kind :timeout
                    :baseline-timeout-frame "app_test$hangs.invoke(core.clj:9)"}]]
     (let [message (transport/message identity-fields :job-completed (merge {:job-id 0
-                                                                            :failure "failed"} fields))]
+                                                                            :failure "failed"}
+                                                                           fields))]
       (is (= message (transport/validate! message)))))
   (doseq [fields [{:baseline-failure-kind :hang} {:baseline-failed-test 'unqualified}
                   {:baseline-failed-test "app-test/fails"} {:baseline-timeout-frame 9}]]
     (is (thrown? clojure.lang.ExceptionInfo
                  (transport/validate! (transport/message identity-fields :job-completed
                                                          (merge {:job-id 0
-                                                                 :failure "failed"} fields)))))))
+                                                                 :failure "failed"}
+                                                                fields)))))))

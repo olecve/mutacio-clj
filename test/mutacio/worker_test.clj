@@ -29,7 +29,7 @@
     (let [replies (repeatedly 4 #(transport/receive! main 1))]
       (is (= [:loaded :job-started :job-completed :stopped] (mapv :type replies)))
       (is (every? #(= identity (select-keys % transport/identity-keys)) replies))
-      (is (= (record) (dissoc (:record (nth replies 2)) :baseline-trace))))
+      (is (= (record) (-> replies (nth 2) :record (dissoc :baseline-trace)))))
     (is (= 2 @recording))
     (is (= [[{} assigned options]] @calls))))
 
@@ -41,40 +41,46 @@
   (let [[_ connection] (transport/queue-pair) identity (identity-fields) job (assoc (run/namespace-job []) :id 0)]
     (doseq [phase [:new :loaded :failed :stopped]]
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"before the snapshot" (worker/step {:phase phase
-                                                                                            :identity identity} connection (command identity :baseline-job {:job-id 0
-                                                                                                                                                            :job job})))))))
+                                                                                            :identity identity}
+                                                                                           connection (command identity :baseline-job {:job-id 0
+                                                                                                                                       :job job})))))))
 
 (deftest worker-rejects-a-wrong-connection-identity
   (let [[_ connection] (transport/queue-pair) identity (identity-fields)]
     (doseq [[key value] [[:run-id "other"] [:worker 2] [:generation 2] [:input-fingerprint "other"]]]
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"identity" (worker/step {:phase :loaded
-                                                                                 :identity identity} connection (command (assoc identity key value) :snapshot {})))))))
+                                                                                 :identity identity}
+                                                                                connection (command (assoc identity key value) :snapshot {})))))))
 
 (deftest loading-failure-is-setup-data
   (let [[main connection] (transport/queue-pair) identity (identity-fields)]
     (with-redefs [run/with-instrument-recording (fn [_] (throw (ex-info "load failed" {})))]
       (is (= :failed (:phase (worker/step {:phase :new
-                                           :identity identity} connection (command identity :init {:targets []
-                                                                                                   :test-nss []
-                                                                                                   :options options}))))))
+                                           :identity identity}
+                                          connection (command identity :init {:targets []
+                                                                              :test-nss []
+                                                                              :options options}))))))
     (is (= "load failed" (:failure (transport/receive! main 1))))))
 
 (deftest worker-checks-inputs-after-loading
   (let [[main connection] (transport/queue-pair) identity (assoc (identity-fields) :input-fingerprint "wrong")]
     (with-redefs [run/with-instrument-recording (fn [f] (f))]
       (is (= :failed (:phase (worker/step {:phase :new
-                                           :identity identity} connection (command identity :init {:targets []
-                                                                                                   :test-nss []
-                                                                                                   :options options}))))))
+                                           :identity identity}
+                                          connection (command identity :init {:targets []
+                                                                              :test-nss []
+                                                                              :options options}))))))
     (is (re-find #"inputs changed" (:failure (transport/receive! main 1))))))
 
 (deftest worker-rejects-a-repeated-job-and-a-different-inventory
   (let [[_ connection] (transport/queue-pair) identity (identity-fields) job (assoc (run/namespace-job []) :id 0)]
     (doseq [state [{:test-nss []
-                    :completed #{0}} {:test-nss '[other]}]]
+                    :completed #{0}}
+                   {:test-nss '[other]}]]
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"before the snapshot" (worker/step (merge {:phase :ready-for-baseline-job
-                                                                                                   :identity identity} state) connection (command identity :baseline-job {:job-id 0
-                                                                                                                                                                          :job job})))))))
+                                                                                                   :identity identity}
+                                                                                                  state) connection (command identity :baseline-job {:job-id 0
+                                                                                                                                                     :job job})))))))
 
 (deftest fingerprint-checks-source-bytes-load-order-and-result-options
   (fixtures/with-temp-dir
@@ -96,8 +102,9 @@
                                 :identity identity
                                 :targets []
                                 :test-nss []
-                                :options options} connection (command identity :baseline-job {:job-id 0
-                                                                                              :job job}))]
+                                :options options}
+                               connection (command identity :baseline-job {:job-id 0
+                                                                           :job job}))]
         (is (= :failed (:phase state)))
         (is (= :job-started (:type (transport/receive! main 1))))
         (let [reply (transport/receive! main 1)] (is (= "plain failed" (:failure reply))) (is (not (contains? reply :record))))
@@ -138,7 +145,7 @@
                                                                :job job})))
     (let [replies (repeatedly 4 #(transport/receive! main 1))]
       (is (= [:job-started :job-retrying :job-retrying :job-completed] (mapv :type replies)))
-      (is (= [2 3] (mapv :attempt (take 2 (rest replies)))))
+      (is (= [2 3] (->> replies rest (take 2) (mapv :attempt))))
       (is (every? #(= 0 (:job-id %)) replies))
       (is (string? (get-in (last replies) [:record :note]))))))
 
@@ -160,8 +167,9 @@
                     :identity identity
                     :targets []
                     :test-nss []
-                    :options options} connection (command identity :baseline-job {:job-id 0
-                                                                                  :job job})))
+                    :options options}
+                   connection (command identity :baseline-job {:job-id 0
+                                                               :job job})))
     (is (= :job-started (:type (transport/receive! main 1))))
     (let [reply (transport/receive! main 1)]
       (is (= (record) (dissoc (:record reply) :baseline-trace)))
@@ -178,7 +186,8 @@
     (with-redefs [run/with-instrument-recording (fn [f] (f))
                   run/baseline (fn [& _] (assoc portable :thread (Thread.)))]
       (let [loaded (worker/step {:phase :new
-                                 :identity identity} connection
+                                 :identity identity}
+                                connection
                                 (command identity :init {:targets []
                                                          :test-nss []
                                                          :options options}))
@@ -274,8 +283,12 @@
                         run/baseline (fn [& _]
                                        (let [result (run/run-tests '[mutacio.fixtures.target-test] 1000)]
                                          (try (is (= :passed (:outcome result)))
-                                              (finally (when-let [^Thread thread (:thread result)]
-                                                         (.interrupt thread) (.join thread 1000) (is (not (.isAlive thread)))))))
+                                              (finally
+                                                (let [^Thread thread (:thread result)]
+                                                  (when thread
+                                                    (.interrupt thread)
+                                                    (.join thread 1000))
+                                                  (is (not (some-> thread .isAlive)))))))
                                        (record))]
             (worker/step {:phase :ready-for-baseline-job
                           :identity identity
@@ -293,7 +306,8 @@
       (worker/log! 1 "first\nsecond\r\nthird")
       (with-redefs [worker/load! (fn [& _] (throw (ex-info "load reason" {})))]
         (worker/step {:phase :new
-                      :identity identity} connection
+                      :identity identity}
+                     connection
                      (command identity :init {:targets []
                                               :test-nss []
                                               :options options})))
@@ -319,9 +333,9 @@
 
 (deftest job-log-counts-tests-through-batches-and-whole-namespaces
   (with-redefs [run/test-vars-of (fn [nss] (is (= '[app-test] nss)) ['a 'b 'c])]
-    (is (= 5 (@#'worker/job-test-count {:type :batch
-                                        :jobs [(run/test-job '[app-test] '[app-test/one app-test/two])
-                                               (run/namespace-job '[app-test])]})))))
+    (is (= 5 (worker/job-test-count {:type :batch
+                                     :jobs [(run/test-job '[app-test] '[app-test/one app-test/two])
+                                            (run/namespace-job '[app-test])]})))))
 
 (defn- fake-job-failure [baseline]
   (let [[parent connection] (transport/queue-pair) identity (identity-fields) lines (atom [])]
@@ -391,17 +405,18 @@
 (deftest baseline-recording-traces-tests-on-success-and-failure
   (let [calls (atom 0)]
     (with-redefs [run/with-instrument-recording (fn [f] (swap! calls inc) (f))]
-      (let [result (@#'worker/with-baseline-trace-recording
-                    #(do (report/observe-tests! {:test-ms {'a-test/check 7}}) {:ms 2}))
+      (let [result (worker/with-baseline-trace-recording
+                     #(do (report/observe-tests! {:test-ms {'a-test/check 7}}) {:ms 2}))
             trace (:baseline-trace result)]
         (is (= 2 (:ms result)))
         (is (integer? (:origin-ms trace)))
         (is (= {:test 'a-test/check
-                :ms 7} (get-in trace [:trace :steps 0 :slowest-test])))
+                :ms 7}
+               (get-in trace [:trace :steps 0 :slowest-test])))
         (is (= 1 (get-in trace [:trace :steps 0 :test-count]))))
-      (let [failure (try (@#'worker/with-baseline-trace-recording
-                          #(do (report/observe-tests! {:test-ms {'b-test/check 9}})
-                               (throw (ex-info "stopped" {:reason :stopped}))))
+      (let [failure (try (worker/with-baseline-trace-recording
+                           #(do (report/observe-tests! {:test-ms {'b-test/check 9}})
+                                (throw (ex-info "stopped" {:reason :stopped}))))
                          (catch Exception e e))]
         (is (= :stopped (:reason (ex-data failure))))
         (is (= {:test 'b-test/check
@@ -410,4 +425,10 @@
       (is (= 2 @calls)))))
 
 (deftest worker-start-time-is-the-current-jvms-epoch-time
-  (is (<= 0 (@#'worker/jvm-start-ms) (System/currentTimeMillis))))
+  (let [[parent connection] (transport/queue-pair) identity (identity-fields)]
+    (worker/step {:phase :new
+                  :identity identity}
+                 connection (command identity :init {:targets []
+                                                     :test-nss []
+                                                     :options options}))
+    (is (<= 0 (:started-at-ms (transport/receive! parent 1)) (System/currentTimeMillis)))))

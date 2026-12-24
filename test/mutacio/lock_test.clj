@@ -75,7 +75,8 @@
         :else (do (Thread/sleep 20) (recur))))))
 
 (defn- process-result [^Process process mode]
-  (is (.waitFor process 60 TimeUnit/SECONDS) "the command ended")
+  (is (.waitFor process 60 TimeUnit/SECONDS)
+      "the command ended")
   {:exit (.exitValue process)
    :out (slurp (io/file *root* (str mode ".out")))})
 
@@ -87,7 +88,8 @@
                     main/load-namespaces (fn [& _] (throw (AssertionError. "loaded project")))
                     cache/project-cache (fn [& _] (throw (AssertionError. "opened cache")))]
         (is (= {:exit 2
-                :out (expected-message)} (command ["missing"]))))))
+                :out (expected-message)}
+               (command ["missing"]))))))
   (is (empty? (seq (.listFiles *project*)))))
 
 (deftest apply-takes-the-lock-before-reading-or-writing
@@ -95,14 +97,16 @@
     (fn [_]
       (with-redefs [apply/apply-mutant (fn [& _] (throw (AssertionError. "applied mutant")))]
         (is (= {:exit 2
-                :out (expected-message)} (command ["missing" "--apply" "1:1:inc"])))))))
+                :out (expected-message)}
+               (command ["missing" "--apply" "1:1:inc"])))))))
 
 (deftest restore-takes-the-lock-before-reading-or-writing
   (lock/with-folder *project* nil
     (fn [_]
       (with-redefs [apply/restore-mutant (fn [& _] (throw (AssertionError. "restored mutant")))]
         (is (= {:exit 2
-                :out (expected-message)} (command ["--restore"])))))))
+                :out (expected-message)}
+               (command ["--restore"])))))))
 
 (deftest separate-folders-can-run-at-the-same-time
   (let [other (doto (io/file *root* "other-worktree") .mkdir)]
@@ -146,7 +150,7 @@
       (finally (Files/setPosixFilePermissions path permissions)))))
 
 (deftest same-jvm-contention-never-opens-another-channel
-  (let [open @#'lock/open-channel
+  (let [open lock/open-channel
         opened (atom [])]
     (with-redefs [lock/open-channel (fn [path] (swap! opened conj path) (open path))]
       (lock/with-folder *project* nil
@@ -170,7 +174,7 @@
   (is (= 0 (:exit (command ["--help"])))))
 
 (deftest liveness-open-exception-releases-the-owner-file
-  (let [open @#'lock/open-channel]
+  (let [open lock/open-channel]
     (with-redefs [lock/open-channel (fn [path]
                                       (if (str/ends-with? path ".live")
                                         (throw (Exception. "broken liveness open"))
@@ -214,13 +218,24 @@
       (is (thrown-with-msg? Exception #"Another mutacio run" (main/mutate-in-children {} '[missing] [] {}))))))
 
 (deftest default-lock-folder-separates-hosts
-  (let [previous (System/getProperty "user.home")]
-    (System/clearProperty "mutacio.lock-dir")
-    (System/setProperty "user.home" (str *root*))
-    (try
-      (when-not (System/getenv "MUTACIO_LOCK_DIR")
-        (is (= (io/file *root* ".cache" "mutacio" "locks" (.getHostName (InetAddress/getLocalHost))) (lock/lock-dir))))
-      (finally (System/setProperty "user.home" previous)))))
+  (let [output (io/file *root* "default-lock-dir.out")
+        builder (ProcessBuilder.
+                 ^java.util.List [(str (io/file (System/getProperty "java.home") "bin" "java"))
+                                  (str "-Duser.home=" *root*)
+                                  "-cp" (main/absolute-classpath (System/getProperty "java.class.path"))
+                                  "clojure.main" "-e"
+                                  "(require '[mutacio.lock :as lock]) (println (str (lock/lock-dir)))"])]
+    (.remove (.environment builder) "MUTACIO_LOCK_DIR")
+    (let [process (-> builder main/without-option-variables
+                      (.redirectErrorStream true)
+                      (.redirectOutput output)
+                      .start)]
+      (swap! *processes* conj process)
+      (is (.waitFor process 10 TimeUnit/SECONDS)
+          "the default lock folder check ended")
+      (is (= 0 (.exitValue process)) (slurp output))
+      (is (= (str (io/file *root* ".cache" "mutacio" "locks" (.getHostName (InetAddress/getLocalHost))) "\n")
+             (slurp output))))))
 
 (deftest property-selects-the-complete-lock-folder
   (is (= (io/file *root* "locks") (lock/lock-dir)))
@@ -292,7 +307,8 @@
     (fn [_]
       (let [result (process-result (spawn "command" *root*) "command")]
         (is (= {:exit 2
-                :out (expected-message)} result)))))
+                :out (expected-message)}
+               result)))))
   (is (= 0 (:exit (process-result (spawn "command" *root*) "command")))))
 
 (deftest shutdown-releases-the-folder
@@ -308,14 +324,15 @@
         process (spawn "linger" control)]
     (await-file (io/file control "returned"))
     (is (= {:exit 2
-            :out (expected-message)} (command ["--help"])))
+            :out (expected-message)}
+           (command ["--help"])))
     (spit (io/file control "release") "release")
     (is (.waitFor process 20 TimeUnit/SECONDS))
     (is (= 0 (:exit (command ["--help"]))))))
 
 (deftest a-child-joins-a-run-whose-owner-is-another-process
   (let [process (spawn "hold" *root*)
-        files (@#'lock/folder-files (.getCanonicalPath *project*))]
+        files (lock/folder-files (.getCanonicalPath *project*))]
     (await-file (io/file *root* "ready"))
     (let [identity (assoc files :token (slurp (:owner files)))]
       (is (= :joined (lock/with-folder *project* identity (constantly :joined)))))
@@ -335,7 +352,7 @@
         parent (spawn "parent" control)]
     (try
       (await-file (io/file control "ready"))
-      (let [child (.get (ProcessHandle/of (parse-long (slurp (io/file control "child.pid")))))]
+      (let [child (-> (slurp (io/file control "child.pid")) parse-long ProcessHandle/of .get)]
         (try
           (.destroyForcibly parent)
           (is (.waitFor parent 20 TimeUnit/SECONDS))
@@ -348,7 +365,8 @@
                 (is (= [] (:core-paths result)))
                 (is (true? (get-in result [:resource-locks :core-fallback?]))))))
           (is (= {:exit 2
-                  :out (expected-message)} (command ["--help"])))
+                  :out (expected-message)}
+                 (command ["--help"])))
           (spit (io/file control "release") "release")
           (.get (.onExit child) 30 TimeUnit/SECONDS)
           (is (= 0 (:exit (command ["--help"]))))
@@ -392,7 +410,7 @@
 (defn- machine-file [] (.getCanonicalPath (io/file *root* "locks" "machine.lock")))
 
 (deftest resource-locks-count-shared-holders-and-reject-exclusive-probes
-  (let [opened (atom []) open @#'lock/open-channel]
+  (let [opened (atom []) open lock/open-channel]
     (with-redefs [lock/open-channel (fn [path] (swap! opened conj path) (open path))]
       (lock/with-resources (resource-options)
         (fn [first]
@@ -401,12 +419,12 @@
           (lock/with-resources (resource-options)
             (fn [second]
               (is (not= (:core-paths first) (:core-paths second)))
-              (is (nil? (@#'lock/take-file! (machine-file) false)))
+              (is (nil? (lock/take-file! (machine-file) false)))
               (is (= 1 (count (filter #{(machine-file)} @opened))))))
-          (is (nil? (@#'lock/take-file! (machine-file) false)))
+          (is (nil? (lock/take-file! (machine-file) false)))
           (doseq [k [:core-wait-ms :machine-wait-ms]] (is (nat-int? (get-in first [:resource-locks k])))))))
-    (is (= (machine-file) (@#'lock/take-file! (machine-file) false)))
-    (@#'lock/release-file! (machine-file))))
+    (is (= (machine-file) (lock/take-file! (machine-file) false)))
+    (lock/release-file! (machine-file))))
 
 (deftest one-core-worker-starts-without-a-core-and-still-holds-machine-access
   (lock/with-resources (assoc (resource-options) :cores 1)
@@ -414,7 +432,7 @@
       (is (= 1 (count (:core-paths main))))
       (let [seen (atom nil) output (with-out-str
                                      (lock/with-resources (assoc (resource-options) :cores 1)
-                                       #(do (reset! seen %) (is (nil? (@#'lock/take-file! (machine-file) false))))))]
+                                       #(do (reset! seen %) (is (nil? (lock/take-file! (machine-file) false))))))]
         (is (= [] (:core-paths @seen)))
         (is (true? (get-in @seen [:resource-locks :core-fallback?])))
         (is (str/includes? output "continuing without a core lock"))))))
@@ -440,7 +458,7 @@
            (is (true? (get-in @seen [:resource-locks :core-fallback?]))))))))
 
 (deftest a-core-released-during-the-wait-is-acquired
-  (let [clock (atom 0) attempts (atom 0) take-cores @#'lock/take-cores!]
+  (let [clock (atom 0) attempts (atom 0) take-cores lock/take-cores!]
     (with-redefs-fn {#'lock/nano-time #(deref clock)
                      #'lock/pause! (fn [ms] (swap! clock + (* ms 1000000)))
                      #'lock/take-cores! (fn [paths n] (when (= 2 (swap! attempts inc)) (take-cores paths n)))}
@@ -451,7 +469,7 @@
 
 (deftest machine-access-is-required-before-core-acquisition-or-setup
   (let [machine (machine-file) clock (atom 0) error (atom nil)]
-    (is (= machine (@#'lock/take-file! machine false)))
+    (is (= machine (lock/take-file! machine false)))
     (try
       (with-redefs-fn {#'lock/nano-time #(deref clock)
                        #'lock/pause! (fn [ms] (swap! clock + (* ms 1000000)))
@@ -460,10 +478,10 @@
               (catch clojure.lang.ExceptionInfo e (reset! error e))))
       (is (re-find #"Shared machine access timed out" (ex-message @error)))
       (is (= {:machine-wait-ms 5} (:resource-locks (ex-data @error))))
-      (finally (@#'lock/release-file! machine)))))
+      (finally (lock/release-file! machine)))))
 
 (deftest core-acquisition-errors-release-all-reservations-and-machine-access
-  (let [share @#'lock/share-liveness! calls (atom 0)]
+  (let [share lock/share-liveness! calls (atom 0)]
     (with-redefs [lock/share-liveness! (fn [path] (if (= 2 (swap! calls inc)) (throw (ex-info "sharing failed" {})) (share path)))]
       (is (thrown-with-msg? Exception #"sharing failed" (lock/with-resources (assoc (resource-options) :shares 2) identity))))
     (lock/with-resources (assoc (resource-options) :shares 2) #(is (= 2 (count (:core-paths %)))))))
@@ -481,55 +499,56 @@
           (lock/with-resources {:inherited core-paths
                                 :until-exit? true
                                 :machine-wait-ms 0}
-            (fn [_] (reset! child-release #(do (run! @#'lock/release-file! core-paths) (@#'lock/release-file! (machine-file))))))))
+            (fn [_] (reset! child-release #(do (run! lock/release-file! core-paths) (lock/release-file! (machine-file))))))))
       (lock/with-resources (resource-options) #(is (= [(.getCanonicalPath (io/file *root* "locks" "core-1.lock"))] (:core-paths %))))
-      (is (nil? (@#'lock/take-file! (machine-file) false)))
+      (is (nil? (lock/take-file! (machine-file) false)))
       (finally (when @child-release (@child-release))))))
 
 (deftest inherited-core-contention-cleans-up-earlier-child-leases
   (lock/with-resources (assoc (resource-options) :shares 2)
     (fn [{:keys [core-paths]}]
       (let [other (.getCanonicalPath (io/file *root* "locks" "other.lock"))]
-        (@#'lock/take-file! other false)
+        (lock/take-file! other false)
         (try
           (is (thrown-with-msg? Exception #"reservation is unavailable"
                                 (lock/with-resources {:inherited (conj core-paths other)
-                                                      :machine-wait-ms 0} identity)))
-          (finally (@#'lock/release-file! other))))))
+                                                      :machine-wait-ms 0}
+                                  identity)))
+          (finally (lock/release-file! other))))))
   (lock/with-resources (assoc (resource-options) :shares 2) #(is (= 2 (count (:core-paths %))))))
 
 (deftest a-command-without-shared-machine-access-stops-with-exit-two
   (let [machine (machine-file)]
-    (@#'lock/take-file! machine false)
+    (lock/take-file! machine false)
     (try
       (let [exit (atom nil) output (with-out-str
                                      (reset! exit (main/run-cli ["--help"] "unused" "unused" (assoc (resource-options) :machine-wait-ms 0))))]
         (is (= 2 @exit)) (is (str/includes? output "Shared machine access timed out")))
-      (finally (@#'lock/release-file! machine)))
+      (finally (lock/release-file! machine)))
     (is (= 0 (:exit (command ["--help"]))))))
 
 (deftest main-keeps-one-share-and-machine-access-across-its-entire-callback
-  (let [events (atom []) acquire @#'lock/take-file! release @#'lock/release-file!]
+  (let [events (atom []) acquire lock/take-file! release lock/release-file!]
     (with-redefs [lock/take-file! (fn [path shared?] (swap! events conj [:acquire path]) (acquire path shared?))
                   lock/release-file! (fn [path] (swap! events conj [:release path]) (release path))]
-      (@#'main/with-folder-lock (resource-options)
-                                (fn [options]
-                                  (let [before @events]
+      (main/with-folder-lock (resource-options)
+        (fn [options]
+          (let [before @events]
             ;; Nested entry points and exact reuse must keep the original allocation.
-                                    (@#'main/with-folder-lock options
-                                                              (fn [nested] (is (= options nested)) (is (= before @events))))
-                                    (is (= 1 (get-in options [:resource-locks :core-count])))
-                                    (is (nil? (acquire (machine-file) false)))
-                                    (doseq [path (@#'lock/core-files 1)] (is (nil? (acquire path false))))
-                                    (is (= [(.getCanonicalPath (io/file *root* "locks" "cores.lock"))]
-                                           (mapv second (filter #(= :release (first %)) @events)))))))
+            (main/with-folder-lock options
+              (fn [nested] (is (= options nested)) (is (= before @events))))
+            (is (= 1 (get-in options [:resource-locks :core-count])))
+            (is (nil? (acquire (machine-file) false)))
+            (doseq [path (lock/core-files 1)] (is (nil? (acquire path false))))
+            (is (= [(.getCanonicalPath (io/file *root* "locks" "cores.lock"))]
+                   (mapv second (filter #(= :release (first %)) @events)))))))
       (is (= 5 (count (filter #(= :release (first %)) @events)))))))
 
 (deftest cross-process-core-contention-keeps-shared-machine-access
-  (let [share @#'lock/share-liveness!]
+  (let [share lock/share-liveness!]
     (with-redefs [lock/share-liveness!
                   (fn [path]
-                    (.release ^java.nio.channels.FileLock (:lock (get @@#'lock/registry path)))
+                    (.release ^java.nio.channels.FileLock (:lock (get @lock/registry path)))
                     (let [process (spawn "resources" *root*)]
                       (try
                         (is (.waitFor process 30000 TimeUnit/MILLISECONDS))
@@ -554,44 +573,44 @@
   (let [clock (atom 0) pauses (atom [])]
     (with-redefs-fn {#'lock/nano-time #(deref clock)
                      #'lock/pause! (fn [ms] (swap! pauses conj ms) (swap! clock + (* ms 1000000)))}
-      #(is (= {:ms 21} (@#'lock/wait-for! (constantly nil) 21))))
+      #(is (= {:ms 21} (lock/wait-for! (constantly nil) 21))))
     (is (= [20 1] @pauses))))
 
 (deftest core-gate-excludes-a-probe-during-the-switch
-  (let [before @@#'lock/registry
-        share @#'lock/share-liveness! opened (atom []) open @#'lock/open-channel
-        paths (@#'lock/core-files 2)]
+  (let [before @lock/registry
+        share lock/share-liveness! opened (atom []) open lock/open-channel
+        paths (lock/core-files 2)]
     (with-redefs [lock/open-channel (fn [path] (swap! opened conj path) (open path))
                   lock/share-liveness!
                   (fn [path]
-                    (.release ^java.nio.channels.FileLock (:lock (get @@#'lock/registry path)))
-                    (let [other (@#'lock/take-cores! paths 1)]
+                    (.release ^java.nio.channels.FileLock (:lock (get @lock/registry path)))
+                    (let [other (lock/take-cores! paths 1)]
                       (try (is (nil? other))
-                           (finally (run! @#'lock/release-file! other))))
+                           (finally (run! lock/release-file! other))))
                     (share path))]
       (lock/with-resources (resource-options)
         (fn [{:keys [core-paths]}]
           (is (= [(first paths)] core-paths))
           (is (= 1 (count (filter #{(first paths)} @opened)))))))
-    (is (= before @@#'lock/registry))))
+    (is (= before @lock/registry))))
 
 (deftest a-lost-core-switch-releases-the-file-and-continues-the-probe
-  (let [before @@#'lock/registry
-        share @#'lock/share-liveness! paths (@#'lock/core-files 2)]
+  (let [before @lock/registry
+        share lock/share-liveness! paths (lock/core-files 2)]
     (with-redefs [lock/share-liveness! (fn [path] (when-not (= path (first paths)) (share path)))]
       (lock/with-resources (resource-options)
         (fn [{:keys [core-paths]}]
           (is (= [(second paths)] core-paths))
-          (is (not (contains? @@#'lock/registry (first paths)))))))
-    (is (= before @@#'lock/registry))))
+          (is (not (contains? @lock/registry (first paths)))))))
+    (is (= before @lock/registry))))
 
 (deftest a-busy-core-gate-waits-without-probing-cores-and-can-fall-back
   (let [gate (.getCanonicalPath (io/file *root* "locks" "cores.lock"))
-        take @#'lock/take-file! clock (atom 0) waits (atom [])]
+        take lock/take-file! clock (atom 0) waits (atom [])]
     (take gate false)
     (try
       (with-redefs-fn {#'lock/take-file! (fn [path shared?]
-                                           (when (some #{path} (@#'lock/core-files 2))
+                                           (when (some #{path} (lock/core-files 2))
                                              (throw (AssertionError. "probed a core without the gate")))
                                            (take path shared?))
                        #'lock/nano-time #(deref clock)
@@ -602,27 +621,27 @@
                (is (= [] (:core-paths result)))
                (is (= 3 (get-in result [:resource-locks :core-wait-ms])))))))
       (is (= [3] @waits))
-      (finally (@#'lock/release-file! gate)))))
+      (finally (lock/release-file! gate)))))
 
 (deftest main-children-join-the-serial-reservation-even-when-empty
   (doseq [cores [0 1]]
     (with-out-str
-      (@#'main/with-folder-lock (assoc (resource-options) :cores cores)
-                                (fn [parent]
-                                  (let [paths (:core-paths parent)]
-                                    (is (= cores (count paths)))
-                                    (with-redefs [lock/pause! (fn [_] (throw (AssertionError. "child waited for a core")))
-                                                  lock/take-cores! (fn [& _] (throw (AssertionError. "child reserved another core")))]
-                                      (let [output (with-out-str
-                                                     (@#'main/with-folder-lock {:folder-lock (:folder-lock parent)
-                                                                                :core-paths paths
-                                                                                :machine-wait-ms 0}
-                                                                               (fn [child]
-                                                                                 (is (= paths (:core-paths child)))
-                                                                                 (is (= 2 (:holders (get @@#'lock/registry (machine-file)))))
-                                                                                 (doseq [path paths]
-                                                                                   (is (= 2 (:holders (get @@#'lock/registry path))))))))]
-                                        (is (= "" output))))))))))
+      (main/with-folder-lock (assoc (resource-options) :cores cores)
+        (fn [parent]
+          (let [paths (:core-paths parent)]
+            (is (= cores (count paths)))
+            (with-redefs [lock/pause! (fn [_] (throw (AssertionError. "child waited for a core")))
+                          lock/take-cores! (fn [& _] (throw (AssertionError. "child reserved another core")))]
+              (let [output (with-out-str
+                             (main/with-folder-lock {:folder-lock (:folder-lock parent)
+                                                     :core-paths paths
+                                                     :machine-wait-ms 0}
+                               (fn [child]
+                                 (is (= paths (:core-paths child)))
+                                 (is (= 2 (:holders (get @lock/registry (machine-file)))))
+                                 (doseq [path paths]
+                                   (is (= 2 (:holders (get @lock/registry path))))))))]
+                (is (= "" output))))))))))
 
 (deftest a-failed-shared-file-switch-closes-its-only-channel
   (let [path "test-switch" events (atom [])
@@ -631,23 +650,23 @@
                   (implCloseChannel [] (swap! events conj :close)))
         held (proxy [java.nio.channels.FileLock] [channel 0 Long/MAX_VALUE false]
                (release [] (swap! events conj :release)))]
-    (swap! @#'lock/registry assoc path {:channel channel
-                                        :lock held
-                                        :shared? false
-                                        :holders 1})
+    (swap! lock/registry assoc path {:channel channel
+                                     :lock held
+                                     :shared? false
+                                     :holders 1})
     (try
-      (is (nil? (@#'lock/share-liveness! path)))
-      (is (nil? (:lock (get @@#'lock/registry path))))
-      (finally (@#'lock/release-file! path)))
+      (is (nil? (lock/share-liveness! path)))
+      (is (nil? (:lock (get @lock/registry path))))
+      (finally (lock/release-file! path)))
     (is (= [:release :share :close] @events))
-    (is (not (contains? @@#'lock/registry path)))))
+    (is (not (contains? @lock/registry path)))))
 
 (deftest folder-switch-contention-retains-its-setup-error-and-cleans-up
-  (let [before @@#'lock/registry]
+  (let [before @lock/registry]
     (with-redefs [lock/share-liveness! (constantly nil)]
       (is (thrown-with-msg? clojure.lang.ExceptionInfo #"Could not take shared folder liveness"
                             (lock/with-folder *project* nil identity))))
-    (is (= before @@#'lock/registry))
+    (is (= before @lock/registry))
     (is (= :done (lock/with-folder *project* nil (constantly :done))))))
 
 (deftest lock-deadline-does-not-round-an-extra-nanosecond-up-to-a-poll
@@ -658,7 +677,7 @@
                                      (when (< 1 (count @pauses))
                                        (throw (AssertionError. "lock polled past its deadline")))
                                      (reset! clock 1000000))}
-      #(is (= {:ms 0} (@#'lock/wait-for! (fn [] (reset! clock 1) nil) 1))))
+      #(is (= {:ms 0} (lock/wait-for! (fn [] (reset! clock 1) nil) 1))))
     (is (= [] @pauses))))
 
 (deftest machine-timeout-is-a-setup-failure-with-its-wait-time
@@ -672,5 +691,5 @@
 (deftest pause-observes-an-already-interrupted-caller
   (try
     (.interrupt (Thread/currentThread))
-    (is (thrown? InterruptedException (@#'lock/pause! 1)))
+    (is (thrown? InterruptedException (lock/pause! 1)))
     (finally (Thread/interrupted))))

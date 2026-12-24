@@ -12,7 +12,7 @@
    (java.security MessageDigest)
    (java.util UUID)))
 
-(defonce ^:private registry (atom {}))
+(defonce ^{:doc "Track held file locks and their shared holders in this JVM."} registry (atom {}))
 
 (defn project-folder
   "Return the canonical folder of the command."
@@ -45,12 +45,15 @@
      :owner (lock-file (str hash ".lock"))
      :liveness (lock-file (str hash ".live"))}))
 
-(defn- open-channel [path]
+(defn open-channel
+  "Open a lock file channel, creating its parent folders when needed."
+  [path]
   (let [path (.toPath (io/file path))]
     (Files/createDirectories (.getParent path) (make-array FileAttribute 0))
     (FileChannel/open path (into-array OpenOption [StandardOpenOption/CREATE StandardOpenOption/READ StandardOpenOption/WRITE]))))
 
-(defn- take-file!
+(defn take-file!
+  "Try to hold a file lock, sharing an existing shared lock when allowed."
   [path shared?]
   (locking registry
     (if-let [entry (get @registry path)]
@@ -70,7 +73,11 @@
             (.close channel)
             (throw e)))))))
 
-(defn- release-file! [path]
+(defn release-file!
+  "Release one holder of the file lock at `path`.
+
+  When it was the last holder, release the lock and close its channel."
+  [path]
   (locking registry
     (when-let [{:keys [holders]
                 :as entry} (get @registry path)]
@@ -82,7 +89,9 @@
             (.close ^FileChannel (:channel entry))
             (swap! registry dissoc path)))))))
 
-(defn- share-liveness! [path]
+(defn share-liveness!
+  "Switch a held file lock to shared access and return its path on success."
+  [path]
   (locking registry
     (let [{:keys [channel lock]} (get @registry path)]
       (.release ^FileLock lock)
@@ -197,9 +206,14 @@
 (def ^:dynamic *poll-ms* 20)
 
 (defn- nano-time [] (System/nanoTime))
-(defn- pause! [ms] (Thread/sleep (long ms)))
+(defn pause!
+  "Pause the calling thread for `ms` milliseconds."
+  [ms] (Thread/sleep (long ms)))
 
-(defn- wait-for!
+(defn wait-for!
+  "Call `acquire!` until it returns a lock or `wait-ms` passes.
+
+  Return a map with `:ms`, the time spent, and `:held`, the lock, when it got one."
   [acquire! wait-ms]
   (let [started (nano-time)
         until (+ started (* 1000000 wait-ms))]
@@ -212,10 +226,14 @@
             (do (pause! (min *poll-ms* left)) (recur))
             {:ms (long (/ (- (nano-time) started) 1e6))}))))))
 
-(defn- core-files [cores]
+(defn core-files
+  "Return the lock file paths for the given number of cores."
+  [cores]
   (mapv #(lock-file (str "core-" % ".lock")) (range cores)))
 
-(defn- take-cores! [paths n]
+(defn take-cores!
+  "Try to reserve up to `n` core paths while holding the allocation gate."
+  [paths n]
   (locking registry
     (let [gate (lock-file "cores.lock")]
       (when (take-file! gate false)

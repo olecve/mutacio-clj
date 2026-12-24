@@ -63,7 +63,8 @@
   (let [long-def (repeat 61 {:def "big"
                              :outcome :failed})
         results (cons {:def "a"
-                       :outcome :failed} long-def)]
+                       :outcome :failed}
+                      long-def)]
     (is (= "a    .  1/1 killed  [1/62]"
            (first (str/split-lines (run-output results results)))))))
 
@@ -92,10 +93,12 @@
                        (results {:outcome :no-coverage} {:outcome :timeout})))
         "a timeout reaches the definition too")
     (is (= "a  N.  1/2 killed, 1 no coverage  [2/2]"
-           (first-line (results {:outcome :no-coverage} {:outcome :failed
-                                                         :at-load? true})
-                       (results {:outcome :no-coverage} {:outcome :failed
-                                                         :at-load? true})))
+           (first-line (results {:outcome :no-coverage}
+                                {:outcome :failed
+                                 :at-load? true})
+                       (results {:outcome :no-coverage}
+                                {:outcome :failed
+                                 :at-load? true})))
         "a mutant that threw while it loaded shows nothing about the tests")
     (is (= ["a  N  0/1 killed, 1 survived  [1/2]"
             "b  N  0/1 killed, 1 no coverage  [2/2]"]

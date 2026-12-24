@@ -45,7 +45,8 @@
     (with-open [reader (PushbackReader. (StringReader. line))]
       (let [eof (Object.) options {:eof eof
                                    :readers {}
-                                   :default (fn [& _] (throw (error/setup-error "Tagged socket message.")))} message (edn/read options reader)]
+                                   :default (fn [& _] (throw (error/setup-error "Tagged socket message.")))}
+            message (edn/read options reader)]
         (when-not (and (map? message) (plain? message) (identical? eof (edn/read options reader))) (throw (error/setup-error "Expected one plain EDN map.")))
         message))
     (catch Exception _ (let [e (error/setup-error "Malformed socket worker message.")] (throw (ex-info (ex-message e) (assoc (ex-data e) ::line line)))))))
@@ -163,7 +164,7 @@
   (and (map? job) (vector? test-nss) (every? symbol? test-nss)
        (case type
          :namespaces (and (vector? namespaces) (every? (set test-nss) namespaces))
-         :tests (and (vector? tests) (every? qualified-symbol? tests) (every? (set test-nss) (map (comp symbol namespace) tests)) (<= (count (set (map namespace tests))) 1))
+         :tests (and (vector? tests) (every? qualified-symbol? tests) (every? (set test-nss) (map (comp symbol namespace) tests)) (<= (->> tests (map namespace) set count) 1))
          :batch (and (vector? jobs) (every? #(and (job? %) (= test-nss (:test-nss %))) jobs))
          false)))
 

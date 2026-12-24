@@ -154,7 +154,7 @@
 (defn- posix-dir?
   "Return true when the disk that holds `dir` has POSIX permissions, asked apart from the code under test."
   [dir]
-  (.supportsFileAttributeView (Files/getFileStore (.toPath dir)) "posix"))
+  (-> dir .toPath Files/getFileStore (.supportsFileAttributeView "posix")))
 
 (defn- with-posix-dir
   "Call `f` with a temporary folder, when its file system has POSIX permissions.
@@ -209,9 +209,11 @@
         (spit file "(ns app.core)\n(defn label [x]\n  (if (> x 0) :up :down))\n")
         (set-permissions! file "rwxr-xr-x")
         (apply/apply-mutant (str file) "3:8:>" kept)
-        (is (= "rwxr-xr-x" (permissions file)) "after --apply")
+        (is (= "rwxr-xr-x" (permissions file))
+            "after --apply")
         (apply/restore-mutant kept)
-        (is (= "rwxr-xr-x" (permissions file)) "after --restore")))))
+        (is (= "rwxr-xr-x" (permissions file))
+            "after --restore")))))
 
 (deftest restore-mutant-leaves-gone-file-to-user
   (fixtures/with-temp-dir

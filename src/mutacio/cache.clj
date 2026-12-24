@@ -297,9 +297,10 @@
                              (every? #(< % Double/POSITIVE_INFINITY) (vals times)))
                     times))
                 (catch Exception _ nil)))
-            (sort-by (fn [^java.io.File file] [(- (.lastModified file)) (.getName file)])
-                     (filter #(re-matches #"\.baseline-[0-9a-f]{64}\.edn" (.getName ^java.io.File %))
-                             (.listFiles (io/file dir))))))))
+            (->> (io/file dir)
+                 .listFiles
+                 (filter #(re-matches #"\.baseline-[0-9a-f]{64}\.edn" (.getName ^java.io.File %)))
+                 (sort-by (fn [^java.io.File file] [(- (.lastModified file)) (.getName file)])))))))
 
 (defn- prune-baselines! [file]
   ;; Per-target JVMs need separate keys, but old selections and classpaths must not grow the cache forever.
@@ -409,7 +410,7 @@
                               {})
                    :plans (if resume? (:plans old {}) {})
                    :notes (if resume? (:notes old {}) {})})
-     :tests {:test-nss (vec (sort (map symbol (:test-nss key))))
+     :tests {:test-nss (->> key :test-nss (map symbol) sort vec)
              :all-tests (get-in key [:options :all-tests])}
      :previous-tests (:last-run-tests old)
      :previous (:last-run old)}))
@@ -528,7 +529,8 @@
   holds no outcome of the mutant, or is missing or no cache that [[open!]] would read, nothing
   is written."
   [{:keys [entry file write-whole]
-    :or {write-whole apply/write-whole}} {:keys [id place]}]
+    :or {write-whole apply/write-whole}}
+   {:keys [id place]}]
   (let [held? (fn [[result-id result]] (or (= id result-id) (= place (:place result))))
         on-disk (when-let [path @file]
                   (try (checked-entry path) (catch Exception _ nil)))]

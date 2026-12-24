@@ -41,7 +41,7 @@
           ["body-map" 14 "2" "3"]
           ["two-lines" 16 "when" "when-not"]
           ["two-lines" 16 "1" "0"]]
-         (swaps-of (forms/mutants (forms/top-level-forms source))))
+         (-> source forms/top-level-forms forms/mutants swaps-of))
       (str "ns form, comment, discarded, quoted, metadata, attr map and cljs-branch code skipped; a hinted form"
            " mutated; forms loaded once and other forms left out; numbers in def values left out")))
 
@@ -55,7 +55,7 @@
                     "(defn numbers [] [0 1 7 -1 -5 9223372036854775807"
                     " 0x10 +1 007 -0 2r101 1N 1M 1.5 1/2 \\1 \"1\" :1])\n")]
     (is (= [["0" "1"] ["1" "0"] ["7" "8"] ["-1" "0"] ["-5" "-4"] ["9223372036854775807" "9223372036854775808N"]]
-           (map (juxt :from #(pr-str (:to %))) (without-bodies (forms/mutants (forms/top-level-forms source)))))
+           (->> source forms/top-level-forms forms/mutants without-bodies (map (juxt :from #(pr-str (:to %))))))
         "0 and 1 swap, other integers go up by one; other notations, numbers that are no integer and characters kept")))
 
 (deftest scope-skips-number-mutant-named-in-marker
@@ -107,17 +107,18 @@
           ["spliced-b" 8 "if" "if-not"]
           ["spliced-b" 8 "1" "0"]
           ["spliced-b" 8 "2" "3"]]
-         (swaps-of (forms/mutants (forms/top-level-forms wrapped-source))))
+         (-> wrapped-source forms/top-level-forms forms/mutants swaps-of))
       (str "definition under metadata or in a clj branch kept; only branch Clojure reads mutated; a def's value"
            " map is no attribute map")))
 
 (deftest tagged-literals-are-not-reader-conditionals
   (is (empty? (forms/top-level-forms "#app/data (:clj (defn f [x] (inc x)))")))
   (is (= ["inc"]
-         (map :from (without-bodies
-                     (forms/mutants
-                      (forms/top-level-forms
-                       "(defn f [x] [#app/data (:clj (when x 1)) (inc x)])")))))
+         (->> (forms/top-level-forms
+               "(defn f [x] [#app/data (:clj (when x 1)) (inc x)])")
+              forms/mutants
+              without-bodies
+              (map :from)))
       "a tagged literal does not select a Clojure branch"))
 
 (def ^:private marked-source
@@ -288,30 +289,38 @@
 
 (deftest mutants-leave-definition-names-alone
   (is (= [["last" "first"]]
-         (map (juxt :from #(pr-str (:to %)))
-              (without-bodies (forms/mutants (forms/top-level-forms (str "(ns app.x (:refer-clojure :exclude [first]))\n"
-                                                                         "(defn first [xs] (last xs))\n"
-                                                                         "(defmethod first :a [xs] xs)\n"
-                                                                         "(defn ^:private last [xs] xs)\n"))))))
+         (->> (str "(ns app.x (:refer-clojure :exclude [first]))\n"
+                   "(defn first [xs] (last xs))\n"
+                   "(defmethod first :a [xs] xs)\n"
+                   "(defn ^:private last [xs] xs)\n")
+              forms/top-level-forms
+              forms/mutants
+              without-bodies
+              (map (juxt :from #(pr-str (:to %))))))
       "only body swap; names of defn, defmethod and metadata-wrapped name kept"))
 
 (deftest uneval-forms-do-not-count-as-children
-  (let [mutants (without-bodies
-                 (forms/mutants (forms/top-level-forms (str "(ns app.x (:refer-clojure :exclude [first]))\n"
-                                                            "(defmethod route #_old-dispatch true [_] (if true 1 2))\n"
-                                                            "(defn #_ignored first [xs] (last xs))\n"
-                                                            "(#_note defn later [x] (when x 1))\n"))))]
+  (let [mutants (-> (str "(ns app.x (:refer-clojure :exclude [first]))\n"
+                         "(defmethod route #_old-dispatch true [_] (if true 1 2))\n"
+                         "(defn #_ignored first [xs] (last xs))\n"
+                         "(#_note defn later [x] (when x 1))\n")
+                    forms/top-level-forms
+                    forms/mutants
+                    without-bodies)]
     (is (= [["route" "if"] ["route" "true"] ["route" "1"] ["route" "2"] ["first" "last"] ["later" "when"] ["later" "1"]]
            (map (juxt :def :from) mutants))
         "the dispatch value and the names stay, though a #_ form comes before them, and the mutants keep the names")
     (is (= [46] (keep #(when (= "true" (:from %)) (:col %)) mutants))
         "the true in the body, not the dispatch value"))
   (is (= ["f" "g" "h"]
-         (map :def (filter #(= :body (:swap %))
-                           (forms/mutants (forms/top-level-forms (str "(ns app.x)\n"
-                                                                      "(def f (fn [x] (inc x)) #_old)\n"
-                                                                      "(defn g #_old [x] (inc x))\n"
-                                                                      "(defn h (#_x [y] y))\n"))))))
+         (->> (str "(ns app.x)\n"
+                   "(def f (fn [x] (inc x)) #_old)\n"
+                   "(defn g #_old [x] (inc x))\n"
+                   "(defn h (#_x [y] y))\n")
+              forms/top-level-forms
+              forms/mutants
+              (filter #(= :body (:swap %)))
+              (map :def)))
       "a #_ after a def's fn, before a parameter vector, or in front of an arity leaves the function as it is")
   (is (= ["k"] (:const-defs (forms/scope "(ns app.x)\n(def #_old ^:const k 1)\n" {})))
       "a #_ before a ^:const name")
@@ -320,7 +329,7 @@
       "an attribute map after a #_"))
 
 (deftest skip-reasons-merge-as-defn-merges-metadata
-  (let [reasons #(distinct (map :skip-reason (:ignored (forms/scope (str "(ns app.x)\n" %) {}))))]
+  (let [reasons #(->> (forms/scope (str "(ns app.x)\n" %) {}) :ignored (map :skip-reason) distinct)]
     (is (= ["after"] (reasons "(defn f {:mutate/skip \"before\"} ([x] (inc x)) {:mutate/skip \"after\"})\n"))
         "the map after the last arity wins")
     (is (= ["map"] (reasons "(defn ^{:mutate/skip \"name\"} f {:mutate/skip \"map\"} [x] (inc x))\n"))
@@ -395,7 +404,7 @@
        "(defn checked-nil [x] {:pre [x]} nil)\n"))
 
 (deftest mutants-replace-each-arity-body-with-nil
-  (let [bodies (filter #(= :body (:swap %)) (forms/mutants (forms/top-level-forms bodies-source)))]
+  (let [bodies (->> bodies-source forms/top-level-forms forms/mutants (filter #(= :body (:swap %))))]
     (is (= [["long-body" 4 3 5 10 "(prn x) #_(gone)\n  (inc x)"]
             ["arities" 6 27 6 40 "(arities x 1)"]
             ["arities" 6 49 6 56 "(+ x y)"]

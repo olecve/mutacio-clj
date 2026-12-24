@@ -22,14 +22,15 @@
   "Return the counts of `outcomes`, such as \"3/4 killed, 1 survived\". An outcome that did not happen is left out."
   [outcomes]
   (let [counts (frequencies outcomes)]
-    (str/join ", " (cons (str (get counts :failed 0) "/" (count outcomes) " killed")
-                         (keep (fn [[outcome label]]
-                                 (when-let [n (get counts outcome)]
-                                   (str n " " label)))
-                               [[:passed "survived"]
-                                [:no-coverage "no coverage"]
-                                [:timeout "timed out"]
-                                [:unviable "did not compile"]])))))
+    (->> [[:passed "survived"]
+          [:no-coverage "no coverage"]
+          [:timeout "timed out"]
+          [:unviable "did not compile"]]
+         (keep (fn [[outcome label]]
+                 (when-let [n (get counts outcome)]
+                   (str n " " label))))
+         (cons (str (get counts :failed 0) "/" (count outcomes) " killed"))
+         (str/join ", "))))
 
 (defn- pad [text width]
   (str text (str/join (repeat (- width (count text)) " "))))
@@ -40,7 +41,7 @@
   `reused` are the results that the cache gives instead of a run. They count, as the report
   counts them, to tell which definitions the tests reach."
   [mutants reused]
-  (let [per-def (vals (frequencies (map :def mutants)))]
+  (let [per-def (->> mutants (map :def) frequencies vals)]
     ;; mutate: skip 0: a name is never empty, so a start of 1 gives the same width
     (atom {:name-width (transduce (map (comp count :def)) max 0 mutants)
            ;; mutate: skip 0: a definition here has a mutant, so a start of 1 gives the same width
