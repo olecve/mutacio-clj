@@ -185,7 +185,8 @@
                         :baseline-stages {:tests-ms 2} :baseline-recording-stages {:wrap-ms 1})]
     (with-redefs [run/with-instrument-recording (fn [f] (f))
                   run/baseline (fn [& _] (assoc portable :thread (Thread.)))]
-      (let [loaded (worker/step {:phase :new
+      (let [before (System/currentTimeMillis)
+            loaded (worker/step {:phase :new
                                  :identity identity}
                                 connection
                                 (command identity :init {:targets []
@@ -196,7 +197,7 @@
         (is (= :loaded (:type reply)))
         (is (nat-int? (:load-ms reply)))
         (is (= (.getStartTime (java.lang.management.ManagementFactory/getRuntimeMXBean)) (:started-at-ms reply)))
-        (is (<= (:started-at-ms reply) (:ready-at-ms reply)))
+        (is (<= before (:ready-at-ms reply) (System/currentTimeMillis)))
         (worker/step (assoc loaded :phase :ready-for-baseline-job) connection (command identity :baseline-job {:job-id 0
                                                                                                                :job job}))
         (is (= :job-started (:type (transport/receive! main 20))))
