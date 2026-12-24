@@ -27,7 +27,7 @@
        (doseq [file (file-seq (io/file "test-projects" project)) :when (.isFile ^File file)]
          (let [relative (-> (io/file "test-projects" project) .toPath (.relativize (.toPath ^File file)) str)]
            (fixtures/write! root relative (change (slurp file)))))
-       (let [jvm (@#'main/this-jvm) resource io/resource registry @(ns-resolve 'clojure.spec.alpha 'registry-ref) specs @registry instrumented @(ns-resolve 'clojure.spec.test.alpha 'instrumented-vars) wrappers @instrumented
+       (let [jvm (main/this-jvm) resource io/resource registry @(ns-resolve 'clojure.spec.alpha 'registry-ref) specs @registry instrumented @(ns-resolve 'clojure.spec.test.alpha 'instrumented-vars) wrappers @instrumented
              processes (atom []) start-process! socket-worker/start-process!]
          (with-redefs-fn {#'run/instrument-options (atom {})}
            (fn []
@@ -81,12 +81,12 @@
 (deftest a-real-worker-dying-while-another-works-publishes-no-record
   (with-project "baseline-worker-loss" '[mutacio.fixtures.target mutacio.fixtures.target-test]
     (fn [root options]
-      (let [jvm (@#'main/this-jvm) marker (io/file root "other-working")]
+      (let [jvm (main/this-jvm) marker (io/file root "other-working")]
         (with-redefs-fn {#'main/this-jvm #(update jvm :jvm-options conj (str "-Dloss.marker=" marker)
                                                   (str "-Dloss.parent-pid=" (.pid (java.lang.ProcessHandle/current))))}
           #(is (thrown-with-msg? clojure.lang.ExceptionInfo #"(connection|worker|job)"
-                                 (with-out-str (@#'main/shared-baseline {'mutacio.fixtures.target ["label"]}
-                                                                        '[mutacio.fixtures.target-test] (assoc options :jobs 2))))))
+                                 (with-out-str (main/shared-baseline {'mutacio.fixtures.target ["label"]}
+                                                                     '[mutacio.fixtures.target-test] (assoc options :jobs 2))))))
         (is (.isFile marker))
         (is (empty? (filter #(str/starts-with? (.getName ^File %) ".baseline-") (file-seq (io/file root "cache")))))))))
 
@@ -127,10 +127,10 @@
   (with-project "baseline-jobs" (cons 'mutacio.fixtures.target test-nss)
     (fn [_ options]
       (let [options (assoc options :jobs 1)]
-        (with-out-str (@#'main/shared-baseline targets test-nss options))
+        (with-out-str (main/shared-baseline targets test-nss options))
         (with-redefs [socket-worker/with-worker (fn [& _] (throw (AssertionError. "reused baseline started a worker")))]
           (let [result (atom nil)]
-            (with-out-str (reset! result (@#'main/shared-baseline targets test-nss options)))
+            (with-out-str (reset! result (main/shared-baseline targets test-nss options)))
             (is (:baseline-reused? @result))
             (is (= 6 (get-in @result [:covered :test-count])))))))))
 
@@ -138,7 +138,7 @@
   (with-project "baseline-jobs" (cons 'mutacio.fixtures.target test-nss)
     #(str/replace % "(is (= :up (target/label true)))" "(is false)")
     (fn [root options]
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"failed" (with-out-str (@#'main/shared-baseline targets test-nss (assoc options :jobs 1)))))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"failed" (with-out-str (main/shared-baseline targets test-nss (assoc options :jobs 1)))))
       (is (empty? (filter #(str/starts-with? (.getName ^File %) ".baseline-") (file-seq (io/file root "cache"))))))))
 
 (defn- with-auth-connection [f]
@@ -177,7 +177,7 @@
 (defn- session [root options f]
   (lock/with-folder (lock/project-folder) nil
     (fn [{:keys [identity]}]
-      (socket-worker/with-worker (assoc (@#'main/this-jvm) :folder-lock identity)
+      (socket-worker/with-worker (assoc (main/this-jvm) :folder-lock identity)
         {:run-id "test-run"
          :worker 1
          :generation 1
@@ -214,7 +214,7 @@
                       {:baseline-stages {}})))))))
 
 (defn- sleeper [root]
-  (let [{:keys [java classpath]} (@#'main/this-jvm)]
+  (let [{:keys [java classpath]} (main/this-jvm)]
     (-> (ProcessBuilder. ^java.util.List [java "-cp" classpath "clojure.main" "-e" "(Thread/sleep 60000)"])
         main/without-option-variables
         (.redirectErrorStream true)
@@ -242,7 +242,7 @@
       (let [start socket-worker/start-process! owned (atom nil) other (sleeper root) started (System/nanoTime)]
         (try
           (with-redefs [socket-worker/start-process! (fn [builder] (let [process (start builder)] (compare-and-set! owned nil process) process))]
-            (is (thrown-with-msg? clojure.lang.ExceptionInfo #"missing.*worker-load-ms" (with-out-str (@#'main/shared-baseline targets test-nss (assoc options :jobs 1 ::main/load-wait-ms 6000))))))
+            (is (thrown-with-msg? clojure.lang.ExceptionInfo #"missing.*worker-load-ms" (with-out-str (main/shared-baseline targets test-nss (assoc options :jobs 1 ::main/load-wait-ms 6000))))))
           (is (some? @owned))
           (is (not (.isAlive ^Process @owned)))
           (is (.isAlive ^Process other))
@@ -306,7 +306,7 @@
     (fn [root options]
       (with-replies #(if (= :job-completed (:type %)) [(assoc % :input-fingerprint "wrong")] [%])
         (fn []
-          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"fingerprint" (with-out-str (@#'main/shared-baseline targets test-nss (assoc options :jobs 1)))))
+          (is (thrown-with-msg? clojure.lang.ExceptionInfo #"fingerprint" (with-out-str (main/shared-baseline targets test-nss (assoc options :jobs 1)))))
           (is (empty? (filter #(str/starts-with? (.getName ^File %) ".baseline-") (file-seq (io/file root "cache"))))))))))
 
 (defn- await-file [file wait-ms]
@@ -328,7 +328,7 @@
 (defn- coordinator-death [force? & [suspend?]]
   (fixtures/with-temp-dir
     (fn [root]
-      (let [{:keys [java classpath]} (@#'main/this-jvm)
+      (let [{:keys [java classpath]} (main/this-jvm)
             parent (-> (ProcessBuilder. ^java.util.List [java (str "-Dmutacio.lock-dir=" (io/file root "locks")) "-cp" classpath "clojure.main" "-m" "mutacio.socket-worker-process" (str root)]) main/without-option-variables (.redirectErrorStream true) (.redirectOutput (io/file root "parent.log")) .start)
             worker (atom nil)]
         (try
@@ -370,7 +370,7 @@
   (with-project "baseline-jobs" (cons 'mutacio.fixtures.target test-nss)
     #(str/replace % "(ns mutacio.fixtures.target)" (str "(ns mutacio.fixtures.target) (when " (child-worker-condition) " (.addShutdownHook (Runtime/getRuntime) (Thread. (fn [] (Thread/sleep 60000)))))"))
     (fn [root options]
-      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"during shutdown" (with-out-str (@#'main/shared-baseline targets test-nss (assoc options :jobs 1)))))
+      (is (thrown-with-msg? clojure.lang.ExceptionInfo #"during shutdown" (with-out-str (main/shared-baseline targets test-nss (assoc options :jobs 1)))))
       (is (empty? (filter #(str/starts-with? (.getName ^File %) ".baseline-") (file-seq (io/file root "cache"))))))))
 
 (deftest rejected-bootstrap-connections-do-not-prevent-a-correct-worker-from-connecting

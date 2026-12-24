@@ -54,7 +54,7 @@
                (throw (error/setup-error (str "No mutant " % " in the source."))))
           ids)))
 
-(defn- prepare-source
+(defn prepare-source
   "Read the scope and cache of `source`, and decide whether its target needs a baseline."
   [file source {:keys [defs since cache fresh iterate]}]
   (let [started (System/nanoTime)
@@ -98,7 +98,9 @@
       (catch Exception e
         (println (str "Warning: the baseline key could not be made, so the run uses a full baseline: " (ex-message e)))))))
 
-(defn- baseline-job-traces [replies]
+(defn baseline-job-traces
+  "Collect the worker identity and test trace from each baseline reply."
+  [replies]
   (mapv (fn [reply]
           (assoc (select-keys reply [:worker :generation :job-id])
                  :baseline-trace (or (:baseline-trace reply) (get-in reply [:record :baseline-trace])))) replies))
@@ -146,7 +148,9 @@
            :show-test-output (boolean (:show-test-output options))}
     (:baseline-timeout options) (assoc :baseline-timeout (:baseline-timeout options))))
 
-(defn- merge-baseline-replies [inventory jobs replies options]
+(defn merge-baseline-replies
+  "Merge accepted baseline replies within the total time limit."
+  [inventory jobs replies options]
   (let [records (mapv (fn [reply] {:id (:job-id reply)
                                    :baseline (:record reply)}) replies)
         accepted-ms (reduce + 0 (map (comp :ms :record) replies))]
@@ -155,7 +159,9 @@
     (run/merge-baselines inventory jobs records {:timeout-ms (:timeout options)
                                                  :baseline-timeout (:baseline-timeout options)})))
 
-(defn- worker-operation [w f]
+(defn worker-operation
+  "Call `f` and add worker details to any failure when available."
+  [w f]
   (try (f)
        (catch Exception e
          (throw (if (:diagnostics w) (socket-worker/worker-failure w e) e)))))
@@ -169,14 +175,17 @@
       nil)
     (worker-operation w #(send! w type payload stage until))))
 
-(defn- diagnosed-receiver [receive!]
+(defn diagnosed-receiver
+  "Wrap a receiver to track worker failures and changes to the job deadline."
+  [receive!]
   (fn [w stage until wait-ms job-id poll-ms]
     (worker-operation w
                       #(let [next-until (receive! w stage until wait-ms job-id poll-ms)]
                          (when (not= until next-until) (socket-worker/phase! w :job wait-ms job-id))
                          next-until))))
 
-(defn- baseline-work-failure
+(defn baseline-work-failure
+  "Keep completed baseline times and worker details with the original failure."
   ([e result]
    (ex-info (ex-message e)
             (merge (select-keys result [:baseline-job-times :baseline-worker-times])
@@ -389,7 +398,7 @@
 
 (declare this-jvm with-folder-lock)
 
-(defn- baseline-worker-count
+(defn baseline-worker-count
   "Limit workers to the number of fixture-aware units in the loaded inventory."
   [test-nss requested]
   (min requested (->> test-nss
@@ -398,7 +407,9 @@
                              (if whole? 1 (count tests))))
                       (reduce + 0))))
 
-(defn- worker-limits [options]
+(defn worker-limits
+  "Return the worker time limits and cache folder from `options`."
+  [options]
   {:cache-dir (:cache-dir options)
    ; mutate: skip 300000: one extra millisecond does not change the startup allowance
    :load-wait-ms (get options ::load-wait-ms 300000)
@@ -409,7 +420,9 @@
    ; mutate: skip 10000: one extra millisecond does not change the dump allowance
    :dump-wait-ms (get options ::dump-wait-ms 10000)})
 
-(defn- with-baseline-resources [options n f]
+(defn with-baseline-resources
+  "Call `f` with worker resources and keep their wait times on failure."
+  [options n f]
   (try
     (lock/with-resources (assoc (select-keys options [:cores :core-wait-ms :machine-wait-ms]) :shares n) f)
     (catch Exception e
@@ -454,7 +467,9 @@
     (parallel-baseline targets test-nss options snapshot! hints)
     (with-folder-lock options #(parallel-baseline targets test-nss % snapshot! hints))))
 
-(defn- worker-baseline [targets test-nss options n snapshot! hints]
+(defn worker-baseline
+  "Run the baseline in child JVMs when jobs are requested, or in this JVM otherwise."
+  [targets test-nss options n snapshot! hints]
   (if (:jobs options)
     (socket-baseline targets test-nss options snapshot! hints)
     (in-jvm-baseline targets test-nss options n snapshot! hints)))
@@ -537,7 +552,9 @@
       (seq (:baseline-recording-stages baseline)) (assoc :baseline-recording-stages (run/stage-times (:baseline-recording-stages baseline) (long (get-in baseline [:baseline-stages :recording-ms]))))
       write-check (assoc :baseline-write-check-ms (:ms write-check)))))
 
-(defn- with-baseline-trace [trace result options origin]
+(defn with-baseline-trace
+  "Add worker startup and job steps to the baseline trace."
+  [trace result options origin]
   (let [counter (:trace-jvm-counter options (atom 1))
         numbers (atom {})
         number! (fn [worker generation]
@@ -561,7 +578,7 @@
                     (update :start-ms + (- (:origin-ms baseline-trace) origin))))]
     (update trace :steps #(vec (sort-by :start-ms (concat % starts steps))))))
 
-(defn- shared-baseline
+(defn shared-baseline
   "Reuse an exact baseline record, or run every test and store the calls, times and write allowances."
   [targets test-nss options]
   (let [stages (atom {})
@@ -592,7 +609,9 @@
                                                                       :since (:since summary)})) report-state)
     (println (str "HTML report written to " html))))
 
-(defn- baseline-failure-report! [e target test-nss options]
+(defn baseline-failure-report!
+  "Write a report for a failed baseline and return its summary."
+  [e target test-nss options]
   (let [summary (merge (report/summarize {:stopped (ex-message e)})
                        (select-keys options [:trace-origin-ms])
                        {:target target
@@ -611,7 +630,7 @@
                          :baseline-reused? (:baseline-reused? summary false)
                          :start start}]))
 
-(defn- print-target-summary
+(defn print-target-summary
   "Print the final summary with its source and any console stop reason."
   [summary options]
   (let [context (:page-context (meta summary))]
@@ -800,7 +819,9 @@
                                      " that ends in .edn is one file now. Remove the folder or give another path."))))
     path))
 
-(defn- with-folder-lock [options f]
+(defn with-folder-lock
+  "Call `f` with folder ownership and machine resources held for the run."
+  [options f]
   (if (::folder-lock options)
     (f options)
     (lock/with-folder (or (::folder options) (lock/project-folder)) (:folder-lock options) (boolean (:until-exit? options))
@@ -814,7 +835,9 @@
   (output/report-data (assoc (report/run-summary summaries started)
                              :lock-ms lock-ms :resource-locks resource-locks) state))
 
-(defn- write-partial! [summaries targets path started options]
+(defn write-partial!
+  "Write completed targets to the combined report while more targets remain."
+  [summaries targets path started options]
   (when (and path (< (count summaries) (count targets))
              (not (contains? (get-in options [:report-state :deferred]) (output/resolved path (:report-state options)))))
     (output/write! path
@@ -824,7 +847,7 @@
                                     targets (count summaries))))
                    (:report-state options))))
 
-(defn- finish-run
+(defn finish-run
   "Write the combined report when requested, print the totals, and return the run's exit code."
   [summaries report started one-target? lock-ms resource-locks & [state in-child?]]
   (let [summary (combined-summary summaries started lock-ms resource-locks state)]
@@ -1003,7 +1026,7 @@
        (map #(.getAbsolutePath (io/file (if (empty? %) "." %))))
        (str/join File/pathSeparator)))
 
-(defn- this-jvm
+(defn this-jvm
   "Return how to start a JVM like this one: its java command, JVM options and classpath, and the folder it runs in."
   []
   {:java (str (io/file (System/getProperty "java.home") "bin" "java"))
@@ -1055,7 +1078,7 @@
   "Tell a child to leave restarts to its parent, which also chose the tests, so it need not warn about `-t`."
   ["-Dmutacio.tests-selected=true" "-Dmutacio.child=true"])
 
-(defn- copy-output
+(defn copy-output
   "Copy what `process` writes in UTF-8 to `*out*` as it comes, while `open?` holds true.
 
   Once `open?` is false, under the lock of `open?`, no more output comes through, though the read goes on until the
@@ -1075,7 +1098,7 @@
               (recur))))))
     (catch IOException _ nil)))
 
-(defn- run-child
+(defn run-child
   "Run `args` in a new JVM started as `jvm` describes, copy its output as it comes, and return its exit code.
 
   It returns {:exit … :ended? true} when the child still ran [[exit-wait-ms]] after `report` appeared,
@@ -1152,7 +1175,8 @@
     (nil? summary) (str "its JVM ended with exit code " exit " and wrote no report")
     (not= exit (report/exit-code summary)) (str "its JVM ended with exit code " exit " after it wrote its report")))
 
-(defn- with-child-trace
+(defn with-child-trace
+  "Add a child trace with distinct JVM numbers and times relative to the parent."
   [summary options launch-ms ended-ms]
   (let [origin (:trace-origin-ms options launch-ms)
         child-origin (:trace-origin-ms summary ended-ms)
@@ -1165,7 +1189,7 @@
            :trace (report/child-trace (:trace summary) jvm (- child-origin origin)
                                       (- launch-ms origin) (max 0 (- child-origin launch-ms))))))
 
-(defn- mutate-in-child
+(defn mutate-in-child
   "Run `target` in a JVM of its own, as [[child-args]] and [[run-child]] do, and return the summary of its report.
 
   The EDN report goes to `reports/<target>.edn` in `cache-dir`, or the default cache folder.
@@ -1214,7 +1238,7 @@
   [summary]
   (and (:stuck-mutant summary) (= :stuck (:stop-reason summary)) (not (:restore-error summary))))
 
-(defn- handoff-stop
+(defn handoff-stop
   "Return a file-change stop against the command's own baseline, or nil when no file changed.
 
   The stuck mutant of the handoff, whose thread still runs, changed the files, so its cached
@@ -1236,7 +1260,7 @@
                      {:id handoff-mutant})))
         (vary-meta (merge summary stop {:exit 2}) assoc ::guard-stop true)))))
 
-(defn- resume-target
+(defn resume-target
   "Run `target` in children until it finishes, stops for another reason, or reaches [[max-target-restarts]].
 
   Start from `summary` when this JVM already ran the target. Each replacement reuses the cache,
@@ -1623,7 +1647,7 @@
        (println (if (::error/setup (ex-data e)) (ex-message e) (str "The run failed: " e)))
        2))))
 
-(defn- command-jvm
+(defn command-jvm
   "Read the private child handoff and command settings from JVM properties."
   []
   {:until-exit? true

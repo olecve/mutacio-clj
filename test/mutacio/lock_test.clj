@@ -530,17 +530,17 @@
   (let [events (atom []) acquire lock/take-file! release lock/release-file!]
     (with-redefs [lock/take-file! (fn [path shared?] (swap! events conj [:acquire path]) (acquire path shared?))
                   lock/release-file! (fn [path] (swap! events conj [:release path]) (release path))]
-      (@#'main/with-folder-lock (resource-options)
-                                (fn [options]
-                                  (let [before @events]
+      (main/with-folder-lock (resource-options)
+        (fn [options]
+          (let [before @events]
             ;; Nested entry points and exact reuse must keep the original allocation.
-                                    (@#'main/with-folder-lock options
-                                                              (fn [nested] (is (= options nested)) (is (= before @events))))
-                                    (is (= 1 (get-in options [:resource-locks :core-count])))
-                                    (is (nil? (acquire (machine-file) false)))
-                                    (doseq [path (lock/core-files 1)] (is (nil? (acquire path false))))
-                                    (is (= [(.getCanonicalPath (io/file *root* "locks" "cores.lock"))]
-                                           (mapv second (filter #(= :release (first %)) @events)))))))
+            (main/with-folder-lock options
+              (fn [nested] (is (= options nested)) (is (= before @events))))
+            (is (= 1 (get-in options [:resource-locks :core-count])))
+            (is (nil? (acquire (machine-file) false)))
+            (doseq [path (lock/core-files 1)] (is (nil? (acquire path false))))
+            (is (= [(.getCanonicalPath (io/file *root* "locks" "cores.lock"))]
+                   (mapv second (filter #(= :release (first %)) @events)))))))
       (is (= 5 (count (filter #(= :release (first %)) @events)))))))
 
 (deftest cross-process-core-contention-keeps-shared-machine-access
@@ -625,22 +625,22 @@
 (deftest main-children-join-the-serial-reservation-even-when-empty
   (doseq [cores [0 1]]
     (with-out-str
-      (@#'main/with-folder-lock (assoc (resource-options) :cores cores)
-                                (fn [parent]
-                                  (let [paths (:core-paths parent)]
-                                    (is (= cores (count paths)))
-                                    (with-redefs [lock/pause! (fn [_] (throw (AssertionError. "child waited for a core")))
-                                                  lock/take-cores! (fn [& _] (throw (AssertionError. "child reserved another core")))]
-                                      (let [output (with-out-str
-                                                     (@#'main/with-folder-lock {:folder-lock (:folder-lock parent)
-                                                                                :core-paths paths
-                                                                                :machine-wait-ms 0}
-                                                                               (fn [child]
-                                                                                 (is (= paths (:core-paths child)))
-                                                                                 (is (= 2 (:holders (get @lock/registry (machine-file)))))
-                                                                                 (doseq [path paths]
-                                                                                   (is (= 2 (:holders (get @lock/registry path))))))))]
-                                        (is (= "" output))))))))))
+      (main/with-folder-lock (assoc (resource-options) :cores cores)
+        (fn [parent]
+          (let [paths (:core-paths parent)]
+            (is (= cores (count paths)))
+            (with-redefs [lock/pause! (fn [_] (throw (AssertionError. "child waited for a core")))
+                          lock/take-cores! (fn [& _] (throw (AssertionError. "child reserved another core")))]
+              (let [output (with-out-str
+                             (main/with-folder-lock {:folder-lock (:folder-lock parent)
+                                                     :core-paths paths
+                                                     :machine-wait-ms 0}
+                               (fn [child]
+                                 (is (= paths (:core-paths child)))
+                                 (is (= 2 (:holders (get @lock/registry (machine-file)))))
+                                 (doseq [path paths]
+                                   (is (= 2 (:holders (get @lock/registry path))))))))]
+                (is (= "" output))))))))))
 
 (deftest a-failed-shared-file-switch-closes-its-only-channel
   (let [path "test-switch" events (atom [])
