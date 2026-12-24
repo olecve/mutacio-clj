@@ -333,9 +333,9 @@
 
 (deftest job-log-counts-tests-through-batches-and-whole-namespaces
   (with-redefs [run/test-vars-of (fn [nss] (is (= '[app-test] nss)) ['a 'b 'c])]
-    (is (= 5 (@#'worker/job-test-count {:type :batch
-                                        :jobs [(run/test-job '[app-test] '[app-test/one app-test/two])
-                                               (run/namespace-job '[app-test])]})))))
+    (is (= 5 (worker/job-test-count {:type :batch
+                                     :jobs [(run/test-job '[app-test] '[app-test/one app-test/two])
+                                            (run/namespace-job '[app-test])]})))))
 
 (defn- fake-job-failure [baseline]
   (let [[parent connection] (transport/queue-pair) identity (identity-fields) lines (atom [])]
@@ -405,8 +405,8 @@
 (deftest baseline-recording-traces-tests-on-success-and-failure
   (let [calls (atom 0)]
     (with-redefs [run/with-instrument-recording (fn [f] (swap! calls inc) (f))]
-      (let [result (@#'worker/with-baseline-trace-recording
-                    #(do (report/observe-tests! {:test-ms {'a-test/check 7}}) {:ms 2}))
+      (let [result (worker/with-baseline-trace-recording
+                     #(do (report/observe-tests! {:test-ms {'a-test/check 7}}) {:ms 2}))
             trace (:baseline-trace result)]
         (is (= 2 (:ms result)))
         (is (integer? (:origin-ms trace)))
@@ -414,9 +414,9 @@
                 :ms 7}
                (get-in trace [:trace :steps 0 :slowest-test])))
         (is (= 1 (get-in trace [:trace :steps 0 :test-count]))))
-      (let [failure (try (@#'worker/with-baseline-trace-recording
-                          #(do (report/observe-tests! {:test-ms {'b-test/check 9}})
-                               (throw (ex-info "stopped" {:reason :stopped}))))
+      (let [failure (try (worker/with-baseline-trace-recording
+                           #(do (report/observe-tests! {:test-ms {'b-test/check 9}})
+                                (throw (ex-info "stopped" {:reason :stopped}))))
                          (catch Exception e e))]
         (is (= :stopped (:reason (ex-data failure))))
         (is (= {:test 'b-test/check
@@ -425,4 +425,10 @@
       (is (= 2 @calls)))))
 
 (deftest worker-start-time-is-the-current-jvms-epoch-time
-  (is (<= 0 (@#'worker/jvm-start-ms) (System/currentTimeMillis))))
+  (let [[parent connection] (transport/queue-pair) identity (identity-fields)]
+    (worker/step {:phase :new
+                  :identity identity}
+                 connection (command identity :init {:targets []
+                                                     :test-nss []
+                                                     :options options}))
+    (is (<= 0 (:started-at-ms (transport/receive! parent 1)) (System/currentTimeMillis)))))

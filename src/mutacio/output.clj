@@ -28,11 +28,15 @@
 
 (defn- nano-time [] (System/nanoTime))
 
-(defn- move-options [atomic?]
+(defn move-options
+  "Return replacement move options, including an atomic move when requested."
+  [atomic?]
   (into-array CopyOption (cond-> [StandardCopyOption/REPLACE_EXISTING]
                            atomic? (conj StandardCopyOption/ATOMIC_MOVE))))
 
-(defn- move! [from to atomic?]
+(defn move!
+  "Move a file to its replacement path, using an atomic move when requested."
+  [from to atomic?]
   (Files/move from to (move-options atomic?)))
 
 (defn write!

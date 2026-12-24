@@ -53,7 +53,7 @@
     (fn [root]
       (let [file (io/file root "run.edn")
             calls (atom [])
-            move @#'output/move!]
+            move output/move!]
         (spit file "previous")
         (with-redefs [output/move! (fn [from to atomic?]
                                      (swap! calls conj atomic?)
@@ -175,9 +175,9 @@
 
 (deftest move-options-request-replacement-and-only-use-atomic-when-asked
   (is (= [java.nio.file.StandardCopyOption/REPLACE_EXISTING java.nio.file.StandardCopyOption/ATOMIC_MOVE]
-         (vec (@#'output/move-options true))))
+         (vec (output/move-options true))))
   (is (= [java.nio.file.StandardCopyOption/REPLACE_EXISTING]
-         (vec (@#'output/move-options false)))))
+         (vec (output/move-options false)))))
 
 (deftest write-times-count-rendering-and-whole-milliseconds
   (fixtures/with-temp-dir
@@ -194,7 +194,7 @@
   (fixtures/with-temp-dir
     (fn [root]
       (let [file (io/file root "run.edn")
-            move @#'output/move!]
+            move output/move!]
         (spit file "old")
         (with-redefs [output/move! (fn [from to atomic?]
                                      (is (= "old" (slurp file)))

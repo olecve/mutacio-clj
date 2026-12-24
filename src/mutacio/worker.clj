@@ -38,7 +38,9 @@
 (defn- load! [targets test-nss]
   (run/with-instrument-recording #(do (run! require (map first targets)) (run! require test-nss))))
 
-(defn- with-baseline-trace-recording [f]
+(defn with-baseline-trace-recording
+  "Call `f` while recording baseline test times, keeping the trace on success or failure."
+  [f]
   (let [trace (atom {})
         origin (System/currentTimeMillis)]
     (try
@@ -53,7 +55,9 @@
   (-> (select-keys record [:baseline-trace :ms :note :retry-note :captured-functions :baseline-stages :baseline-recording-stages :baseline-failed-work-ms])
       (assoc :covered (select-keys (:covered record) [:tests :recorded :reached-outside :hooked? :test-count :test-ms]))))
 
-(defn- job-test-count [job]
+(defn job-test-count
+  "Count the tests in a job, including batches and whole namespaces."
+  [job]
   (case (:type job)
     :batch (->> job :jobs (map job-test-count) (reduce + 0))
     :namespaces (-> job :namespaces run/test-vars-of count)
