@@ -34,11 +34,17 @@ clojure -M:test                                     # the tests
 clojure -M:cljfmt check src test test-projects      # formatting; fix with: clojure -M:cljfmt fix src test test-projects
 clojure -M:clj-kondo --lint src test test-projects  # lint
 npm exec --yes prettier@3.9.9 -- --check "**/*.md"  # markdown, printWidth 120, proseWrap always
+~/.cache/cljs-patrol/cljs-patrol-$(cat .cljs-patrol-version)-macos-aarch64 --only comments,docstrings src test  # cljs-patrol
 ```
 
 The test projects follow the same formatting and lint as our own code. They share namespace names, such as
 `mutacio.fixtures.target`, so one clj-kondo run mixes their vars and imports up. `.clj-kondo/config.edn` turns off
 `:unresolved-var`, `:unused-import` and `:type-mismatch` for the `mutacio.fixtures.*` namespaces only.
+
+[cljs-patrol](https://github.com/olecve/cljs-patrol) checks `src` and `test` with the rules that
+`.cljs-patrol/config.edn` turns on. Keep its `--only` groups the same in CI and here. CI downloads the release in
+`.cljs-patrol-version`; on the laptop, download the same release's binary into `~/.cache/cljs-patrol/`. It leaves
+`test-projects` out, since that holds fixture code.
 
 Each `deftest` is isolated: it sets up the state it needs, cleans it up, and does not rely on state that another
 `deftest` changed. The runner assumes this of every suite it checks, our own too (ADR 0017). A run of the suite in a

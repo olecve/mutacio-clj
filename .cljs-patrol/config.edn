@@ -1,0 +1,3 @@
+{:experimental-clj true
+ :rules {:comments/* :error
+         :docstrings/* :error}}
