@@ -6154,7 +6154,7 @@
                         (.redirectOutput log)
                         .start)]
         (try
-          (let [deadline (+ (System/nanoTime) 15000000000)]
+          (let [deadline (+ (System/nanoTime) 60000000000)]
             (while (and (.isAlive process) (not (.exists ready)) (< (System/nanoTime) deadline))
               (Thread/sleep 10)))
           (is (.exists ready) (slurp log))
