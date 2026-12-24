@@ -2883,7 +2883,7 @@
                                (@#'run/own-tests-run {:test-nss '[own-test]} 'own-test '[own-test/check] 2))))
     (is (= 5 @calls))
     (is (= 5 (get-in @trace [:steps 0 :test-count])))
-    (is (= {:test 'test/5
+    (is (= {:test (symbol "test" "5")
             :ms 5} (get-in @trace [:steps 0 :slowest-test])))))
 
 (deftest trace-collector-stays-callable-while-report-functions-are-mutated
