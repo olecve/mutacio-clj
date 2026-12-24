@@ -240,11 +240,12 @@
     #(str/replace % "(ns mutacio.fixtures.target)" (str "(ns mutacio.fixtures.target) (when " (child-worker-condition) " (println \"worker hangs in load\") (flush) (Thread/sleep 60000))"))
     (fn [root options]
       (let [start socket-worker/start-process! baseline-loop main/baseline-loop
-            owned (atom nil) other (sleeper root) started (atom nil)]
+            owned (atom nil) other (sleeper root) started (atom nil) given-deadline (atom nil)]
         (try
           (with-redefs [socket-worker/start-process! (fn [builder] (let [process (start builder)] (compare-and-set! owned nil process) process))
                         main/baseline-loop (fn [targets test-nss options workers snapshot! hints]
                                              (reset! started (System/nanoTime))
+                                             (reset! given-deadline (::main/load-deadline-ns options))
                                              (baseline-loop targets test-nss
                                                             (assoc options ::main/load-wait-ms 6000
                                                                    ::main/load-deadline-ns (socket-worker/deadline 6000))
@@ -254,6 +255,9 @@
           (is (not (.isAlive ^Process @owned)))
           (is (.isAlive ^Process other))
           (is (some? @started))
+          (is (some? @given-deadline))
+          (is (<= @given-deadline (+ @started 30000000000))
+              "the workers' load deadline comes from the load wait option")
           (is (< (/ (- (System/nanoTime) @started) 1e6) 10000))
           (is (empty? (filter #(str/starts-with? (.getName ^File %) ".baseline-") (file-seq (io/file root "cache")))))
           (finally
