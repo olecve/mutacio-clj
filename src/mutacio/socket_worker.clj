@@ -224,7 +224,7 @@
 (defn dump-threads!
   "Append a thread dump of `worker` to `log`, within `wait-ms`.
 
-  jcmd attaches to the worker, and the JVM writes `.attach_pid<pid>` in the worker's folder for that. An attach cut short
+  `jcmd` attaches to the worker, and the JVM writes `.attach_pid<pid>` in the worker's folder for that. An attach cut short
   leaves the file behind, in the project, where the file guard would stop the run, so it is removed after the dump."
   [java ^Process worker dir log wait-ms]
   (when (.isAlive worker)
@@ -278,9 +278,10 @@
       (finally (.cancel task true)))))
 
 (defn with-worker-process
-  "Start one worker from the parent's JVM description and call `f` with its transport.
+  "Start a worker and call `f` with its context and remaining load time.
 
-  Keep startup and loading within `load-wait-ms` from launch. Always clean up this Process,
+  Use the parent's JVM `description`. The context includes the transport, process and diagnostics.
+  Keep startup and loading within `load-wait-ms` from launch. Always clean up this `Process`,
   including when authentication, loading, a job or shutdown fails."
   [{:keys [java jvm-options classpath dir folder-lock core-paths resource-locks]
     :as description} identity {:keys [cache-dir load-wait-ms stop-wait-ms command-wait-ms dump-wait-ms]

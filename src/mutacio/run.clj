@@ -405,7 +405,7 @@
   (atom {}))
 
 (defn spec-entry
-  "Return what spec keeps of the var `v` it instrumented, {:raw … :wrapped …}, or nil.
+  "Return what spec keeps of the var `v` it instrumented, `{:raw … :wrapped …}`, or `nil`.
 
   Spec keeps it in a private atom. When the spec test namespace is not loaded, nothing is
   instrumented."
@@ -737,7 +737,7 @@
   (long (+ 2000 (* 1.5 ms))))
 
 (defn timed
-  "Call `run!`, which returns a test run, and add how many milliseconds it took as :ms."
+  "Call `run!`, which returns a test run, and add how many milliseconds it took as `:ms`."
   [run!]
   (let [started (System/nanoTime)
         run (run!)]
@@ -913,8 +913,8 @@
 (defn own-tests-run
   "Run the tests of `own-ns` on the loaded mutant, and return the run.
 
-  These are the tests of `own-ns` among the ones the mutant ran, `tests`, and none there is a
-  pass. With every test, the whole namespace runs, through its `test-ns-hook` when it has one.
+  With an explicit `tests` list, run only its tests from `own-ns`. Return a pass when none belong to `own-ns`.
+  With `tests` set to `nil`, run the whole namespace, through its `test-ns-hook` when it has one.
   Every test namespace stays watched, as in the first run, since an own test may start a thread
   that runs the code of another. They run again even when `own-ns` came first, since the test
   that failed first may be one that a test of a later namespace called."
@@ -939,25 +939,25 @@
           (assoc result :stuck? (if retry? (stuck? result) stuck) :retried? retry? :timeout-ms limit))))))
 
 (defn run-mutant-stage*
-  "Apply a mutant, run the tests, restore the namespace, and return the mutant with its :outcome and :ms.
+  "Apply a mutant, run the tests, restore the namespace, and return the mutant with its `:outcome` and `:ms`.
 
   The time runs from loading the mutant through restoring the original, rounded to whole milliseconds.
   The mutant runs the tests that called its definition in the coverage pass, when that is safe.
   A definition no test called runs every test, and a mutant of it that they all pass has no
   coverage, so a call the pass could not see cannot hide a test. A form that cannot be read or
   compiled is unviable. One that throws while it loads, such as a `def` whose value now fails,
-  was caught by loading it, and is killed. A restore that fails is returned as :restore-error,
-  since the namespace is then left mutated. A definition whose own tests keep running without a
-  mutation is returned as :plan-stuck?, with no outcome, since the mutant never ran. A definition
-  that `clojure.spec.test.alpha/instrument` wraps is instrumented again after the mutant loads
+  was caught by loading it, and is killed. A restore that fails is returned as `:restore-error`,
+  since the namespace is then left mutated. A definition whose plan check keeps running without a
+  mutation is returned as `:plan-stuck?`, with no outcome, since the mutant never ran. A definition
+  that [[clojure.spec.test.alpha/instrument]] wraps is instrumented again after the mutant loads
   and after the original is back, since loading a form replaces the wrapper, with the options
   that [[with-instrument-recording]] recorded. A mutant that only a test of another namespace than
-  the target's own test namespace, [[own-test-ns]], kills is returned with :own-tests-passed?, so
+  the target's own test namespace, [[own-test-ns]], kills is returned with `:own-tests-passed?`, so
   the report can tell a far kill from a near one. A default timeout whose threads end within
   the grace gets one more run with three times the last checked limit. A successful retry can
-  lead to more checks and retries. The final result keeps the outcome, whether any run retried
-  in :retried?, and the applicable :timeout-ms: a later timeout's limit, or otherwise the latest
-  retry's limit. A stuck run or an explicit timeout gets no retry."
+  lead to more checks and retries. Mark a result with `:retried?` when a run retried. A timeout
+  or retry also keeps `:timeout-ms`: a later timeout's limit, or otherwise the latest retry's limit.
+  A stuck run or an explicit timeout gets no retry."
   [{:keys [target file timeout-ms active-plan continuation own-plan]
     :as context}
    {:keys [form-loc wrapper]

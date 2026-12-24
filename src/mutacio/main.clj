@@ -1029,7 +1029,7 @@
        (str/join File/pathSeparator)))
 
 (defn this-jvm
-  "Return how to start a JVM like this one: its java command, JVM options and classpath, and the folder it runs in."
+  "Return how to start a JVM like this one: its `java` command, JVM options and classpath, and the folder it runs in."
   []
   {:java (str (io/file (System/getProperty "java.home") "bin" "java"))
    :jvm-options (jvm-options (.getInputArguments (ManagementFactory/getRuntimeMXBean)))
@@ -1081,7 +1081,7 @@
   ["-Dmutacio.tests-selected=true" "-Dmutacio.child=true"])
 
 (defn copy-output
-  "Copy what `process` writes in UTF-8 to `*out*` as it comes, while `open?` holds true.
+  "Copy what `process` writes in UTF-8 to [[clojure.core/*out*]] as it comes, while `open?` holds true.
 
   Once `open?` is false, under the lock of `open?`, no more output comes through, though the read goes on until the
   output closes. The copy ends without an error when the output closes while it reads, as when the run ends the child."
@@ -1101,10 +1101,10 @@
     (catch IOException _ nil)))
 
 (defn run-child
-  "Run `args` in a new JVM started as `jvm` describes, copy its output as it comes, and return its exit code.
+  "Run `args` in a new JVM started as `jvm` describes, copy its output, and return a map with `:exit` and `:ended?`.
 
-  It returns {:exit … :ended? true} when the child still ran [[exit-wait-ms]] after `report` appeared,
-  and the run ended it. When a process that the child started still holds its output
+  `:exit` is the child's exit code. `:ended?` is `true` when the child still ran [[exit-wait-ms]] after `report` appeared,
+  and the run ended it; otherwise it is `false`. When a process that the child started still holds its output
   [[exit-wait-ms]] after the child ended, the run goes on without the rest of it. A JVM that
   cannot start stops the run with a setup error. When this JVM ends first, such as on Ctrl-C, the
   child ends with it."
@@ -1195,6 +1195,7 @@
   "Run `target` in a JVM of its own, as [[child-args]] and [[run-child]] do, and return the summary of its report.
 
   The EDN report goes to `reports/<target>.edn` in `cache-dir`, or the default cache folder.
+  If that folder cannot be written, the report goes to a temporary file instead.
   The report carries the source and test names for the parent's page.
   A child that writes no report, such as one that crashed or could not load the target, one whose
   exit code does not match its report, and one the run had to end get a summary that stopped early."
@@ -1241,11 +1242,10 @@
   (and (:stuck-mutant summary) (= :stuck (:stop-reason summary)) (not (:restore-error summary))))
 
 (defn handoff-stop
-  "Return a file-change stop against the command's own baseline, or nil when no file changed.
+  "Return a file-change stop against the command's own baseline, or `nil` when no file changed.
 
-  The stuck mutant of the handoff, whose thread still runs, changed the files, so its cached
-  outcome goes from the cache of its own target, as a stop in one JVM drops it, and the next run
-  tries it again. The stop is marked in its metadata, so it is not checked a second time."
+  The handoff mutant's thread may still change files. Drop its cached outcome when `cache-dir` is given,
+  so the next run tries it again. Mark the stop in its metadata so the caller does not check it twice."
   [summary target {:keys [handoff-guard handoff-mutant handoff-target cache-dir]
                    :as options}]
   (let [look (get-in options [::handoff-functions :look] #'guard/look)
@@ -1266,7 +1266,7 @@
   "Run `target` in children until it finishes, stops for another reason, or reaches [[max-target-restarts]].
 
   Start from `summary` when this JVM already ran the target. Each replacement reuses the cache,
-  also after --fresh. The last child supplies outcomes; earlier attempts keep their times. `:prior-jvms` in
+  also after `--fresh`. The last child supplies outcomes; earlier attempts keep their times. `:prior-jvms` in
   `options` keeps shared setup already done for a target handed off before its mutations began."
   [jvm target test-nss options one-target? summary]
   (let [mutate-in-child (get-in options [::handoff-functions :mutate-in-child] mutate-in-child)
