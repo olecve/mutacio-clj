@@ -1388,6 +1388,25 @@
                  (when restore-error
                    (str "\nAlso, restoring " (:def result) " failed, so the namespace stays mutated: " restore-error)))})
 
+(defn- propagate-file-check-cancellation! [failure]
+  (loop [cause failure
+         seen #{}
+         cancelled? false]
+    (if (and cause (not (contains? seen cause)))
+      (if (or (instance? InterruptedException cause)
+              (instance? java.nio.channels.ClosedByInterruptException cause))
+        (do (.interrupt (Thread/currentThread))
+            (throw failure))
+        (recur (ex-cause cause) (conj seen cause)
+               (or cancelled? (instance? java.util.concurrent.CancellationException cause))))
+      (when cancelled?
+        (throw failure)))))
+
+(defn- file-check-failure-description [^Throwable failure]
+  (let [message (try (.getMessage failure) (catch Throwable _ nil))
+        description (str (.getName (class failure)) (when message (str ": " message)))]
+    (subs description 0 (min 500 (count description)))))
+
 (defn run-batch
   "Run each mutant of `batch`, the mutants of one definition, in turn, and stop at the first whose tests keep looping, whose restore fails, or that changes a file.
 
@@ -1427,17 +1446,22 @@
             {:keys [changed failure]} (when (and guard (or (not plan-stuck?) plan-stuck-after-run?) (not= :unviable outcome))
                                         (try
                                           {:changed (look guard)}
-                                          (catch InterruptedException e (throw e))
-                                          (catch java.util.concurrent.CancellationException e (throw e))
-                                          (catch Throwable e {:failure e})))]
+                                          (catch Throwable e
+                                            (propagate-file-check-cancellation! e)
+                                            {:failure e})))]
         (cond
           (or changed failure)
           (do (when-let [on-forget (:on-forget context)]
                 (on-forget mutant))
               (assoc (if failure
-                       {:stop-reason :file-check-failed
-                        :stopped (str "the file check failed after mutant " (:id mutant) ": " failure
-                                      "\nFiles may have changed. Check the working directory before running again.")}
+                       (cond-> {:stop-reason :file-check-failed
+                                :stopped (str "the file check failed after mutant " (:id mutant) ": "
+                                              (file-check-failure-description failure)
+                                              "\nFiles may have changed. Check the working directory before running again."
+                                              (when restore-error
+                                                (str "\nAlso, restoring " (:def result)
+                                                     " failed, so the namespace stays mutated: " restore-error)))}
+                         restore-error (assoc :restore-error restore-error))
                        (stop guard result changed))
                      :results results
                      :unfinished-ms (:ms result 0)

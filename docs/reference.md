@@ -75,11 +75,11 @@ stops with exit 2. Other early stops end only that target, and the next target r
 counts as stopped early when it ends without a report, such as when it crashes, when its exit code does not match its
 report, or when it still runs 30 s after it wrote its report, and the run ends it. When a process that a child started
 still holds the child's output 30 s after the child ended, the run goes on without the rest of that output. A target
-that stops because a test changed a file stops the whole run, since every child works in the same folder. Each child
-starts the JVM and loads the namespaces. The first child that needs a baseline records it for all targets; later
-children reuse that record when its key matches, including with `--fresh`. JVM startup and loading still make this mode
-take longer. The same command with `--fresh` in the two modes gives the same outcomes, unless one target changes the
-state of a later one.
+that stops because a test changed a file or the file check failed stops the whole run, since every child works in the
+same folder. Each child starts the JVM and loads the namespaces. The first child that needs a baseline records it for
+all targets; later children reuse that record when its key matches, including with `--fresh`. JVM startup and loading
+still make this mode take longer. The same command with `--fresh` in the two modes gives the same outcomes, unless one
+target changes the state of a later one.
 
 The run knows only the test namespaces it loads. With no `-t`, it loads every namespace under `--test-dir` whose name
 matches `--test-regex`: by default every namespace under `test/` whose name ends in `-test`. The name comes from the
