@@ -141,5 +141,8 @@ A git tag is the release; there is no Clojars release yet (MC-0019). The README'
 commit. Tag the last code commit of a PR before merging, pin the README to it in a README-only commit after it, and
 merge with `--merge`, so the pin is right when the PR lands.
 
+Each release adds a section to `CHANGELOG.md`, newest first: the changes a user can see, each linked to its pull
+request. Leave out changes to tests, CI, the backlog and ADRs.
+
 A release does not wait for the nightly. The pull request's mutation check of the changed lines is the gate. The nightly
 is the full safety net.
