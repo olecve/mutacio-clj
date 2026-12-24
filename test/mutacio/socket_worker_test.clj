@@ -239,14 +239,22 @@
   (with-project "baseline-jobs" (cons 'mutacio.fixtures.target test-nss)
     #(str/replace % "(ns mutacio.fixtures.target)" (str "(ns mutacio.fixtures.target) (when " (child-worker-condition) " (println \"worker hangs in load\") (flush) (Thread/sleep 60000))"))
     (fn [root options]
-      (let [start socket-worker/start-process! owned (atom nil) other (sleeper root) started (System/nanoTime)]
+      (let [start socket-worker/start-process! baseline-loop main/baseline-loop
+            owned (atom nil) other (sleeper root) started (atom nil)]
         (try
-          (with-redefs [socket-worker/start-process! (fn [builder] (let [process (start builder)] (compare-and-set! owned nil process) process))]
-            (is (thrown-with-msg? clojure.lang.ExceptionInfo #"missing.*worker-load-ms" (with-out-str (main/shared-baseline targets test-nss (assoc options :jobs 1 ::main/load-wait-ms 6000))))))
+          (with-redefs [socket-worker/start-process! (fn [builder] (let [process (start builder)] (compare-and-set! owned nil process) process))
+                        main/baseline-loop (fn [targets test-nss options workers snapshot! hints]
+                                             (reset! started (System/nanoTime))
+                                             (baseline-loop targets test-nss
+                                                            (assoc options ::main/load-wait-ms 6000
+                                                                   ::main/load-deadline-ns (socket-worker/deadline 6000))
+                                                            workers snapshot! hints))]
+            (is (thrown-with-msg? clojure.lang.ExceptionInfo #"missing.*worker-load-ms" (with-out-str (main/shared-baseline targets test-nss (assoc options :jobs 1))))))
           (is (some? @owned))
           (is (not (.isAlive ^Process @owned)))
           (is (.isAlive ^Process other))
-          (is (< (/ (- (System/nanoTime) started) 1e6) 10000))
+          (is (some? @started))
+          (is (< (/ (- (System/nanoTime) @started) 1e6) 10000))
           (is (empty? (filter #(str/starts-with? (.getName ^File %) ".baseline-") (file-seq (io/file root "cache")))))
           (finally
             (when (.isAlive ^Process other) (.destroyForcibly ^Process other))
