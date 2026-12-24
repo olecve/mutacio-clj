@@ -87,7 +87,8 @@
                     main/load-namespaces (fn [& _] (throw (AssertionError. "loaded project")))
                     cache/project-cache (fn [& _] (throw (AssertionError. "opened cache")))]
         (is (= {:exit 2
-                :out (expected-message)} (command ["missing"]))))))
+                :out (expected-message)}
+               (command ["missing"]))))))
   (is (empty? (seq (.listFiles *project*)))))
 
 (deftest apply-takes-the-lock-before-reading-or-writing
@@ -95,14 +96,16 @@
     (fn [_]
       (with-redefs [apply/apply-mutant (fn [& _] (throw (AssertionError. "applied mutant")))]
         (is (= {:exit 2
-                :out (expected-message)} (command ["missing" "--apply" "1:1:inc"])))))))
+                :out (expected-message)}
+               (command ["missing" "--apply" "1:1:inc"])))))))
 
 (deftest restore-takes-the-lock-before-reading-or-writing
   (lock/with-folder *project* nil
     (fn [_]
       (with-redefs [apply/restore-mutant (fn [& _] (throw (AssertionError. "restored mutant")))]
         (is (= {:exit 2
-                :out (expected-message)} (command ["--restore"])))))))
+                :out (expected-message)}
+               (command ["--restore"])))))))
 
 (deftest separate-folders-can-run-at-the-same-time
   (let [other (doto (io/file *root* "other-worktree") .mkdir)]
@@ -292,7 +295,8 @@
     (fn [_]
       (let [result (process-result (spawn "command" *root*) "command")]
         (is (= {:exit 2
-                :out (expected-message)} result)))))
+                :out (expected-message)}
+               result)))))
   (is (= 0 (:exit (process-result (spawn "command" *root*) "command")))))
 
 (deftest shutdown-releases-the-folder
@@ -308,7 +312,8 @@
         process (spawn "linger" control)]
     (await-file (io/file control "returned"))
     (is (= {:exit 2
-            :out (expected-message)} (command ["--help"])))
+            :out (expected-message)}
+           (command ["--help"])))
     (spit (io/file control "release") "release")
     (is (.waitFor process 20 TimeUnit/SECONDS))
     (is (= 0 (:exit (command ["--help"]))))))
@@ -348,7 +353,8 @@
                 (is (= [] (:core-paths result)))
                 (is (true? (get-in result [:resource-locks :core-fallback?]))))))
           (is (= {:exit 2
-                  :out (expected-message)} (command ["--help"])))
+                  :out (expected-message)}
+                 (command ["--help"])))
           (spit (io/file control "release") "release")
           (.get (.onExit child) 30 TimeUnit/SECONDS)
           (is (= 0 (:exit (command ["--help"]))))
@@ -494,7 +500,8 @@
         (try
           (is (thrown-with-msg? Exception #"reservation is unavailable"
                                 (lock/with-resources {:inherited (conj core-paths other)
-                                                      :machine-wait-ms 0} identity)))
+                                                      :machine-wait-ms 0}
+                                  identity)))
           (finally (@#'lock/release-file! other))))))
   (lock/with-resources (assoc (resource-options) :shares 2) #(is (= 2 (count (:core-paths %))))))
 

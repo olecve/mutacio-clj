@@ -21,7 +21,8 @@
         (is (<= 7 @(:write-ms state)))
         (is (= (str (.getCanonicalPath file) ".mutacio.tmp") (output/temporary file)))
         (is (= {:report-write-ms @(:write-ms state)
-                :report-prepare-ms 0} (output/report-data {} state)))
+                :report-prepare-ms 0}
+               (output/report-data {} state)))
         (is (= {:exit 0} (output/report-data {:exit 0} nil)))))))
 
 (deftest write-failure-keeps-the-last-report-and-cleans-the-sibling
@@ -160,7 +161,8 @@
           :exit 2}
          (output/partial-summary {:targets [:done]
                                   :totals {:mutants 1}
-                                  :exit 0} '[a b a c] 1))))
+                                  :exit 0}
+                                 '[a b a c] 1))))
 
 (deftest paths-follow-links-and-normalize-relative-parts
   (fixtures/with-temp-dir

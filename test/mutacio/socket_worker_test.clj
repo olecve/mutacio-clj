@@ -445,7 +445,8 @@
                           (when (and (= slot 2) (= failure-phase :start)) (throw (ex-info "start failed" {})))
                           (when (= failure-phase :missing) (.await released 1000 TimeUnit/MILLISECONDS))
                           (let [result (callback {:identity identity
-                                                  :load-deadline-ns (+ 100 slot)} 100)]
+                                                  :load-deadline-ns (+ 100 slot)}
+                                                 100)]
                             (when (and (= slot 2) (= failure-phase :stop)) (throw (ex-info "stop failed" {})))
                             (assoc-in result [:baseline-stages :worker-shutdown-ms] 0))
                           (catch Exception e
@@ -476,11 +477,13 @@
                               (is (= 2 (count (filter #(= :start (first %)) @events))))
                               {:baseline-stages {:jobs-ms 9}
                                :baseline-worker-times [{:worker 1
-                                                        :load-ms 0} {:worker 2
-                                                                     :load-ms 0}]
+                                                        :load-ms 0}
+                                                       {:worker 2
+                                                        :load-ms 0}]
                                :baseline-job-times [{:worker 1
-                                                     :work-ms 0} {:worker 2
-                                                                  :work-ms 0}]}))]
+                                                     :work-ms 0}
+                                                    {:worker 2
+                                                     :work-ms 0}]}))]
         (is (= #{[:start 1 ["core"]] [:start 2 []] [:ended 1] [:ended 2]} (set @events)))
         (is (empty? @stops))
         (is (= 2 (count @threads)))
@@ -539,13 +542,16 @@
         result {:baseline-stages {:worker-shutdown-ms 7}
                 :baseline-transport-times {:write-ms 9}
                 :baseline-worker-times [{:worker 1
-                                         :load-ms 999} {:worker 2
-                                                        :load-ms 11
-                                                        :stop-ms 3}]
+                                         :load-ms 999}
+                                        {:worker 2
+                                         :load-ms 11
+                                         :stop-ms 3}]
                 :baseline-job-times [{:worker 1
-                                      :work-ms 999} {:worker 2
-                                                     :work-ms 13} {:worker 2
-                                                                   :work-ms 17}]}
+                                      :work-ms 999}
+                                     {:worker 2
+                                      :work-ms 13}
+                                     {:worker 2
+                                      :work-ms 17}]}
         times (@#'socket-worker/worker-times identity result 100 19)]
     (is (= (merge identity {:start-ms 19
                             :load-ms 11
@@ -621,7 +627,8 @@
                             (try
                               (if (= slot 1)
                                 (callback {:identity identity
-                                           :load-deadline-ns 1} 1)
+                                           :load-deadline-ns 1}
+                                          1)
                                 (do (.await aborted 1000 TimeUnit/MILLISECONDS)
                                     (swap! events conj [:dump slot])
                                     (swap! events conj [:kill slot])
@@ -689,7 +696,8 @@
                                  (swap! diagnostics assoc :phase :exit :last-test 'app-test/final)
                                  (throw e))))]
             (let [failure (try (socket-worker/with-workers {:core-paths []
-                                                            :resource-locks {}} [{:worker 1}]
+                                                            :resource-locks {}}
+                                 [{:worker 1}]
                                  {:cache-dir (str root)
                                   :load-wait-ms 500
                                   :dump-wait-ms 100
@@ -737,7 +745,8 @@
                                (if (= 1 slot)
                                  (do (.await ready 1000 TimeUnit/MILLISECONDS) (throw (ex-info "startup failed" {})))
                                  (do (.countDown ready) (callback {:identity identity
-                                                                   :load-deadline-ns 1} 1)))))}
+                                                                   :load-deadline-ns 1}
+                                                                  1)))))}
             #(let [failure (try (socket-worker/with-workers {:folder-lock :held
                                                              :resource-locks {}
                                                              :core-paths []}

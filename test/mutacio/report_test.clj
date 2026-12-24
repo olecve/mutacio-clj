@@ -55,8 +55,10 @@
 
 (deftest summary-keeps-only-the-times-of-mutants-that-ran
   (let [result (report/summarize {:results [{:def "f"
-                                             :ms 0} {:def "f"
-                                                     :ms 17} {:def "f"}]})]
+                                             :ms 0}
+                                            {:def "f"
+                                             :ms 17}
+                                            {:def "f"}]})]
     (is (= [{:ms 0} {:ms 17} {}] (mapv #(select-keys % [:ms]) (:mutants result))))))
 
 (deftest duration-keeps-the-report-and-adds-elapsed-milliseconds
@@ -94,7 +96,8 @@
             :survived 1
             :no-coverage 1
             :timeout 1
-            :unviable 1} (:totals result)))
+            :unviable 1}
+           (:totals result)))
     (is (= 2 (:exit result)))
     (is (nat-int? (:duration-ms result)))
     (is (= 1 (:exit (report/run-summary [['z first-report]] (Instant/now)))))
@@ -696,17 +699,23 @@
 
 (deftest trace-selects-the-slowest-test-and-keeps-ties
   (is (= {:test 'a
-          :ms 5} (report/slowest-test {:test 'a
-                                       :ms 5} {:test 'b
-                                               :ms 4})))
+          :ms 5}
+         (report/slowest-test {:test 'a
+                               :ms 5}
+                              {:test 'b
+                               :ms 4})))
   (is (= {:test 'a
-          :ms 5} (report/slowest-test {:test 'a
-                                       :ms 5} {:test 'b
-                                               :ms 5})))
+          :ms 5}
+         (report/slowest-test {:test 'a
+                               :ms 5}
+                              {:test 'b
+                               :ms 5})))
   (is (= {:test 'b
-          :ms 6} (report/slowest-test {:test 'a
-                                       :ms 5} {:test 'b
-                                               :ms 6})))
+          :ms 6}
+         (report/slowest-test {:test 'a
+                               :ms 5}
+                              {:test 'b
+                               :ms 6})))
   (is (nil? (report/slowest-test nil nil))))
 
 (deftest trace-keeps-zero-millisecond-tests-when-the-other-observation-is-missing
@@ -725,7 +734,8 @@
       (report/observe-tests! {:test-count 0}))
     (is (= {:test-count 5
             :slowest-test {:test 'a
-                           :ms 4}} @tests)))
+                           :ms 4}}
+           @tests)))
   (is (nil? (report/observe-tests! {:test-ms {'outside 99}}))))
 
 (deftest trace-compacts-only-definition-steps-at-or-below-one-second
@@ -791,7 +801,8 @@
               :decision :subset}
              (dissoc a :ms :start-ms)))
       (is (= {:test 'b
-              :ms 7} (:slowest-test b)))
+              :ms 7}
+             (:slowest-test b)))
       (is (every? #(and (integer? (:ms %)) (<= 0 (:ms %)) (<= 100 (:start-ms %))) [a b])))))
 
 (deftest trace-joins-compact-groups-once-and-keeps-step-order
@@ -837,7 +848,8 @@
              :start-ms 225
              :ms 50}] (:steps result)))
     (is (= {[4 :mutant "f"] {:count 3
-                             :ms 8}} (:small-steps result)))
+                             :ms 8}}
+           (:small-steps result)))
     (is (= {:steps [{:kind :jvm-start
                      :jvm 2
                      :start-ms 0
@@ -849,17 +861,20 @@
 (deftest attempt-times-follow-identities-and-leave-outcomes-alone
   (let [first-run {:mutants [{:id "a"
                               :ms 4
-                              :outcome :killed} {:id "b"
-                                                 :outcome :killed}]
+                              :outcome :killed}
+                             {:id "b"
+                              :outcome :killed}]
                    :plan-ms {"f" 3}
                    :plan-stages {"f" [{:ms 3
                                        :stage 1}]}
                    :trace {:steps [{:ms 4}]}}
         second-run {:mutants [{:id "c"
                                :ms 6
-                               :outcome :survived} {:id "a"
-                                                    :outcome :killed} {:id "b"
-                                                                       :outcome :killed}]
+                               :outcome :survived}
+                              {:id "a"
+                               :outcome :killed}
+                              {:id "b"
+                               :outcome :killed}]
                     :plan-ms {"f" 5
                               "g" 7}
                     :plan-stages {"f" [{:ms 5
@@ -868,21 +883,26 @@
                                         :stage 1}]}
                     :trace {:steps [{:ms 6}]}}
         third-run {:mutants [{:id "b"
-                              :outcome :killed} {:id "a"
-                                                 :ms 2
-                                                 :outcome :timeout} {:id "c"
-                                                                     :outcome :survived}]}]
+                              :outcome :killed}
+                             {:id "a"
+                              :ms 2
+                              :outcome :timeout}
+                             {:id "c"
+                              :outcome :survived}]}]
     (is (= {:mutants [{:id "b"
-                       :outcome :killed} {:id "a"
-                                          :ms 6
-                                          :outcome :timeout} {:id "c"
-                                                              :ms 6
-                                                              :outcome :survived}]
+                       :outcome :killed}
+                      {:id "a"
+                       :ms 6
+                       :outcome :timeout}
+                      {:id "c"
+                       :ms 6
+                       :outcome :survived}]
             :plan-ms {"f" 8
                       "g" 7}
             :plan-stages {"f" [{:ms 3
-                                :stage 1} {:ms 5
-                                           :stage 1}]
+                                :stage 1}
+                               {:ms 5
+                                :stage 1}]
                           "g" [{:ms 7
                                 :stage 1}]}
             :trace {:steps [{:ms 4} {:ms 6}]}}

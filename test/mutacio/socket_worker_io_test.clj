@@ -278,7 +278,8 @@
         (is (<= 7 (get-in result [:baseline-stages :worker-start-ms])))
         (doseq [stage [:worker-connect-ms :worker-auth-ms :worker-shutdown-ms]] (is (nat-int? (get-in result [:baseline-stages stage]))))
         (is (= {:write-ms 4
-                :read-bytes 8} (:baseline-transport-times result)))
+                :read-bytes 8}
+               (:baseline-transport-times result)))
         (is (= ["/jdk/bin/java" "-Xmx64m" "-Dstdout.encoding=UTF-8" "-Dstderr.encoding=UTF-8" "-XX:+ExitOnOutOfMemoryError" (str "-Dmutacio.lock-dir=" (.getCanonicalPath (lock/lock-dir))) "-Dmutacio.worker=2"
                 (str "-Dmutacio.folder-lock=" (transport/encode (:folder-lock description))) "-Dmutacio.worker-wait-ms=2000"
                 "-cp" "test-cp" "clojure.main" "-m" "mutacio.socket-worker"] command))
@@ -466,7 +467,8 @@
        #'lock/with-resources (fn [options callback]
                                (is (= {:inherited []
                                        :machine-wait-ms (Long/parseLong (get properties :wait-ms "300000"))
-                                       :until-exit? true} options))
+                                       :until-exit? true}
+                                      options))
                                (callback {:resource-locks {:core-wait-ms 5
                                                            :machine-wait-ms 4}}))
        #'lock/with-folder (fn [folder inherited shared? callback]
@@ -485,8 +487,9 @@
            :waits waits}))))
 
 (deftest worker-main-authenticates-joins-liveness-serves-and-closes-in-this-jvm
-  (doseq [properties [{} {:wait-ms "17"
-                          :folder-lock "{:owner \"inherited\"}"}]]
+  (doseq [properties [{}
+                      {:wait-ms "17"
+                       :folder-lock "{:owner \"inherited\"}"}]]
     (run-private-worker properties {:type :authenticated}
                         (fn [run! {:keys [sent credentials identity closed connects lock-calls lost waits]}]
                           (let [lines (atom [])]
@@ -831,10 +834,12 @@
 
 (deftest unknown-progress-is-omitted-and-an-existing-worker-failure-is-preserved
   (let [failure (socket-worker/worker-failure {:identity {:worker 1}
-                                               :log "1.log"} (ex-info "launch failed" {}))]
+                                               :log "1.log"}
+                                              (ex-info "launch failed" {}))]
     (is (= {:worker 1
             :phase :start
-            :log "1.log"} (:baseline-worker-failure (ex-data failure))))
+            :log "1.log"}
+           (:baseline-worker-failure (ex-data failure))))
     (is (false? (::socket-worker/live? (ex-data failure))))
     (is (not (str/includes? (ex-message failure) "thread dump requested")))
     (is (identical? failure (socket-worker/worker-failure {} failure)))))
@@ -885,9 +890,11 @@
         (with-redefs [socket-worker/with-worker (fn [_ identity _ f]
                                                   (is (not-any? #(.exists ^java.io.File %) logs))
                                                   (f {:identity identity
-                                                      :load-deadline-ns 1} 1))]
+                                                      :load-deadline-ns 1}
+                                                     1))]
           (socket-worker/with-workers {:core-paths []
-                                       :resource-locks {}} [{:worker 1}]
+                                       :resource-locks {}}
+            [{:worker 1}]
             (merge limits {:load-wait-ms 500
                            :stop-wait-ms 100
                            :dump-wait-ms 100})
@@ -1017,7 +1024,8 @@
   (let [text (str/join "\n" (map #(str % ":" (apply str (repeat 250 "x"))) (range 12)))
         failure (socket-worker/worker-failure {:identity {:worker 1}
                                                :log "1.log"
-                                               :tail (atom text)} (ex-info "failure" {}))
+                                               :tail (atom text)}
+                                              (ex-info "failure" {}))
         lines (-> (ex-message failure) (str/split #"Last log lines:\n") last str/split-lines)]
     (is (= 10 (count lines)))
     (is (str/starts-with? (first lines) "2:"))
@@ -1150,7 +1158,8 @@
                            (fn [events until]
                              (if (= 1 (swap! polls inc)) (poll! events until) {:times {:worker 1}}))}
             #(let [failure (try (socket-worker/with-workers {:core-paths []
-                                                             :resource-locks {}} [{:worker 1}]
+                                                             :resource-locks {}}
+                                  [{:worker 1}]
                                   {:cache-dir (str root)
                                    :load-wait-ms 500
                                    :dump-wait-ms 10
@@ -1211,7 +1220,8 @@
 (deftest log-tails-include-nonblank-lines-among-blank-lines
   (doseq [[tail shown?] [["\nline\n\n" true] ["\n  \n" false] [nil false]]]
     (let [failure (socket-worker/worker-failure {:identity {:worker 1}
-                                                 :tail (atom tail)} (ex-info "lost" {}))]
+                                                 :tail (atom tail)}
+                                                (ex-info "lost" {}))]
       (is (= shown? (str/includes? (ex-message failure) "Last log lines:"))))))
 
 (deftest output-timeout-location-uses-the-last-complete-event
@@ -1221,7 +1231,8 @@
                                            "[mutacio worker 1] now test timed out at new.frame\n"
                                            "[mutacio worker 1] now test timed out at incomplete.frame"))
     (is (= {:phase :job
-            :timeout-frame "new.frame"} @diagnostics))))
+            :timeout-frame "new.frame"}
+           @diagnostics))))
 
 (deftest pool-startup-names-the-first-of-several-missing-slots
   (fixtures/with-temp-dir
@@ -1260,8 +1271,9 @@
                (is (= 2 (get-in (ex-data failure) [:baseline-worker-failure :worker])))
                (is (str/includes? (ex-message failure) "Worker 2 failed while starting"))
                (is (= [{:worker 2
-                        :worker-connect-ms 2} {:worker 3
-                                               :worker-connect-ms 3}]
+                        :worker-connect-ms 2}
+                       {:worker 3
+                        :worker-connect-ms 3}]
                       (:baseline-worker-times (ex-data failure))))))
           (finally
             (doseq [^CountDownLatch release (vals releases)] (.countDown release))

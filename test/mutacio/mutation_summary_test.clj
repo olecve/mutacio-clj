@@ -358,8 +358,10 @@
   (let [text (summary-output {:target 'app
                               :duration-ms 100
                               :mutants [{:def "f"
-                                         :ms 4} {:def "f"
-                                                 :ms 3} {:def "unused"}]
+                                         :ms 4}
+                                        {:def "f"
+                                         :ms 3}
+                                        {:def "unused"}]
                               :plan-ms {"f" 5
                                         "g" 12}})]
     (is (str/includes? text "| `app/f` | 5 ms |  | 7 ms |  |"))

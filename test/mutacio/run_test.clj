@@ -570,7 +570,8 @@
   (fixtures/with-project "retry-timeout"
     (fn []
       (let [result (run-slow-once {:slow-runs #{1}
-                                   :check? true} {})]
+                                   :check? true}
+                                  {})]
         (is (= :failed (:outcome result)))
         (is (= 'mutacio.fixtures.target-test/checks-width (:killed-by result)))
         (is (true? (:retried? result)))
@@ -582,7 +583,8 @@
     (fn []
       (let [result (run-slow-once {:slow-runs #{1}
                                    :delay-ms 1800
-                                   :check? true} {})]
+                                   :check? true}
+                                  {})]
         (is (= :failed (:outcome result))
             "the second run takes 1.8 s, past the first limit of 1 s, and ends its tests within 3 s")
         (is (= 3000 (:timeout-ms result)))))))
@@ -1379,7 +1381,8 @@
                  (run/test-plan {:target target-sym
                                  :select? true
                                  :covered record
-                                 :plans (atom {})} "label"))))))))
+                                 :plans (atom {})}
+                                "label"))))))))
 
 (deftest baseline-of-one-target-keeps-the-plan-interface
   (fixtures/with-project "labels"
@@ -2139,7 +2142,8 @@
                                            :tests '[a/one a/two]
                                            :checked-count 1
                                            :stages [{:kind :subset
-                                                     :tests '[a/one]} {:tests '[a/two]}]})
+                                                     :tests '[a/one]}
+                                                    {:tests '[a/two]}]})
                   run/next-test-plan (fn [_ _ plan] (assoc plan :checked-count 2))
                   run/run-mutant-stage (fn [& _] (let [[run & more] @stage-runs]
                                                    (reset! stage-runs more)
@@ -2420,7 +2424,8 @@
     (is (= {} (get-in result [:covered :tests])))
     (is (= 2 (get-in result [:covered :test-count])))
     (is (= {'example.a/first-test 3
-            'example.a/second-test 3} (get-in result [:covered :test-ms])))
+            'example.a/second-test 3}
+           (get-in result [:covered :test-ms])))
     (is (true? (get-in result [:covered :hooked?])))
     (is (= #{['target 'fixture]} (get-in result [:covered :reached-outside])))
     (is (str/includes? (:note result) "Job :first: plain fallback"))
@@ -2662,7 +2667,8 @@
                    (catch clojure.lang.ExceptionInfo e e))]
     (is (= {:load-ms 6
             :jobs-ms 3
-            :stop-ms 1} (:baseline-stages (ex-data error))))
+            :stop-ms 1}
+           (:baseline-stages (ex-data error))))
     (is (true? (:kept (ex-data error))))
     (is (identical? cause (ex-cause error)))
     (is (= :passed (run/with-failure-times (atom {}) (constantly :passed))))))
@@ -2819,7 +2825,8 @@
                                       'active 2}
                                      {'done '()
                                       'active '(7000001)
-                                      'nested '(9000000 1000000)} 10000001))))
+                                      'nested '(9000000 1000000)}
+                                     10000001))))
 
 (deftest trace-counts-failed-tests-and-records-their-elapsed-time
   (fixtures/with-project "labels"
@@ -2874,7 +2881,8 @@
     (with-redefs [run/test-plan (fn [& _] {:kind :stuck})
                   run/run-mutant-stage* (fn [_ m] (assoc m :plan-stuck? true))]
       (is (:plan-stuck? (@#'run/run-mutant {:trace trace
-                                            :trace-origin-ms 0} mutant)))
+                                            :trace-origin-ms 0}
+                                           mutant)))
       (is (= {} @trace)))))
 
 (deftest trace-observes-continuations-retries-and-own-test-checks
@@ -2892,7 +2900,8 @@
     (is (= 5 @calls))
     (is (= 5 (get-in @trace [:steps 0 :test-count])))
     (is (= {:test (symbol "test" "5")
-            :ms 5} (get-in @trace [:steps 0 :slowest-test])))))
+            :ms 5}
+           (get-in @trace [:steps 0 :slowest-test])))))
 
 (deftest trace-collector-stays-callable-while-report-functions-are-mutated
   (let [trace (atom {})]
@@ -2903,7 +2912,8 @@
                                          report/slowest-test (fn [& _] (throw (ex-info "mutated chooser" {})))]
                              (@#'run/observed-tests [] 1))))
     (is (= {:test 'a/check
-            :ms 8} (get-in @trace [:steps 0 :slowest-test])))))
+            :ms 8}
+           (get-in @trace [:steps 0 :slowest-test])))))
 
 (deftest trace-keeps-a-running-tests-time-when-it-times-out
   (fixtures/with-project "recording-baseline"

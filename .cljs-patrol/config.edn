@@ -2,4 +2,5 @@
  :rules {:comments/* :error
          :docstrings/* :error
          :idioms/* :error
+         :layout/* :error
          :idioms/short-thread :off}}
