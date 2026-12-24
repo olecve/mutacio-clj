@@ -72,9 +72,9 @@
          #(fixtures/after-run
            (fn []
              (let [result (run/run-tests '[mutacio.fixtures.nested-test] (if timeout? 1000 10000))]
+               (is (= timeout? (realized? started))
+                   "The inner run starts before the outer timeout, when requested.")
                (when timeout?
-                 (is (realized? started)
-                     "The inner run started before the outer timeout.")
                  (deliver outer-released true)
                  (deliver finish true))
                result))))))))
@@ -1459,7 +1459,7 @@
         (finally (stest/unstrument 'mutacio.fixtures.target/label))))))
 
 (deftest recording-keeps-options-from-test-load
-  (doseq [fail-first? [false true]]
+  (doseq [[fail-first? expected-runs] [[false 1] [true 2]]]
     (run/with-instrument-recording
       #(fixtures/with-project "recording-load-options"
          (fn []
@@ -1471,7 +1471,7 @@
                (let [{:keys [covered note retry-note]}
                      (run/baseline 'mutacio.fixtures.target ["label"] '[mutacio.fixtures.target-test] nil)]
                  (is (nil? note))
-                 (is (= (if fail-first? 2 1) @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))
+                 (is (= expected-runs @@(ns-resolve 'mutacio.fixtures.target-test 'runs)))
                  (is (= '#{mutacio.fixtures.target-test/labels} (get-in covered [:tests "label"])))
                  (is (= fail-first? (some? retry-note)))
                  (is (identical? wrapper @v))
@@ -1902,7 +1902,8 @@
         (is (= (reduce + (map :ms stages)) (get @(:plan-ms context) "width")))))))
 
 (deftest staged-and-eager-plans-agree-on-slow-kills-and-survivors
-  (doseq [survive? [false true]]
+  (doseq [[survive? expected-outcomes] [[false [:failed :failed :failed]]
+                                        [true [:failed :passed :passed]]]]
     (let [run-project (fn [eager?]
                         (with-staged-project
                           (fn [context mutants]
@@ -1915,7 +1916,7 @@
           eager (run-project true)
           staged (run-project false)]
       (is (= (:outcomes eager) (:outcomes staged)))
-      (is (= [:failed (if survive? :passed :failed) (if survive? :passed :failed)] (map :outcome (:outcomes staged))))
+      (is (= expected-outcomes (map :outcome (:outcomes staged))))
       (is (= 2 (count (:stages staged)))
           "the full check runs once, even for later passing mutants")
       (is (= 1 (->> staged :events (filter #{[:slow 80]}) count))
@@ -2056,7 +2057,9 @@
         (is (= (repeat 5 1234) @limits))))))
 
 (deftest a-timeout-in-the-remaining-stage-uses-the-full-limit-and-retry-rule
-  (doseq [fixed? [false true]]
+  (doseq [[fixed? expected-outcome expected-limits expected-timeout expected-retried?]
+          [[false :failed [8300 24900] 24900 true]
+           [true :timeout [1234] 1234 nil]]]
     (with-staged-project
       (fn [context mutants]
         (let [limits (atom [])
@@ -2074,10 +2077,10 @@
                        (quietly-run (cond-> context fixed? (assoc :fixed-timeout? true :timeout-ms 1234))
                                     (concat mutants (filter #(= :number (:swap %)) mutants))))
               last-result (last (:results result))]
-          (is (= (if fixed? :timeout :failed) (:outcome last-result)))
-          (is (= (if fixed? [1234] [8300 24900]) @limits))
-          (is (= (if fixed? 1234 24900) (:timeout-ms last-result)))
-          (is (= (when-not fixed? true) (:retried? last-result))))))))
+          (is (= expected-outcome (:outcome last-result)))
+          (is (= expected-limits @limits))
+          (is (= expected-timeout (:timeout-ms last-result)))
+          (is (= expected-retried? (:retried? last-result))))))))
 
 (defn- with-staged-state-project
   [scenario f]
@@ -2721,8 +2724,11 @@
           (is (= 'mutacio.fixtures.target-test (first @starts)))
           (is (= (set (map symbol (run/test-vars-of '[mutacio.fixtures.target-test]))) (set (rest @starts))))
           (is (= (count @starts) (count (set @starts))))
-          (finally (when-let [^Thread thread (:thread result)]
-                     (.interrupt thread) (.join thread 1000) (is (not (.isAlive thread))))))))))
+          (finally (let [^Thread thread (:thread result)]
+                     (when thread
+                       (.interrupt thread)
+                       (.join thread 1000))
+                     (is (not (some-> thread .isAlive))))))))))
 
 (deftest retry-observer-gets-the-recording-failure-for-both-next-attempts
   (let [reasons (atom [])]
@@ -2752,17 +2758,17 @@
           (is (every? nat-int? (vals times))))))))
 
 (deftest failed-plain-baseline-identifies-the-test-and-timeouts-have-their-own-kind
-  (doseq [outcome [:failed :timeout]]
+  (doseq [[outcome expected-kind expected-test expected-output-count]
+          [[:failed :test 'app-test/fails 1] [:timeout :timeout nil 0]]]
     (with-redefs-fn {#'run/coverage (fn [& _] {:outcome :failed
                                                :test-count 1})
                      #'run/run-job (fn [& _] {:outcome outcome
                                               :killed-by 'app-test/fails
                                               :output "assertion output"})}
       #(let [failure (try (run/baseline {} [] {:baseline-timeout 100}) nil (catch Exception e e))]
-         (is (= (if (= :timeout outcome) :timeout :test) (:baseline-failure-kind (ex-data failure))))
-         (when (= :failed outcome)
-           (is (= 'app-test/fails (:baseline-failed-test (ex-data failure))))
-           (is (= 1 (count (re-seq #"assertion output" (ex-message failure))))))))))
+         (is (= expected-kind (:baseline-failure-kind (ex-data failure))))
+         (is (= expected-test (:baseline-failed-test (ex-data failure))))
+         (is (= expected-output-count (count (re-seq #"assertion output" (ex-message failure)))))))))
 
 (deftest worker-timeout-observer-sees-the-blocked-test-thread-before-interrupt
   (let [queue (java.util.concurrent.LinkedBlockingQueue.) frames (atom nil) ended (promise)
@@ -2778,8 +2784,11 @@
              (is (= :timeout (:outcome result)))
              (is (true? (deref ended 500 false)))
              (finally
-               (when-let [^Thread thread (:thread result)]
-                 (.interrupt thread) (.join thread 500) (is (not (.isAlive thread)))))))))))
+               (let [^Thread thread (:thread result)]
+                 (when thread
+                   (.interrupt thread)
+                   (.join thread 500))
+                 (is (not (some-> thread .isAlive)))))))))))
 
 (deftest timeout-observer-is-unset-for-ordinary-runs-and-quiet-on-a-pass
   (is (nil? run/*test-timeout!*))
@@ -2816,12 +2825,12 @@
 (deftest trust-coverage-skips-only-uncovered-mutants
   (fixtures/with-project "retry-timeout"
     (fn []
-      (doseq [[options kind expected calls]
-              [[{:trust-coverage true} :uncovered :no-coverage 0]
-               [{} :uncovered :no-coverage 1]
-               [{:trust-coverage false} :uncovered :no-coverage 1]
-               [{:trust-coverage true} :every :passed 1]
-               [{:trust-coverage true} :subset :passed 1]]]
+      (doseq [[options kind expected calls expected-tests-run]
+              [[{:trust-coverage true} :uncovered :no-coverage 0 {:tests-run? false}]
+               [{} :uncovered :no-coverage 1 {}]
+               [{:trust-coverage false} :uncovered :no-coverage 1 {}]
+               [{:trust-coverage true} :every :passed 1 {}]
+               [{:trust-coverage true} :subset :passed 1 {}]]]
         (let [runs (atom [])
               loads (atom 0)
               load-text run/load-text
@@ -2838,10 +2847,8 @@
           (is (= (* 2 calls) @loads))
           (is (= "width/body" (:id result)))
           (is (nat-int? (:ms result)))
-          (if (zero? calls)
-            (do (is (false? (:tests-run? result)))
-                (is (< (:ms result) 1000)))
-            (is (not (contains? result :tests-run?)))))))))
+          (is (= expected-tests-run (select-keys result [:tests-run?])))
+          (is (< (:ms result) 1000)))))))
 
 (deftest trust-coverage-records-the-measured-time
   (let [calls (atom 0)]
@@ -2875,10 +2882,11 @@
             (is (= 1 (:test-count result)))
             (is (nat-int? (get-in result [:test-ms 'mutacio.fixtures.target-test/labels])))
             (finally
-              (when-let [^Thread thread (:thread result)]
-                (.interrupt thread)
-                (.join thread 1000)
-                (is (not (.isAlive thread)))))))))))
+              (let [^Thread thread (:thread result)]
+                (when thread
+                  (.interrupt thread)
+                  (.join thread 1000))
+                (is (not (some-> thread .isAlive)))))))))))
 
 (deftest trace-records-checked-stages-and-mutant-executions-in-order
   (with-redefs [run/baseline (fn [& _]
@@ -2961,10 +2969,11 @@
           (is (= 1 (:test-count result)))
           (is (pos-int? (get-in result [:test-ms 'mutacio.fixtures.target-test/labels])))
           (finally
-            (when-let [^Thread thread (:thread result)]
-              (.interrupt thread)
-              (.join thread 1000)
-              (is (not (.isAlive thread))))))))))
+            (let [^Thread thread (:thread result)]
+              (when thread
+                (.interrupt thread)
+                (.join thread 1000))
+              (is (not (some-> thread .isAlive))))))))))
 
 (deftest stages-use-cumulative-budgets-and-skip-budgets-a-unit-passes
   (let [tests '[a/a b/b c/c d/d e/e]
@@ -3012,15 +3021,16 @@
           (with-redefs [run/stage-budgets-ms [10 20 30 40]] (f context mutant))
           (finally
             (reset! @(resolve 'mutacio.fixtures.target/release) true)
-            (when-let [^Thread thread @@(resolve 'mutacio.fixtures.target/loop-thread)]
-              (.join thread 1000)
-              (is (not (.isAlive thread))))))))))
+            (let [^Thread thread @@(resolve 'mutacio.fixtures.target/loop-thread)]
+              (when thread (.join thread 1000))
+              (is (not (some-> thread .isAlive))))))))))
 
 (deftest two-and-more-stages-agree-on-project-outcomes
-  (doseq [settings [{:kill-at :c}
-                    {:dependent? true}
-                    {:fail-check-at :c}
-                    {:loop-at :c}]]
+  (doseq [[settings expected-stop expected-outcomes]
+          [[{:kill-at :c} nil [:failed]]
+           [{:dependent? true} nil [:passed]]
+           [{:fail-check-at :c} nil [:passed]]
+           [{:loop-at :c} :plan-stuck []]]]
     (let [run-project (fn [two?]
                         (with-more-stages settings
                           (fn [context mutant]
@@ -3031,9 +3041,8 @@
           two (run-project true)
           more (run-project false)]
       (is (= two more) (str settings))
-      (if (:loop-at settings)
-        (is (= :plan-stuck (:stop-reason more)))
-        (is (= [(if (:kill-at settings) :failed :passed)] (mapv :outcome (:results more))))))))
+      (is (= expected-stop (:stop-reason more)))
+      (is (= expected-outcomes (mapv :outcome (:results more)))))))
 
 (deftest a-middle-kill-starts-no-later-check
   (with-more-stages {:kill-at :c}
@@ -3095,7 +3104,9 @@
         (is (= [110 120 130 140 650 110 120 130 140 650] (mapv second @calls)))))))
 
 (deftest a-timeout-retries-all-checked-stages-and-then-can-reach-a-new-stage
-  (doseq [later-retry? [false true]]
+  (doseq [[later-retry? expected-timeout expected-limits]
+          [[false 900 [100 200 900 400 3000]]
+           [true 1200 [100 200 900 400 1200 3000]]]]
     (with-more-stages {:kill-at :c}
       (fn [context mutant]
         (with-redefs [run/timed (fn [f] (assoc (f) :ms 0))
@@ -3120,8 +3131,8 @@
             (is (= :failed (:outcome result)))
             (is (= 'mutacio.fixtures.checks-test/d (:killed-by result)))
             (is (:retried? result))
-            (is (= (if later-retry? 1200 900) (:timeout-ms result)))
-            (is (= (if later-retry? [100 200 900 400 1200 3000] [100 200 900 400 3000])
+            (is (= expected-timeout (:timeout-ms result)))
+            (is (= expected-limits
                    (mapv second @calls)))
             (is (= (-> '[[mutacio.fixtures.checks-test/a] [mutacio.fixtures.checks-test/b]]
                        (conj prefix next-prefix)
@@ -3131,16 +3142,19 @@
             (is (= [1 2 3 4] (mapv :stage (get @(:plan-stages context) "width"))))))))))
 
 (deftest an-own-fixture-past-the-second-stage-keeps-the-baseline-limit
-  (doseq [last-checked? [false true]]
+  (doseq [[last-checked? expected-limit expected-count expected-warmup]
+          [[false 3000 3 nil] [true 650 5 :passed]]]
     (with-more-stages {:kill-at :c
                        :own-fixture-ms 300}
       (fn [context mutant]
         (with-redefs [run/timed (fn [f] (assoc (f) :ms 0))
                       run/default-timeout-ms #(+ 100 (long %))]
-          (when last-checked?
-            (swap! @(resolve 'mutacio.fixtures.target/settings) dissoc :kill-at)
-            (is (= :passed (-> (quietly-run context [mutant]) :results first :outcome)))
-            (swap! @(resolve 'mutacio.fixtures.target/settings) assoc :kill-at :c))
+          (let [warmup (when last-checked?
+                         (swap! @(resolve 'mutacio.fixtures.target/settings) dissoc :kill-at)
+                         (let [outcome (-> (quietly-run context [mutant]) :results first :outcome)]
+                           (swap! @(resolve 'mutacio.fixtures.target/settings) assoc :kill-at :c)
+                           outcome))]
+            (is (= expected-warmup warmup)))
           (let [limits (atom [])
                 own-run @#'run/own-tests-run
                 result (with-redefs [run/own-tests-run (fn [& args]
@@ -3149,11 +3163,12 @@
                          (first (:results (quietly-run context [mutant]))))]
             (is (= :failed (:outcome result)))
             (is (:own-tests-passed? result))
-            (is (= [(if last-checked? 650 3000)] @limits))
-            (is (= (if last-checked? 5 3) (:checked-count (get @(:plans context) "width"))))))))))
+            (is (= [expected-limit] @limits))
+            (is (= expected-count (:checked-count (get @(:plans context) "width"))))))))))
 
 (deftest a-staged-retry-keeps-the-mutant-limit-for-own-tests
-  (doseq [last-checked? [false true]]
+  (doseq [[last-checked? expected-limit expected-count]
+          [[false 390 3] [true 1950 5]]]
     (with-more-stages (if last-checked? {} {:kill-at :c})
       (fn [context mutant]
         (with-redefs [run/timed (fn [f] (assoc (f) :ms 0))
@@ -3177,11 +3192,11 @@
             (is (= 'mutacio.fixtures.checks-test/c (:killed-by result)))
             (is (:retried? result))
             (is (:own-tests-passed? result))
-            (is (= [(if last-checked? 1950 390)] (mapv second @limits)))
+            (is (= [expected-limit] (mapv second @limits)))
             (is (= '[[mutacio.fixtures.checks-test/a mutacio.fixtures.checks-test/b mutacio.fixtures.checks-test/c
                       mutacio.fixtures.checks-test/d mutacio.fixtures.checks-test/e mutacio.fixtures.target-test/own]]
                    (mapv first @limits)))
-            (is (= (if last-checked? 5 3) (:checked-count (get @(:plans context) "width"))))))))))
+            (is (= expected-count (:checked-count (get @(:plans context) "width"))))))))))
 
 (deftest a-failed-continuation-skips-later-checked-stages
   (with-more-stages {}
