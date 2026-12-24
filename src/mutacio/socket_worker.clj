@@ -281,8 +281,9 @@
   "Start a worker and call `f` with its context and remaining load time.
 
   Use the parent's JVM `description`. The context includes the transport, process and diagnostics.
-  Keep startup and loading within `load-wait-ms` from launch. Always clean up this `Process`,
-  including when authentication, loading, a job or shutdown fails."
+  Startup works toward a deadline `load-wait-ms` after launch. After the worker connects, `f` must keep loading
+  within the remaining load time it receives. Always clean up this `Process`, including when
+  authentication, loading, a job or shutdown fails."
   [{:keys [java jvm-options classpath dir folder-lock core-paths resource-locks]
     :as description} identity {:keys [cache-dir load-wait-ms stop-wait-ms command-wait-ms dump-wait-ms]
                                :or {load-wait-ms 300000 ; mutate: skip 300000: one more millisecond does not change the default startup allowance

@@ -236,33 +236,39 @@
               (is (.waitFor process 1000 TimeUnit/MILLISECONDS)))))))))
 
 (deftest a-hung-worker-is-bounded-and-leaves-other-processes-and-the-cache-alone
-  (with-project "baseline-jobs" (cons 'mutacio.fixtures.target test-nss)
-    #(str/replace % "(ns mutacio.fixtures.target)" (str "(ns mutacio.fixtures.target) (when " (child-worker-condition) " (println \"worker hangs in load\") (flush) (Thread/sleep 60000))"))
-    (fn [root options]
-      (let [start socket-worker/start-process! baseline-loop main/baseline-loop
-            owned (atom nil) other (sleeper root) started (atom nil) given-deadline (atom nil)]
-        (try
-          (with-redefs [socket-worker/start-process! (fn [builder] (let [process (start builder)] (compare-and-set! owned nil process) process))
-                        main/baseline-loop (fn [targets test-nss options workers snapshot! hints]
-                                             (reset! started (System/nanoTime))
-                                             (reset! given-deadline (::main/load-deadline-ns options))
-                                             (baseline-loop targets test-nss
-                                                            (assoc options ::main/load-wait-ms 6000
-                                                                   ::main/load-deadline-ns (socket-worker/deadline 6000))
-                                                            workers snapshot! hints))]
-            (is (thrown-with-msg? clojure.lang.ExceptionInfo #"missing.*worker-load-ms" (with-out-str (main/shared-baseline targets test-nss (assoc options :jobs 1))))))
-          (is (some? @owned))
-          (is (not (.isAlive ^Process @owned)))
-          (is (.isAlive ^Process other))
-          (is (some? @started))
-          (is (some? @given-deadline))
-          (is (<= @given-deadline (+ @started 30000000000))
-              "the workers' load deadline comes from the load wait option")
-          (is (< (/ (- (System/nanoTime) @started) 1e6) 10000))
-          (is (empty? (filter #(str/starts-with? (.getName ^File %) ".baseline-") (file-seq (io/file root "cache")))))
-          (finally
-            (when (.isAlive ^Process other) (.destroyForcibly ^Process other))
-            (is (.waitFor ^Process other 1000 TimeUnit/MILLISECONDS))))))))
+  ; the worker writes the marker itself, since cleanup can stop the thread that copies its output to the log
+  (let [marker (doto (File/createTempFile "mutacio-hang-" ".marker") .delete)]
+    (try
+      (with-project "baseline-jobs" (cons 'mutacio.fixtures.target test-nss)
+        #(str/replace % "(ns mutacio.fixtures.target)" (str "(ns mutacio.fixtures.target) (when " (child-worker-condition) " (spit " (pr-str (str marker)) " \"hung\") (println \"worker hangs in load\") (flush) (Thread/sleep 60000))"))
+        (fn [root options]
+          (let [start socket-worker/start-process! baseline-loop main/baseline-loop
+                owned (atom nil) other (sleeper root) started (atom nil) given-deadline (atom nil)]
+            (try
+              (with-redefs [socket-worker/start-process! (fn [builder] (let [process (start builder)] (compare-and-set! owned nil process) process))
+                            main/baseline-loop (fn [targets test-nss options workers snapshot! hints]
+                                                 (reset! started (System/nanoTime))
+                                                 (reset! given-deadline (::main/load-deadline-ns options))
+                                                 (baseline-loop targets test-nss
+                                                                (assoc options ::main/load-wait-ms 6000
+                                                                       ::main/load-deadline-ns (socket-worker/deadline 6000))
+                                                                workers snapshot! hints))]
+                (is (thrown-with-msg? clojure.lang.ExceptionInfo #"missing.*worker-load-ms" (with-out-str (main/shared-baseline targets test-nss (assoc options :jobs 1))))))
+              (is (some? @owned))
+              (is (not (.isAlive ^Process @owned)))
+              (is (.isAlive ^Process other))
+              (is (some? @started))
+              (is (some? @given-deadline))
+              (is (<= @given-deadline (+ @started 30000000000))
+                  "the workers' load deadline comes from the load wait option")
+              (is (< (/ (- (System/nanoTime) @started) 1e6) 10000))
+              (is (.exists marker)
+                  "the worker reached its hang")
+              (is (empty? (filter #(str/starts-with? (.getName ^File %) ".baseline-") (file-seq (io/file root "cache")))))
+              (finally
+                (when (.isAlive ^Process other) (.destroyForcibly ^Process other))
+                (is (.waitFor ^Process other 1000 TimeUnit/MILLISECONDS)))))))
+      (finally (.delete marker)))))
 
 (deftest child-exit-before-connect-stops-setup-and-reports-the-exit
   (with-project "baseline-jobs" []
