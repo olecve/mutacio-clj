@@ -1,13 +1,13 @@
 ---
 id: MC-0140
 title: "Give the cancel test's child JVM time to start"
-status: Idea
+status: Done
 labels: ["test"]
 priority: low
 dependencies: []
 created_date: "2026-12-24"
 updated_date: "2026-12-24"
-references: ["https://github.com/olecve/mutacio-clj/pull/78"]
+references: ["https://github.com/olecve/mutacio-clj/pull/78", "https://github.com/olecve/mutacio-clj/pull/79"]
 ---
 
 ## Description
@@ -30,7 +30,7 @@ Allow 60 seconds for the ready file, and keep the short wait for the end of the 
 
 ### Acceptance checks
 
-- [ ] The test allows 60 seconds for the child JVM to be ready.
+- [x] The test allows 60 seconds for the child JVM to be ready.
 
 ### Origin
 

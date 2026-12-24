@@ -1,13 +1,13 @@
 ---
 id: MC-0139
 title: "Correct the docstrings that became public"
-status: Idea
+status: Done
 labels: ["docs"]
 priority: low
 dependencies: []
 created_date: "2026-12-24"
 updated_date: "2026-12-24"
-references: ["https://github.com/olecve/mutacio-clj/pull/78"]
+references: ["https://github.com/olecve/mutacio-clj/pull/78", "https://github.com/olecve/mutacio-clj/pull/79"]
 ---
 
 ## Description
@@ -34,7 +34,7 @@ against the code.
 
 ### Acceptance checks
 
-- [ ] Each docstring of a function that PR 78 made public matches what the function does and follows `CLAUDE.md`.
+- [x] Each docstring of a function that PR 78 made public matches what the function does and follows `CLAUDE.md`.
 
 ### Origin
 

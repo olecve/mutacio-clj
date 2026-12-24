@@ -1,13 +1,13 @@
 ---
 id: MC-0138
 title: "Check the JVM start time against the runtime bean"
-status: Idea
+status: Done
 labels: ["test"]
 priority: low
 dependencies: []
 created_date: "2026-12-24"
 updated_date: "2026-12-24"
-references: ["https://github.com/olecve/mutacio-clj/pull/78"]
+references: ["https://github.com/olecve/mutacio-clj/pull/78", "https://github.com/olecve/mutacio-clj/pull/79"]
 ---
 
 ## Description
@@ -29,7 +29,7 @@ Compare the start time in the reply with `(.getStartTime (ManagementFactory/getR
 
 ### Acceptance checks
 
-- [ ] A test fails when the start time is not the JVM's start time.
+- [x] A test fails when the start time is not the JVM's start time.
 
 ### Origin
 

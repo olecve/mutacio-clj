@@ -1,13 +1,13 @@
 ---
 id: MC-0137
 title: "Give the hung worker test a start allowance apart from its deadline"
-status: Idea
+status: Done
 labels: ["test", "bug"]
 priority: medium
 dependencies: []
 created_date: "2026-12-24"
 updated_date: "2026-12-24"
-references: ["https://github.com/olecve/mutacio-clj/pull/78"]
+references: ["https://github.com/olecve/mutacio-clj/pull/78", "https://github.com/olecve/mutacio-clj/pull/79"]
 ---
 
 ## Description
@@ -31,7 +31,7 @@ Wait for the worker to start with the usual start allowance, and only then apply
 
 ### Acceptance checks
 
-- [ ] The test keeps a short deadline for the hung load and allows a slow start.
+- [x] The test keeps a short deadline for the hung load and allows a slow start.
 
 ### Origin
 
