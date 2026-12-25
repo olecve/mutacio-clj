@@ -14,7 +14,8 @@
   (:import
    (java.io ByteArrayOutputStream OutputStream PrintStream Writer)
    (java.nio ByteBuffer CharBuffer)
-   (java.nio.charset CodingErrorAction StandardCharsets)))
+   (java.nio.charset CodingErrorAction StandardCharsets)
+   (java.util.concurrent CountDownLatch TimeUnit)))
 
 (def ^:dynamic *show-test-output*
   "Keep the current destinations of `*out*`, `*err*` and the process streams during test runs when true."
@@ -1388,42 +1389,94 @@
                  (when restore-error
                    (str "\nAlso, restoring " (:def result) " failed, so the namespace stays mutated: " restore-error)))})
 
-(defn- file-check-cancellation [failure]
+(def ^:private file-check-timeout-ms
+  2000)
+
+(defn- record-file-check-observation! [state deadline key value]
+  (swap! state #(if (and (not (:closed? %))
+                         (pos? (unchecked-subtract deadline (System/nanoTime))))
+                  (assoc % key value)
+                  %)))
+
+(defn- file-check-cancellation [failure record-cancellation!]
   (loop [cause failure
-         seen []
-         cancelled? false]
-    (if (and cause (not-any? #(identical? cause %) seen))
+         seen []]
+    (when (and cause (not-any? #(identical? cause %) seen))
       (if (or (instance? InterruptedException cause)
               (instance? java.nio.channels.ClosedByInterruptException cause))
-        :interrupted
-        (let [seen (conj seen cause)
-              cancelled? (or cancelled? (instance? java.util.concurrent.CancellationException cause))]
+        (record-cancellation! :interrupted)
+        (let [seen (conj seen cause)]
+          (when (instance? java.util.concurrent.CancellationException cause)
+            (record-cancellation! :cancelled))
           ; a cause accessor that throws goes on with what it threw, so an interrupt or a cancel from it still counts
           (recur (when (<= (count seen) 100)
                    (try (ex-cause cause) (catch Throwable e e)))
-                 seen
-                 cancelled?)))
-      (when cancelled? :cancelled))))
+                 seen))))))
 
-(defn- propagate-file-check-cancellation! [failure]
-  (when-let [cancellation (file-check-cancellation failure)]
+(defn- propagate-file-check-cancellation! [failure cancellation]
+  (when cancellation
     (when (= :interrupted cancellation)
       (.interrupt (Thread/currentThread)))
     (throw failure)))
 
-(defn- file-check-failure-description [^Throwable failure]
+(defn- file-check-failure-description [^Throwable failure record-cancellation!]
   (let [message (try
                   (.getMessage failure)
                   (catch Throwable e
-                    (when (= :interrupted (file-check-cancellation e))
-                      (.interrupt (Thread/currentThread))
-                      (throw failure))
+                    (file-check-cancellation e #(when (= :interrupted %)
+                                                  (record-cancellation! %)))
                     nil))
         description (str (.getName (class failure)) (when message (str ": " message)))
         end (min 500 (count description))]
     (subs description 0 (if (and (= 500 end) (Character/isHighSurrogate (.charAt description 499)))
                           499
                           end))))
+
+(defn- file-check-thread [work]
+  ; mutate: skip 0: the JVM may ignore the stack size hint
+  (Thread. nil ^Runnable work "mutacio-file-check-failure" 0 false))
+
+(defn- await-file-check! [^CountDownLatch done deadline]
+  (.await done (unchecked-subtract deadline (System/nanoTime)) TimeUnit/NANOSECONDS))
+
+(defn- inspect-file-check-failure [failure timeout-ms make-thread await-check!]
+  (when (or (instance? InterruptedException failure)
+            (instance? java.nio.channels.ClosedByInterruptException failure))
+    (propagate-file-check-cancellation! failure :interrupted))
+  ; nanoTime can wrap, so compare elapsed time with subtraction even when the allowance saturates.
+  ; mutate: skip 0: one more millisecond does not change the inspection allowance
+  (let [deadline (unchecked-add (System/nanoTime) (.toNanos TimeUnit/MILLISECONDS (max 0 timeout-ms)))
+        state (atom {:cancellation (when (instance? java.util.concurrent.CancellationException failure) :cancelled)
+                     :description nil
+                     :closed? false})
+        done (CountDownLatch. 1)
+        record-cancellation! #(record-file-check-observation! state deadline :cancellation %)
+        work (fn []
+               (try
+                 (file-check-cancellation failure record-cancellation!)
+                 (when (and (not (:closed? @state))
+                            (pos? (unchecked-subtract deadline (System/nanoTime)))
+                            (not (:cancellation @state)))
+                   (record-file-check-observation! state deadline :description
+                                                   (file-check-failure-description failure record-cancellation!)))
+                 (finally (.countDown done))))]
+    (try
+      (doto ^Thread (make-thread work)
+        (.setDaemon true)
+        (.start))
+      (catch Throwable _ (.countDown done)))
+    (let [interrupted? (try
+                         (await-check! done deadline)
+                         false
+                         (catch InterruptedException _ true)
+                         ; a wait that fails otherwise counts as one that ran out, so the stop still comes
+                         (catch Throwable _ false))
+          {:keys [cancellation description]} (swap! state assoc :closed? true)]
+      (when interrupted?
+        (.interrupt (Thread/currentThread))
+        (throw failure))
+      (propagate-file-check-cancellation! failure cancellation)
+      (or description (.getName (class failure))))))
 
 (defn run-batch
   "Run each mutant of `batch`, the mutants of one definition, in turn, and stop at the first whose tests keep looping, whose restore fails, or that changes a file.
@@ -1445,10 +1498,12 @@
   final mutant does not stop the run when neither `batch` nor the context's :more-mutants?
   leaves another mutant to run. A failed file check also forgets the mutant's outcome and stops
   the whole run, since files may have changed. Interrupts and cancellations propagate.
+  :file-check-timeout-ms bounds failure inspection, defaulting to 2000 ms.
 
   The context's :look and :files-changed-stop, or [[guard/look]] and [[files-changed-stop]]
-  when it has none, are taken before the first mutant runs, so a test that still runs after
-  its timeout cannot replace them with `with-redefs`."
+  when it has none, and the failure inspection thread constructor and :await-file-check! function
+  (defaulting to the built-in wait) are taken before the first mutant runs, so a test that still
+  runs after its timeout cannot replace them with `with-redefs`."
   [{:keys [guard look more-mutants?]
     stop :files-changed-stop
     :as context}
@@ -1456,17 +1511,19 @@
   (loop [[mutant & more] batch
          results []
          look (or look guard/look)
-         stop (or stop files-changed-stop)]
+         stop (or stop files-changed-stop)
+         make-thread file-check-thread
+         await-check! (or (:await-file-check! context) await-file-check!)]
     (if (nil? mutant)
       {:results results}
       (let [{:keys [stuck? restore-error plan-stuck? plan-stuck-after-run? incomplete? outcome]
              :as result} (run-mutant context mutant)
-            {:keys [changed failure]} (when (and guard (or (not plan-stuck?) plan-stuck-after-run?) (not= :unviable outcome))
-                                        (try
-                                          {:changed (look guard)}
-                                          (catch Throwable e
-                                            (propagate-file-check-cancellation! e)
-                                            {:failure e})))]
+            {:keys [changed failure failure-description]} (when (and guard (or (not plan-stuck?) plan-stuck-after-run?) (not= :unviable outcome))
+                                                            (try
+                                                              {:changed (look guard)}
+                                                              (catch Throwable e
+                                                                {:failure e
+                                                                 :failure-description (inspect-file-check-failure e (:file-check-timeout-ms context file-check-timeout-ms) make-thread await-check!)})))]
         (cond
           (or changed failure)
           (do (when-let [on-forget (:on-forget context)]
@@ -1474,7 +1531,7 @@
               (assoc (if failure
                        (cond-> {:stop-reason :file-check-failed
                                 :stopped (str "the file check failed after mutant " (:id mutant) ": "
-                                              (file-check-failure-description failure)
+                                              failure-description
                                               "\nFiles may have changed. Check the working directory before running again."
                                               (when restore-error
                                                 (str "\nAlso, restoring " (:def result)
@@ -1524,7 +1581,7 @@
                                      :stopped (str "restoring " (:def result) " failed, so the namespace stays mutated: "
                                                    restore-error)}
                               incomplete? (assoc :unfinished-ms (:ms result)))
-              :else (recur more results look stop))))))))
+              :else (recur more results look stop make-thread await-check!))))))))
 
 (defn run-all
   "Run the mutants of `selected` one batch at a time, each the mutants of one definition, as [[run-batch]] does.

@@ -23,7 +23,8 @@
   (:import
    (java.io File IOException StringWriter)
    (java.nio.file Files)
-   (java.nio.file.attribute FileAttribute)))
+   (java.nio.file.attribute FileAttribute)
+   (java.util.concurrent CountDownLatch Semaphore TimeUnit)))
 
 (defn- with-lock-directory [f]
   (temp-dir/with-dir "mutacio-main-locks-"
@@ -114,6 +115,66 @@
         (is (str/includes? out "3 mutants: 2 killed, 1 survived"))
         (is (str/includes? out "after run System.out"))
         (is (= "after run System.err\n" err))))))
+
+(deftest run-cli-does-not-read-a-blocked-file-check-message-again-after-interruption
+  (let [entered (CountDownLatch. 1)
+        release (Semaphore. 0)
+        calls (atom 0)
+        inspectors (atom [])
+        result (promise)
+        failure (proxy [RuntimeException] []
+                  (getMessage []
+                    (swap! inspectors conj (Thread/currentThread))
+                    (swap! calls inc)
+                    (.countDown entered)
+                    (.acquireUninterruptibly release)
+                    "blocked message"))
+        thread (Thread. nil
+                        ^Runnable #(let [exit (atom nil)
+                                         out (with-out-str
+                                               (reset! exit (mutate/run-cli ["app" "-t" "app-test"] "unused.edn" nil
+                                                                            {::mutate/folder-lock :held})))]
+                                     (deliver result {:exit @exit
+                                                      :out out
+                                                      :interrupted? (.isInterrupted (Thread/currentThread))}))
+                        "mutacio-test-cli-file-check" 0 false)]
+    (try
+      (with-redefs [apply/applied-mutant (constantly nil)
+                    mutate/run-test-namespaces (constantly [])
+                    mutate/mutate (fn [& _]
+                                    (run/run-batch {:guard ::guard
+                                                    :file-check-timeout-ms 1000
+                                                    :look (fn [_] (throw failure))}
+                                                   [{:id "one"}]))
+                    run/run-mutant (fn [_ mutant] (assoc mutant :outcome :passed))]
+        (.setDaemon thread true)
+        (.start thread)
+        (is (.await entered 1000 TimeUnit/MILLISECONDS))
+        (.interrupt thread)
+        (let [{:keys [exit out interrupted?]} (deref result 1000 nil)]
+          (is (= 2 exit))
+          (is (= (str "The run failed: " (.getName (class failure)) "\n") out))
+          (is (true? interrupted?))
+          (is (= 1 @calls))))
+      (finally
+        (.release release 2)
+        (.join thread 2000)
+        (is (not (.isAlive thread)))
+        (doseq [^Thread inspector @inspectors]
+          (.join inspector 2000)
+          (is (not (.isAlive inspector))))))))
+
+(deftest run-cli-keeps-ordinary-and-setup-error-messages
+  (doseq [[failure expected] [[(RuntimeException. "ordinary failure") "The run failed: java.lang.RuntimeException: ordinary failure"]
+                              [(ex-info "setup failed" {:mutacio.error/setup true}) "setup failed"]]]
+    (with-redefs [apply/applied-mutant (constantly nil)
+                  mutate/run-test-namespaces (constantly [])
+                  mutate/mutate (fn [& _] (throw failure))]
+      (let [exit (atom nil)
+            out (with-out-str (reset! exit (mutate/run-cli ["app" "-t" "app-test"] "unused.edn" nil
+                                                           {::mutate/folder-lock :held})))]
+        (is (= 2 @exit))
+        (is (= (str expected "\n") out))))))
 
 (deftest run-cli-shows-kept-output-when-the-baseline-fails
   (with-output-project {:fail? true}

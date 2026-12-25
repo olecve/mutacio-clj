@@ -1661,7 +1661,10 @@
                          (binding [run/*show-test-output* (:show-test-output options)]
                            (mutate targets test-nss run-options)))))))))
      (catch Throwable e
-       (println (if (::error/setup (ex-data e)) (ex-message e) (str "The run failed: " e)))
+       (println (cond
+                  (.isInterrupted (Thread/currentThread)) (str "The run failed: " (.getName (class e)))
+                  (::error/setup (ex-data e)) (ex-message e)
+                  :else (str "The run failed: " e)))
        2))))
 
 (defn command-jvm
