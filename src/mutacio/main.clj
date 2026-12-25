@@ -1000,7 +1000,7 @@
                                           (write-target-report summary (output/ready-options job-options false))
                                           (write-partial! done targets combined-report started options))]
                                   (if (and (= 2 (report/exit-code summary))
-                                           (or (not handoff-mutant) (= :files-changed (:stop-reason summary))))
+                                           (or (not handoff-mutant) (#{:files-changed :file-check-failed} (:stop-reason summary))))
                                     done
                                     (recur later done handoff-mutant handoff-target)))))]
               (doseq [[_ summary] summaries]
@@ -1321,7 +1321,7 @@
   Each child JVM starts as `jvm` describes, with the options of the run, and the run ends with the
   totals as [[mutate]] does. A stuck target resumes in a new child, up to [[max-target-restarts]]
   times. Other early stops end only that target, and the next target runs. A target that stops
-  because a test changed a file stops the run, since every child works in the same folder."
+  because a test changed a file, or its file check failed, stops the run, since every child works in the same folder."
   [jvm targets test-nss options]
   (with-folder-lock (assoc options ::folder (:dir jvm))
     (fn [options]
@@ -1347,7 +1347,7 @@
                                       _ (when-not one-target?
                                           (write-target-report summary (output/ready-options target-options false))
                                           (write-partial! done targets combined-report started options))]
-                                  (if (= :files-changed (:stop-reason summary))
+                                  (if (#{:files-changed :file-check-failed} (:stop-reason summary))
                                     (reduced done)
                                     done)))
                               []

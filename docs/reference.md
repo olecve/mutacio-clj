@@ -75,11 +75,11 @@ stops with exit 2. Other early stops end only that target, and the next target r
 counts as stopped early when it ends without a report, such as when it crashes, when its exit code does not match its
 report, or when it still runs 30 s after it wrote its report, and the run ends it. When a process that a child started
 still holds the child's output 30 s after the child ended, the run goes on without the rest of that output. A target
-that stops because a test changed a file stops the whole run, since every child works in the same folder. Each child
-starts the JVM and loads the namespaces. The first child that needs a baseline records it for all targets; later
-children reuse that record when its key matches, including with `--fresh`. JVM startup and loading still make this mode
-take longer. The same command with `--fresh` in the two modes gives the same outcomes, unless one target changes the
-state of a later one.
+that stops because a test changed a file or the file check failed stops the whole run, since every child works in the
+same folder. Each child starts the JVM and loads the namespaces. The first child that needs a baseline records it for
+all targets; later children reuse that record when its key matches, including with `--fresh`. JVM startup and loading
+still make this mode take longer. The same command with `--fresh` in the two modes gives the same outcomes, unless one
+target changes the state of a later one.
 
 The run knows only the test namespaces it loads. With no `-t`, it loads every namespace under `--test-dir` whose name
 matches `--test-regex`: by default every namespace under `test/` whose name ends in `-test`. The name comes from the
@@ -176,11 +176,11 @@ The runner checks the first stage once without a mutation. It checks a later sta
 earlier stages. Each check runs every test from the start of the list through that stage, in order. A failed check falls
 back to every test for this and the rest of the definition's mutants in that JVM. A replacement JVM after a stuck mutant
 checks the plan again. A check whose threads stay stuck stops the target with `:plan-stuck`. If the mutant already ran a
-stage, the runner first looks for changed files. A file change stops the run with `:files-changed` instead. A stuck
-first check gets no file check, since the mutant has not run. A restore error stops the target before another check. The
-first mutant that needs a new check replays all checked tests afterward, since the check may have changed test state.
-Later mutants run the checked stages in order while the mutant stays loaded, each test once. A survivor passes every
-stage.
+stage, the runner first looks for changed files. A file change stops the run with `:files-changed` instead, and a
+failure of the file check stops it with `:file-check-failed`. A stuck first check gets no file check, since the mutant
+has not run. A restore error stops the target before another check. The first mutant that needs a new check replays all
+checked tests afterward, since the check may have changed test state. Later mutants run the checked stages in order
+while the mutant stays loaded, each test once. A survivor passes every stage.
 
 Each definition checks its own stages. Checks are not shared across definitions: a mutant can leave shared test state
 dirty between them, even when their ordered test lists are equal.
@@ -463,10 +463,10 @@ The entries' times sum to `:plan-ms`. Definitions with no stage check in this ru
 when no check ran. The cache stores no plan times. One target with `-r run.edn` keeps this report at the top level.
 
 `:unfinished-ms` sums the whole milliseconds of mutant stages run before a later check got stuck or a restore failed
-with stages left to run, and of a mutant whose tests changed a file. It keeps every JVM's time and is absent when the
-sum is zero. These mutants have no outcome and are not counted or cached. Those cut off by a stuck check or a failed
-restore stay first in `:unreached` when no file changed. The CI summary includes this time in "Mutants" under "Where the
-time went".
+with stages left to run, and of a mutant whose tests changed a file or whose file check failed. It keeps every JVM's
+time and is absent when the sum is zero. These mutants have no outcome and are not counted or cached. Those cut off by a
+stuck check or a failed restore stay first in `:unreached` when no file changed. The CI summary includes this time in
+"Mutants" under "Where the time went".
 
 Each target also has a `:trace` and `:trace-origin-ms`. The origin is the command's start as epoch milliseconds, so a
 parent can place a child's local times on the same clock. `:trace` has two parts:
@@ -747,20 +747,22 @@ records the parent's work. The job summary shows the completed write time separa
 A run that stops early still writes the combined file. It holds the targets that finished and the one that stopped. A
 child JVM that writes no report has zero counts and `:stopped` in the combined file. A stopped target has `:stopped`,
 the reason in words. A target that stopped during mutation also has `:stop-reason`: `:stuck`, `:plan-stuck`,
-`:restore-error` or `:files-changed`. A stuck stop remains when the new JVM limit is reached, two JVMs stop on the same
-mutant, or the restore failed. A stuck stop also has `:stuck-mutant`, the id where it stopped. A failed restore has
-`:restore-error` on the target summary, and on the mutant when it has a complete outcome. Each target report has
-`:restarts`, a vector of the mutant ids that made the runner start a new JVM. The console prints one short line per
-restarted target with the count and these ids. When a stuck mutant leaves work in the target, the console names its
-place, says its loop counts as caught, and says the run goes on in a new JVM with the number of mutants left in that
-target. It prints no summary for that attempt. Each target prints one full summary at the end, from its last JVM,
-including the reused outcomes. A run that really stops keeps its summary and "Stopped early" with the reason, including
-the restart limit or no progress. Only the command's JVM writes user reports and pages, once from each final summary.
-Children write EDN reports under `reports/` in the cache folder and get no `--html`. A plain JVM that hands off writes
-no report or page. It writes them when the whole run ends, for every target, so no file of the run changes the cache key
-or the file guard while it runs. The page includes a file-change stop found after a child ends. Each mutant has an `:id`
-in the EDN report and the cache, such as `holds-focus?/490:43/remove->filter`: its definition, line, column and swap. It
-also has a place: the hash of its top-level definition's text, its line and column inside that definition, and its swap.
+`:restore-error`, `:files-changed` or `:file-check-failed`. A failed file check stops the whole run, including later
+targets and new JVMs, since files may have changed. The cache drops that mutant's outcome. A stuck stop remains when the
+new JVM limit is reached, two JVMs stop on the same mutant, or the restore failed. A stuck stop also has
+`:stuck-mutant`, the id where it stopped. A failed restore has `:restore-error` on the target summary, and on the mutant
+when it has a complete outcome. Each target report has `:restarts`, a vector of the mutant ids that made the runner
+start a new JVM. The console prints one short line per restarted target with the count and these ids. When a stuck
+mutant leaves work in the target, the console names its place, says its loop counts as caught, and says the run goes on
+in a new JVM with the number of mutants left in that target. It prints no summary for that attempt. Each target prints
+one full summary at the end, from its last JVM, including the reused outcomes. A run that really stops keeps its summary
+and "Stopped early" with the reason, including the restart limit or no progress. Only the command's JVM writes user
+reports and pages, once from each final summary. Children write EDN reports under `reports/` in the cache folder and get
+no `--html`. A plain JVM that hands off writes no report or page. It writes them when the whole run ends, for every
+target, so no file of the run changes the cache key or the file guard while it runs. The page includes a file-change
+stop found after a child ends. Each mutant has an `:id` in the EDN report and the cache, such as
+`holds-focus?/490:43/remove->filter`: its definition, line, column and swap. It also has a place: the hash of its
+top-level definition's text, its line and column inside that definition, and its swap.
 
 `--html FILE` writes a page that leads with the test gaps: each one's line before and after the change, a likely reason
 no test caught it, and the tests that run for it. Then come tables by function and by test, and the source. The function
@@ -936,6 +938,11 @@ the mutant that just ran, or its loading when it failed while it loaded, and up 
 when that mutant's tests still run after the timeout or its restore failed. The run does not undo the files, and the
 cache drops that mutant's outcome, so the next run runs it again.
 
+If the file check throws after a mutant ran, the run stops with `:file-check-failed` and exit 2. The report and page
+name the mutant and the failure. The cache drops its outcome before the stop, and no later mutant or target runs,
+including with `--jvm-per-target` or after a handoff. Files may have changed, so check the working directory before
+running again. Interrupts and cancellations propagate instead of becoming file-check stops.
+
 **How to recover.** Restore or delete the changed files. Make the test create its temporary folders with
 `Files/createTempDirectory`, independent of the code under test. A file your editor saved during the run also stops it:
 run again.
@@ -949,8 +956,8 @@ run again.
 | 2    | The run could not start, or it stopped early.                                                            |
 
 A stuck timeout counts as caught. It costs a new JVM when work remains, up to 5 new JVMs per target. It gives exit 2
-when the target reaches that limit, two JVMs stop on the same mutant, the restore fails, or a file changes. The final
-reports decide the exit code.
+when the target reaches that limit, two JVMs stop on the same mutant, the restore fails, a file changes, or the file
+check fails. The final reports decide the exit code.
 
 ## Code
 

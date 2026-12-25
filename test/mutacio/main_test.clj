@@ -1282,6 +1282,37 @@
                                          :ended? false}))]
        (f ran)))))
 
+(deftest a-child-file-check-failure-stops-later-targets-and-writes-reports
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [path (str (io/file root "run.edn"))
+            pages (str (io/file root "pages"))
+            stopped "the file check failed after mutant one"
+            summary {:totals (totals-of 0 0 0)
+                     :mutants []
+                     :unreached [{:def "f"
+                                  :mutants 1}]
+                     :stopped stopped
+                     :stop-reason :file-check-failed
+                     :stuck-mutant "one"}]
+        (with-children {'a summary
+                        'b {:totals (totals-of 1 1 0)}}
+          (fn [ran]
+            (let [out (with-out-str
+                        (is (= 2 (mutate/mutate-in-children {} '[a b] [] {:cache-dir (str (io/file root "cache"))
+                                                                          :report path
+                                                                          :html pages}))))
+                  report (edn/read-string (slurp path))]
+              (is (= '[a] (mapv (comp symbol first) @ran)))
+              (is (= 2 (:exit report)))
+              (is (= '[a] (mapv :target (:targets report))))
+              (is (= :file-check-failed (-> report :targets first :stop-reason)))
+              (is (= stopped (-> report :targets first :stopped)))
+              (is (str/includes? out (str "Stopped early: " stopped)))
+              (is (not (str/includes? out "Going on in a new JVM")))
+              (is (str/includes? (slurp (io/file pages "a.html")) (str "The run stopped early: " stopped)))
+              (is (not (.exists (io/file pages "b.html")))))))))))
+
 (deftest mutate-in-children-goes-on-after-a-stop-but-not-after-a-file-change
   (fixtures/with-temp-dir
     (fn [dir]
@@ -2253,6 +2284,40 @@
   "Run `source` against `tests` with the guard on `root` and a cache in `dir`, and return the summary."
   [source tests dir root]
   (first (run-cached source (io/file dir "cache.edn") tests {:guard-root (str root)})))
+
+(deftest a-failed-file-check-writes-the-stop-without-caching-or-printing-an-outcome
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (fixtures/with-target fixtures/target-tests
+        (fn []
+          (let [root (doto (io/file dir "root") .mkdirs)
+                cache-file (io/file dir "cache.edn")
+                report-file (str (io/file dir "report.edn"))
+                html-file (str (io/file dir "report.html"))
+                [previous] (run-cached cache-file fixtures/target-tests {:timeout 1000
+                                                                         :baseline-timeout 3000})
+                mutant-id (-> previous :mutants first :id)
+                cached (:results (edn/read-string (slurp cache-file)))
+                [summary out] (run-cached cache-file fixtures/target-tests
+                                          {:guard-root (str root)
+                                           :fresh true
+                                           :timeout 1000
+                                           :baseline-timeout 3000
+                                           :report report-file
+                                           :html html-file
+                                           ::mutate/handoff-functions
+                                           {:look (fn [_] (throw (AssertionError. "broken file check")))}})
+                saved (edn/read-string (slurp report-file))]
+            (is (= :file-check-failed (:stop-reason summary) (:stop-reason saved)))
+            (is (= 2 (:exit summary) (:exit saved)))
+            (is (empty? (:mutants summary)))
+            (is (zero? (get-in summary [:totals :mutants])))
+            (is (contains? cached mutant-id))
+            (is (= (dissoc cached mutant-id) (:results (edn/read-string (slurp cache-file)))))
+            (is (str/includes? out "Stopped early: the file check failed after mutant "))
+            (is (str/includes? out "The cache has no outcome of this mutant, so the next run runs it again."))
+            (is (not (str/includes? out ". killed  S survived")))
+            (is (str/includes? (slurp html-file) "The run stopped early: the file check failed after mutant "))))))))
 
 (deftest run-stops-at-mutant-whose-test-writes-into-working-directory
   (fixtures/with-temp-dir
@@ -5951,6 +6016,34 @@
                   mutate/mutate-source (fn [target _ _ _ options] (execute target options))
                   mutate/resume-target (fn [_ target _ options _ _] (execute target options))]
       (f))))
+
+(deftest a-file-check-failure-stops-plain-and-handed-off-targets
+  (doseq [[handoff? expected-targets] [[false '[a]] [true '[a a]]]]
+    (fixtures/with-temp-dir
+      (fn [root]
+        (let [path (str (io/file root "run.edn"))
+              pages (str (io/file root "pages"))
+              seen (atom [])
+              stopped "the file check failed after mutant one"
+              summary (assoc (report/summarize {}) :exit 2
+                             :stop-reason :file-check-failed :stopped stopped)
+              execute (fn [target _]
+                        (swap! seen conj target)
+                        (if (and handoff? (= 1 (count @seen)))
+                          (assoc summary :stop-reason :stuck :stuck-mutant "one" :stopped "stuck")
+                          summary))
+              out (with-fake-target-run root execute
+                    #(with-out-str
+                       (is (= 2 (mutate/mutate '[a b] [] {:report path
+                                                          :html pages})))))]
+          (is (= expected-targets @seen))
+          (let [result (edn/read-string (slurp path))]
+            (is (= 2 (:exit result)))
+            (is (= '[a] (mapv :target (:targets result))))
+            (is (= :file-check-failed (-> result :targets first :stop-reason))))
+          (is (str/includes? out (str "Stopped early: " stopped)))
+          (is (str/includes? (slurp (io/file pages "a.html")) (str "The run stopped early: " stopped)))
+          (is (not (.exists (io/file pages "b.html")))))))))
 
 (deftest target-boundaries-keep-readable-partial-reports-in-both-modes
   (doseq [children? [false true]]

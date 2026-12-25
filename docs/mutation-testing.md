@@ -271,6 +271,12 @@ up to 10 paths, and exits 2. It does not undo the files: restore or delete them,
 folders with `Files/createTempDirectory`, independent of the code under test. A file your editor saved during the run
 also stops it: run again. The [reference](reference.md#file-guard) has the details.
 
+The report names early stops with `:stop-reason`: `:stuck` for a planted bug whose tests keep running, `:plan-stuck` for
+a check that stays stuck without a mutation, `:restore-error` for a failed restore, `:files-changed` for changed files,
+and `:file-check-failed` when the file check itself throws. A failed file check drops the planted bug's cached outcome
+and stops the whole run with exit 2, including later targets and new JVMs. The report and page name the failure. Check
+the working directory before running again, since files may have changed.
+
 ## Read the report
 
 The page's function table shows the time spent on each function's planted bugs that ran, in its Time (ms) column. The
@@ -452,10 +458,10 @@ the command writes each target's files as soon as it finishes, as before.
 To keep the targets apart, give `--jvm-per-target`. Each target then runs in a JVM of its own, with the classpath and
 JVM options of the command. A stuck bug starts a new JVM for the same target, up to the limit above. Other early stops
 end only that target, and the run goes on with the next one, with exit 2 at the end. A stuck last bug of a child
-finishes that child normally, even when later targets are left. A target whose tests changed a file still stops the
-whole run, since every JVM works in the same folder. It takes longer, since each JVM starts and loads the code again.
-Run the same command with `--fresh` in the two modes to compare them: an outcome that differs shows a target that
-changes a later one.
+finishes that child normally, even when later targets are left. A target whose tests changed a file or whose file check
+failed still stops the whole run, since every JVM works in the same folder. It takes longer, since each JVM starts and
+loads the code again. Run the same command with `--fresh` in the two modes to compare them: an outcome that differs
+shows a target that changes a later one.
 
 Some namespaces should not be mutated, such as one that starts a server or that the tests use to run. Put `:mutate/skip`
 with the reason in its `ns` form, and a run with no target leaves it out and says why:

@@ -593,6 +593,11 @@
   (is (= " The cache has no outcome of this mutant, so the next run runs it again." (cache/stop-note :files-changed false)))
   (is (nil? (cache/stop-note nil true))))
 
+(deftest a-failed-file-check-says-the-mutant-will-run-again
+  (doseq [recorded? [true false]]
+    (is (= " The cache has no outcome of this mutant, so the next run runs it again."
+           (cache/stop-note :file-check-failed recorded?)))))
+
 (defn- outcome [id place & {:as more}]
   (merge {:id id
           :place place
