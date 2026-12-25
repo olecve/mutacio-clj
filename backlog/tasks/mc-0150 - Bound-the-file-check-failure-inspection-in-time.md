@@ -1,13 +1,13 @@
 ---
 id: MC-0150
 title: "Bound the file check failure inspection in time"
-status: Next
+status: Done
 labels: ["run", "guard", "bug"]
 priority: high
 dependencies: []
 created_date: "2026-12-24"
-updated_date: "2026-12-24"
-references: ["https://github.com/olecve/mutacio-clj/pull/81"]
+updated_date: "2026-12-25"
+references: ["https://github.com/olecve/mutacio-clj/pull/81", "https://github.com/olecve/mutacio-clj/pull/83"]
 ---
 
 ## Description
@@ -37,9 +37,9 @@ limit passes, fall back to the file check stop with the class name, and keep a c
 
 ### Acceptance checks
 
-- [ ] A test: a stuck thread holds the exception's monitor, and the run still stops with `:file-check-failed` and calls
+- [x] A test: a stuck thread holds the exception's monitor, and the run still stops with `:file-check-failed` and calls
       `:on-forget` once, within a few seconds.
-- [ ] A test: `getMessage` blocks, and the run still stops with the class name.
+- [x] A test: `getMessage` blocks, and the run still stops with the class name.
 
 ### Origin
 
