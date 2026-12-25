@@ -10,6 +10,7 @@
    [mutacio.guard :as guard]
    [mutacio.parser :as parser]
    [mutacio.report :as report]
+   [mutacio.transport :as transport]
    [rewrite-clj.zip :as z])
   (:import
    (java.io ByteArrayOutputStream OutputStream PrintStream Writer)
@@ -1388,42 +1389,61 @@
                  (when restore-error
                    (str "\nAlso, restoring " (:def result) " failed, so the namespace stays mutated: " restore-error)))})
 
-(defn- file-check-cancellation [failure]
+(def ^:private file-check-timeout-ms
+  ; mutate: skip 2000: one millisecond does not change the failure inspection allowance
+  2000)
+
+(defn- file-check-cancellation [failure cancellation]
   (loop [cause failure
-         seen []
-         cancelled? false]
+         seen []]
     (if (and cause (not-any? #(identical? cause %) seen))
       (if (or (instance? InterruptedException cause)
               (instance? java.nio.channels.ClosedByInterruptException cause))
-        :interrupted
-        (let [seen (conj seen cause)
-              cancelled? (or cancelled? (instance? java.util.concurrent.CancellationException cause))]
+        (reset! cancellation :interrupted)
+        (let [seen (conj seen cause)]
+          (when (instance? java.util.concurrent.CancellationException cause)
+            (reset! cancellation :cancelled))
           ; a cause accessor that throws goes on with what it threw, so an interrupt or a cancel from it still counts
           (recur (when (<= (count seen) 100)
                    (try (ex-cause cause) (catch Throwable e e)))
-                 seen
-                 cancelled?)))
-      (when cancelled? :cancelled))))
+                 seen)))
+      @cancellation)))
 
-(defn- propagate-file-check-cancellation! [failure]
-  (when-let [cancellation (file-check-cancellation failure)]
+(defn- propagate-file-check-cancellation! [failure cancellation]
+  (when cancellation
     (when (= :interrupted cancellation)
       (.interrupt (Thread/currentThread)))
     (throw failure)))
 
-(defn- file-check-failure-description [^Throwable failure]
+(defn- file-check-failure-description [^Throwable failure cancellation]
   (let [message (try
                   (.getMessage failure)
                   (catch Throwable e
-                    (when (= :interrupted (file-check-cancellation e))
-                      (.interrupt (Thread/currentThread))
-                      (throw failure))
+                    (when (= :interrupted (file-check-cancellation e (atom nil)))
+                      (reset! cancellation :interrupted))
                     nil))
         description (str (.getName (class failure)) (when message (str ": " message)))
         end (min 500 (count description))]
     (subs description 0 (if (and (= 500 end) (Character/isHighSurrogate (.charAt description 499)))
                           499
                           end))))
+
+(defn- inspect-file-check-failure [failure timeout-ms]
+  (let [cancellation (atom nil)
+        description (promise)]
+    (transport/daemon "mutacio-file-check-failure"
+                      #(deliver description
+                                (do
+                                  (file-check-cancellation failure cancellation)
+                                  (when-not @cancellation
+                                    (file-check-failure-description failure cancellation)))))
+    (let [description (try
+                        (deref description timeout-ms nil)
+                        (catch InterruptedException _
+                          (.interrupt (Thread/currentThread))
+                          (throw failure)))]
+      (propagate-file-check-cancellation! failure @cancellation)
+      (or description (.getName (class failure))))))
 
 (defn run-batch
   "Run each mutant of `batch`, the mutants of one definition, in turn, and stop at the first whose tests keep looping, whose restore fails, or that changes a file.
@@ -1445,6 +1465,7 @@
   final mutant does not stop the run when neither `batch` nor the context's :more-mutants?
   leaves another mutant to run. A failed file check also forgets the mutant's outcome and stops
   the whole run, since files may have changed. Interrupts and cancellations propagate.
+  :file-check-timeout-ms bounds failure inspection, defaulting to 2000 ms.
 
   The context's :look and :files-changed-stop, or [[guard/look]] and [[files-changed-stop]]
   when it has none, are taken before the first mutant runs, so a test that still runs after
@@ -1461,12 +1482,12 @@
       {:results results}
       (let [{:keys [stuck? restore-error plan-stuck? plan-stuck-after-run? incomplete? outcome]
              :as result} (run-mutant context mutant)
-            {:keys [changed failure]} (when (and guard (or (not plan-stuck?) plan-stuck-after-run?) (not= :unviable outcome))
-                                        (try
-                                          {:changed (look guard)}
-                                          (catch Throwable e
-                                            (propagate-file-check-cancellation! e)
-                                            {:failure e})))]
+            {:keys [changed failure failure-description]} (when (and guard (or (not plan-stuck?) plan-stuck-after-run?) (not= :unviable outcome))
+                                                            (try
+                                                              {:changed (look guard)}
+                                                              (catch Throwable e
+                                                                {:failure e
+                                                                 :failure-description (inspect-file-check-failure e (:file-check-timeout-ms context file-check-timeout-ms))})))]
         (cond
           (or changed failure)
           (do (when-let [on-forget (:on-forget context)]
@@ -1474,7 +1495,7 @@
               (assoc (if failure
                        (cond-> {:stop-reason :file-check-failed
                                 :stopped (str "the file check failed after mutant " (:id mutant) ": "
-                                              (file-check-failure-description failure)
+                                              failure-description
                                               "\nFiles may have changed. Check the working directory before running again."
                                               (when restore-error
                                                 (str "\nAlso, restoring " (:def result)

@@ -11,7 +11,9 @@
    [mutacio.forms :as forms]
    [mutacio.guard :as guard]
    [mutacio.report :as report]
-   [mutacio.run :as run]))
+   [mutacio.run :as run]
+   [mutacio.transport :as transport])
+  (:import (java.util.concurrent CountDownLatch Semaphore TimeUnit)))
 
 (defn- assert-console-after-run
   [{:keys [out err]}]
@@ -3446,29 +3448,155 @@
       (is (empty? (:results result)))
       (is (empty? (:unreached result))))))
 
-(defn- failed-file-check [failure result-details]
-  (let [incoming-interrupt? (Thread/interrupted)
-        callbacks (atom [])]
-    (try
-      (with-redefs [run/run-mutant (fn [_ m] (merge m {:outcome :passed
-                                                       :ms 11}
-                                                    result-details))]
-        (assoc (try
-                 {:stop (run/run-batch {:guard ::guard
-                                        :look (fn [_] (throw failure))
-                                        :on-result #(swap! callbacks conj [:result %])
-                                        :on-forget #(swap! callbacks conj [:forget %])}
-                                       [{:id "one"
-                                         :def "f"}
-                                        {:id "two"
-                                         :def "f"}])}
-                 (catch Throwable e {:thrown e}))
-               :callbacks @callbacks
-               :interrupted? (.isInterrupted (Thread/currentThread))))
-      (finally
-        (Thread/interrupted)
-        (when incoming-interrupt?
-          (.interrupt (Thread/currentThread)))))))
+(defn- failed-file-check
+  ([failure result-details] (failed-file-check failure result-details {}))
+  ([failure result-details context]
+   (let [incoming-interrupt? (Thread/interrupted)
+         callbacks (atom [])]
+     (try
+       (with-redefs [run/run-mutant (fn [_ m] (merge m {:outcome :passed
+                                                        :ms 11}
+                                                     result-details))]
+         (assoc (try
+                  {:stop (run/run-batch (merge {:guard ::guard
+                                                :file-check-timeout-ms 200
+                                                :look (fn [_] (throw failure))
+                                                :on-result #(swap! callbacks conj [:result %])
+                                                :on-forget #(swap! callbacks conj [:forget %])}
+                                               context)
+                                        [{:id "one"
+                                          :def "f"}
+                                         {:id "two"
+                                          :def "f"}])}
+                  (catch Throwable e {:thrown e}))
+                :callbacks @callbacks
+                :interrupted? (.isInterrupted (Thread/currentThread))))
+       (finally
+         (Thread/interrupted)
+         (when incoming-interrupt?
+           (.interrupt (Thread/currentThread))))))))
+
+(defn- with-file-check-threads [f]
+  (let [threads (atom [])
+        daemon transport/daemon]
+    (with-redefs [transport/daemon (fn [name work]
+                                     (let [thread (daemon name work)]
+                                       (swap! threads conj thread)
+                                       thread))]
+      (try
+        (f)
+        (finally
+          (doseq [^Thread thread (reverse @threads)]
+            (.join thread 2000)
+            (is (.isDaemon thread))
+            (is (not (.isAlive thread)))))))))
+
+(defn- start-file-check [failure context]
+  (let [result (promise)]
+    {:thread (transport/daemon "mutacio-test-file-check"
+                               #(deliver result (failed-file-check failure {} context)))
+     :result result}))
+
+(deftest a-file-check-failure-with-a-held-monitor-forgets-and-stops-within-the-limit
+  (doseq [timeout-ms [0 200]]
+    (with-file-check-threads
+      (fn []
+        (let [failure (RuntimeException. "locked failure")
+              held (CountDownLatch. 1)
+              release (CountDownLatch. 1)
+              holder (future
+                       (locking failure
+                         (.countDown held)
+                         (.await release)))]
+          (try
+            (is (.await held 1000 TimeUnit/MILLISECONDS))
+            (let [{:keys [result]} (start-file-check failure {:file-check-timeout-ms timeout-ms})
+                  {:keys [stop callbacks interrupted?]} (deref result 1500 nil)]
+              (is (= :file-check-failed (:stop-reason stop)))
+              (is (= (str "the file check failed after mutant one: java.lang.RuntimeException"
+                          "\nFiles may have changed. Check the working directory before running again.")
+                     (:stopped stop)))
+              (is (= [[:forget {:id "one"
+                                :def "f"}]] callbacks))
+              (is (empty? (:results stop)))
+              (is (= 11 (:unfinished-ms stop)))
+              (is (= [{:id "two"
+                       :def "f"}] (:unreached stop)))
+              (is (false? interrupted?)))
+            (finally
+              (.countDown release)
+              (is (nil? (deref holder 2000 :blocked))))))))))
+
+(deftest a-blocked-file-check-message-or-its-cause-falls-back-to-the-class
+  (doseq [block-at [:message :message-cause]]
+    (with-file-check-threads
+      (fn []
+        (let [entered (CountDownLatch. 1)
+              release (CountDownLatch. 1)
+              block! (fn [] (.countDown entered) (.await release))
+              message-failure (proxy [RuntimeException] []
+                                (getCause [] (block!) nil))
+              failure (proxy [RuntimeException] []
+                        (getMessage []
+                          (if (= :message block-at)
+                            (do (block!) "late message")
+                            (throw message-failure))))]
+          (try
+            (let [{:keys [result]} (start-file-check failure {})]
+              (is (.await entered 1000 TimeUnit/MILLISECONDS))
+              (let [{:keys [stop callbacks interrupted?]} (deref result 1500 nil)]
+                (is (= :file-check-failed (:stop-reason stop)))
+                (is (= (str "the file check failed after mutant one: " (.getName (class failure))
+                            "\nFiles may have changed. Check the working directory before running again.")
+                       (:stopped stop)))
+                (is (= [[:forget {:id "one"
+                                  :def "f"}]] callbacks))
+                (is (false? interrupted?))))
+            (finally
+              (.countDown release))))))))
+
+(deftest a-file-check-cancellation-found-before-a-blocked-cause-still-propagates
+  (with-file-check-threads
+    (fn []
+      (let [entered (CountDownLatch. 1)
+            release (CountDownLatch. 1)
+            cancellation (proxy [java.util.concurrent.CancellationException] ["cancelled"]
+                           (getCause []
+                             (.countDown entered)
+                             (.await release)
+                             nil))
+            failure (RuntimeException. "wrapped cancellation" cancellation)]
+        (try
+          (let [{:keys [result]} (start-file-check failure {})]
+            (is (.await entered 1000 TimeUnit/MILLISECONDS))
+            (let [result (deref result 1500 nil)]
+              (is (true? (identical? failure (:thrown result))))
+              (is (false? (:interrupted? result)))
+              (is (empty? (:callbacks result)))))
+          (finally
+            (.countDown release)))))))
+
+(deftest interrupting-the-run-while-it-waits-for-file-check-inspection-rethrows-the-original-failure
+  (doseq [block-at [:cause :message]]
+    (with-file-check-threads
+      (fn []
+        (let [entered (CountDownLatch. 1)
+              release (Semaphore. 0)
+              ; The accessor may ignore interruption, so only the run's wait can respond to it.
+              block! (fn [] (.countDown entered) (.acquireUninterruptibly release))
+              failure (proxy [RuntimeException] []
+                        (getCause [] (when (= :cause block-at) (block!)) nil)
+                        (getMessage [] (when (= :message block-at) (block!)) "failure"))]
+          (try
+            (let [{:keys [^Thread thread result]} (start-file-check failure {:file-check-timeout-ms 1000})]
+              (is (.await entered 1000 TimeUnit/MILLISECONDS))
+              (.interrupt thread)
+              (let [result (deref result 1500 nil)]
+                (is (true? (identical? failure (:thrown result))))
+                (is (true? (:interrupted? result)))
+                (is (empty? (:callbacks result)))))
+            (finally
+              (.release release))))))))
 
 (deftest a-file-check-interrupt-or-cancel-propagates
   (doseq [[failure interrupted?] [[(InterruptedException. "interrupted") true]

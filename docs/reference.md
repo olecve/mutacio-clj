@@ -941,7 +941,9 @@ cache drops that mutant's outcome, so the next run runs it again.
 If the file check throws after a mutant ran, the run stops with `:file-check-failed` and exit 2. The report and page
 name the mutant and the failure. The cache drops its outcome before the stop, and no later mutant or target runs,
 including with `--jvm-per-target` or after a handoff. Files may have changed, so check the working directory before
-running again. Interrupts and cancellations propagate instead of becoming file-check stops.
+running again. The run waits at most 2 seconds to inspect the failure's causes and message. If inspection times out, the
+description falls back to the failure's class name. Interrupts and cancellations propagate instead of becoming
+file-check stops, including any cancellation found before inspection blocks.
 
 **How to recover.** Restore or delete the changed files. Make the test create its temporary folders with
 `Files/createTempDirectory`, independent of the code under test. A file your editor saved during the run also stops it:
