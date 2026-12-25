@@ -866,7 +866,7 @@
       (print-totals summaries))
     (:exit summary)))
 
-(declare resume-target mutate-in-child run-child handoff-stop stuck-stop?)
+(declare resume-target mutate-in-child run-child handoff-stop guard-findings stuck-stop?)
 
 (defn mutate
   "Mutate each of `targets`, found on the classpath, against `test-nss`, as [[mutate-source]] does, and return the exit code.
@@ -897,6 +897,7 @@
                                :handoff-stop handoff-stop
                                :look guard/look
                                :files-changed-stop run/files-changed-stop
+                               :guard-findings guard-findings
                                :forget! cache/forget!
                                :write-whole apply/write-whole}
             resume-target (:resume-target handoff-functions)

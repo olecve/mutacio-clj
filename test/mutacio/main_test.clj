@@ -4119,8 +4119,7 @@
                                             [["changed.txt" :created]])]
         (is (= (str "The command's own file check then found changed files in " (guard/folder-name (str dir))
                     ", and the runner did not undo them:\n  created changed.txt")
-               findings))
-        (is (not (str/includes? findings "mutant")))))))
+               findings))))))
 
 (deftest a-handoff-checks-the-guard-of-its-options-not-the-var
   (with-redefs [guard/look (constantly ["changed.txt"])
@@ -4411,7 +4410,8 @@
       (is (= '[b c d] (mapv first children)))
       (doseq [[_ options] children]
         (is (identical? guard/look (get-in options [::mutate/handoff-functions :look])))
-        (is (identical? run/files-changed-stop (get-in options [::mutate/handoff-functions :files-changed-stop])))))))
+        (is (identical? run/files-changed-stop (get-in options [::mutate/handoff-functions :files-changed-stop])))
+        (is (identical? mutate/guard-findings (get-in options [::mutate/handoff-functions :guard-findings])))))))
 
 (deftest later-targets-keep-the-target-that-handed-off
   (with-stuck-second-target
