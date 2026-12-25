@@ -288,10 +288,12 @@ outcome even if its restore failed. If two JVMs in a row stop on the same stuck 
 names the mutant. The run made no progress, such as when the cache could not be written.
 
 In a plain run, the command keeps its file guard from its own baseline. It checks before the first new JVM, after each
-new JVM ends, and before the next target starts. A changed file stops the whole run with exit 2. If the child already
-stopped for changed files or a failed file check, and the command's guard also finds a change, the run keeps the child's
-stop reason and message, adds what the command's guard found, and still drops the handoff mutant's cached outcome.
-[ADR 0016](adr/0016-keep-a-run-going-after-a-stuck-mutant.md) explains why.
+new JVM ends, and before the next target starts. A changed file or a failed file check stops the whole run with exit 2
+and drops the handoff mutant's cached outcome. A failed check gives `:file-check-failed`, a safe description of the
+failure, and a warning to check the working directory before running again. The run still writes its reports. Failure
+inspection is bounded, and interrupts and cancellations propagate. If the child already stopped for changed files or a
+failed file check, the run keeps the child's stop reason and message and adds the command's findings or failure on a new
+line. [ADR 0016](adr/0016-keep-a-run-going-after-a-stuck-mutant.md) explains why.
 
 When no mutant is left, no new JVM is needed. A stuck final mutant is a timeout, with no stop reason. The exit code
 follows the final reports: 0 with no gaps and 1 with gaps. The original thread stays alive until it ends or the JVM

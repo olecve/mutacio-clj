@@ -711,6 +711,7 @@
                  :trace-origin-ms (:trace-origin-ms options)
                  :guard file-guard
                  :look (get-in options [::handoff-functions :look] guard/look)
+                 :checked-look (get-in options [::handoff-functions :checked-look])
                  :files-changed-stop (get-in options [::handoff-functions :files-changed-stop] run/files-changed-stop)
                  :more-mutants? more-mutants?
                  :on-result (fn [result]
@@ -896,6 +897,7 @@
                                :run-child run-child
                                :handoff-stop handoff-stop
                                :look guard/look
+                               :checked-look (run/checked-look)
                                :files-changed-stop run/files-changed-stop
                                :guard-findings guard-findings
                                :forget! cache/forget!
@@ -1249,33 +1251,42 @@
        ", and the runner did not undo them:\n" (guard/describe changed hashes)))
 
 (defn handoff-stop
-  "Return a file-change stop against the command's own baseline, or `nil` when no file changed.
+  "Return a stop when the command's file check finds changes or fails, or `nil` otherwise.
 
   The handoff mutant's thread may still change files. Drop its cached outcome when `cache-dir` is given,
   so the next run tries it again. Mark the stop in its metadata so the caller does not check it twice."
   [summary target {:keys [handoff-guard handoff-mutant handoff-target cache-dir]
                    :as options}]
   (let [look (get-in options [::handoff-functions :look] #'guard/look)
+        checked-look (or (get-in options [::handoff-functions :checked-look]) (run/checked-look))
         files-changed-stop (get-in options [::handoff-functions :files-changed-stop] #'run/files-changed-stop)
         guard-findings (get-in options [::handoff-functions :guard-findings] #'guard-findings)]
-    (when-let [changed (some-> handoff-guard look)]
-      (let [stop (files-changed-stop handoff-guard {:id handoff-mutant
-                                                    :stuck? true}
-                                     changed)]
-        (when cache-dir
-          (let [forget! (get-in options [::handoff-functions :forget!] cache/forget!)]
-            (forget! {:entry (atom {})
-                      :write-whole (get-in options [::handoff-functions :write-whole] apply/write-whole)
-                      :file (atom (cache/cache-file cache-dir (or handoff-target target)))}
-                     {:id handoff-mutant})))
-        ;; a child that stopped on its own file check keeps its reason and words; the command's guard cannot tell which
-        ;; mutant wrote what it found, so its findings follow without naming one
-        (vary-meta (merge summary
-                          (if (#{:files-changed :file-check-failed} (:stop-reason summary))
-                            {:stopped (str (:stopped summary) "\n" (guard-findings handoff-guard changed))}
-                            stop)
-                          {:exit 2})
-                   assoc ::guard-stop true)))))
+    (when handoff-guard
+      (let [{:keys [changed failure description]} (checked-look look handoff-guard options)]
+        (when (or changed failure)
+          (let [stop (if failure
+                       {:stop-reason :file-check-failed
+                        :stopped (str "The command's file check failed after the handoff of mutant " handoff-mutant ": "
+                                      description
+                                      "\nFiles may have changed. Check the working directory before running again.")}
+                       (files-changed-stop handoff-guard {:id handoff-mutant
+                                                          :stuck? true}
+                                           changed))]
+            (when cache-dir
+              (let [forget! (get-in options [::handoff-functions :forget!] cache/forget!)]
+                (forget! {:entry (atom {})
+                          :write-whole (get-in options [::handoff-functions :write-whole] apply/write-whole)
+                          :file (atom (cache/cache-file cache-dir (or handoff-target target)))}
+                         {:id handoff-mutant})))
+            ;; A child's file stop keeps its facts; the command cannot tell which mutant changed files.
+            (vary-meta (merge summary
+                              (if (#{:files-changed :file-check-failed} (:stop-reason summary))
+                                {:stopped (str (:stopped summary) "\n" (if failure
+                                                                         (:stopped stop)
+                                                                         (guard-findings handoff-guard changed)))}
+                                stop)
+                              {:exit 2})
+                       assoc ::guard-stop true)))))))
 
 (defn resume-target
   "Run `target` in children until it finishes, stops for another reason, or reaches [[max-target-restarts]].
