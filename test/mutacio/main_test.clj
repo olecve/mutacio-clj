@@ -4105,7 +4105,9 @@
                                                                 :forget! (fn [store mutant] (swap! forgotten conj [@(:file store) mutant]))
                                                                 :mutate-in-child (fn [& _] child)}}
                                               false nil))]
-          (is (= child (select-keys summary (keys child))))
+          (is (= (dissoc child :stopped) (select-keys summary (keys (dissoc child :stopped)))))
+          (is (= (str (:stopped child) "\nThe command's own file check then found that changed [\"changed.txt\"]")
+                 (:stopped summary)))
           (is (= [[(io/file dir "cache" "a.edn") {:id "f/1:1/if->if-not"}]] @forgotten)))))))
 
 (deftest a-handoff-checks-the-guard-of-its-options-not-the-var

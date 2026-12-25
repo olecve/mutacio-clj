@@ -1260,7 +1260,12 @@
                       :write-whole (get-in options [::handoff-functions :write-whole] apply/write-whole)
                       :file (atom (cache/cache-file cache-dir (or handoff-target target)))}
                      {:id handoff-mutant})))
-        (vary-meta (merge summary (when-not (#{:files-changed :file-check-failed} (:stop-reason summary)) stop) {:exit 2})
+        ;; a child that stopped on its own file check keeps its reason and words, and the command's findings follow
+        (vary-meta (merge summary
+                          (if (#{:files-changed :file-check-failed} (:stop-reason summary))
+                            {:stopped (str (:stopped summary) "\nThe command's own file check then found that " (:stopped stop))}
+                            stop)
+                          {:exit 2})
                    assoc ::guard-stop true)))))
 
 (defn resume-target
