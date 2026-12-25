@@ -1241,6 +1241,12 @@
   [summary]
   (and (:stuck-mutant summary) (= :stuck (:stop-reason summary)) (not (:restore-error summary))))
 
+(defn guard-findings
+  "Describe the `changed` files that the command's `guard` found, without naming the mutant that changed them."
+  [{:keys [root hashes]} changed]
+  (str "The command's own file check then found changed files in " (guard/folder-name root)
+       ", and the runner did not undo them:\n" (guard/describe changed hashes)))
+
 (defn handoff-stop
   "Return a file-change stop against the command's own baseline, or `nil` when no file changed.
 
@@ -1249,7 +1255,8 @@
   [summary target {:keys [handoff-guard handoff-mutant handoff-target cache-dir]
                    :as options}]
   (let [look (get-in options [::handoff-functions :look] #'guard/look)
-        files-changed-stop (get-in options [::handoff-functions :files-changed-stop] #'run/files-changed-stop)]
+        files-changed-stop (get-in options [::handoff-functions :files-changed-stop] #'run/files-changed-stop)
+        guard-findings (get-in options [::handoff-functions :guard-findings] #'guard-findings)]
     (when-let [changed (some-> handoff-guard look)]
       (let [stop (files-changed-stop handoff-guard {:id handoff-mutant
                                                     :stuck? true}
@@ -1260,10 +1267,11 @@
                       :write-whole (get-in options [::handoff-functions :write-whole] apply/write-whole)
                       :file (atom (cache/cache-file cache-dir (or handoff-target target)))}
                      {:id handoff-mutant})))
-        ;; a child that stopped on its own file check keeps its reason and words, and the command's findings follow
+        ;; a child that stopped on its own file check keeps its reason and words; the command's guard cannot tell which
+        ;; mutant wrote what it found, so its findings follow without naming one
         (vary-meta (merge summary
                           (if (#{:files-changed :file-check-failed} (:stop-reason summary))
-                            {:stopped (str (:stopped summary) "\nThe command's own file check then found that " (:stopped stop))}
+                            {:stopped (str (:stopped summary) "\n" (guard-findings handoff-guard changed))}
                             stop)
                           {:exit 2})
                    assoc ::guard-stop true)))))

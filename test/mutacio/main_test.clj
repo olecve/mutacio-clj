@@ -4102,13 +4102,25 @@
                                                                {:look (fn [_] (when (< 1 (swap! looks inc)) ["changed.txt"]))
                                                                 :files-changed-stop (fn [_ _ changed] {:stopped (str "changed " changed)
                                                                                                        :stop-reason :files-changed})
+                                                                :guard-findings (fn [_ changed] (str "found " changed))
                                                                 :forget! (fn [store mutant] (swap! forgotten conj [@(:file store) mutant]))
                                                                 :mutate-in-child (fn [& _] child)}}
                                               false nil))]
           (is (= (dissoc child :stopped) (select-keys summary (keys (dissoc child :stopped)))))
-          (is (= (str (:stopped child) "\nThe command's own file check then found that changed [\"changed.txt\"]")
+          (is (= (str (:stopped child) "\nfound [\"changed.txt\"]")
                  (:stopped summary)))
           (is (= [[(io/file dir "cache" "a.edn") {:id "f/1:1/if->if-not"}]] @forgotten)))))))
+
+(deftest the-command-guard-findings-name-the-files-but-no-mutant
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [findings (mutate/guard-findings {:root (str dir)
+                                             :hashes {}}
+                                            [["changed.txt" :created]])]
+        (is (= (str "The command's own file check then found changed files in " (guard/folder-name (str dir))
+                    ", and the runner did not undo them:\n  created changed.txt")
+               findings))
+        (is (not (str/includes? findings "mutant")))))))
 
 (deftest a-handoff-checks-the-guard-of-its-options-not-the-var
   (with-redefs [guard/look (constantly ["changed.txt"])
