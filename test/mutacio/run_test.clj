@@ -3477,15 +3477,26 @@
            (.interrupt (Thread/currentThread))))))))
 
 (defn- with-file-check-threads [f]
-  (let [threads (atom [])]
-    (try
-      (f threads)
-      (finally
-        (doseq [^Thread thread (distinct @threads)]
-          (.interrupt thread)
-          (.join thread 2000)
-          (is (.isDaemon thread))
-          (is (not (.isAlive thread))))))))
+  (let [threads (atom [])
+        inspectors (atom [])
+        make-thread (var-get #'run/file-check-thread)]
+    (with-redefs-fn {#'run/file-check-thread (fn [work]
+                                               (let [thread (make-thread work)]
+                                                 (swap! inspectors conj thread)
+                                                 thread))}
+      (fn []
+        (try
+          (f threads)
+          (finally
+            ; Join runners first so even an inspector they create during cleanup is registered.
+            (doseq [started [threads inspectors]
+                    ^Thread thread @started]
+              (.join thread 1000)
+              (when (.isAlive thread)
+                (.interrupt thread)
+                (.join thread 1000))
+              (is (.isDaemon thread))
+              (is (not (.isAlive thread))))))))))
 
 (defn- start-file-check-run [threads f]
   (let [result (promise)
@@ -3500,6 +3511,26 @@
 (defn- start-file-check [threads failure context]
   (start-file-check-run threads #(failed-file-check failure {} context)))
 
+(deftest file-check-cleanup-joins-inspectors-before-their-first-accessor
+  (let [inspector (promise)
+        release (CountDownLatch. 1)]
+    (try
+      (with-redefs-fn {#'run/file-check-cancellation (fn [_ _]
+                                                       (deliver inspector (Thread/currentThread))
+                                                       (try (.await release) (catch InterruptedException _)))}
+        (fn []
+          (with-file-check-threads
+            (fn [threads]
+              (let [{:keys [result]} (start-file-check threads (RuntimeException.) {:file-check-timeout-ms 0})]
+                (is (= :file-check-failed (get-in (deref result 1000 nil) [:stop :stop-reason])))
+                (is (instance? Thread (deref inspector 1000 nil))))))))
+      (is (false? (some-> ^Thread (deref inspector 1000 nil) .isAlive)))
+      (finally
+        (.countDown release)
+        (when-let [^Thread thread (deref inspector 1000 nil)]
+          (.join thread 1000))
+        (is (false? (some-> ^Thread (deref inspector 1000 nil) .isAlive)))))))
+
 (deftest file-check-thread-creation-failure-forgets-and-stops-with-the-class
   (with-file-check-threads
     (fn [threads]
@@ -3512,7 +3543,7 @@
                                                    (swap! calls inc)
                                                    (throw (IllegalStateException. "thread creation failed")))}
           (fn []
-            (let [{:keys [result]} (start-file-check threads failure {})
+            (let [{:keys [result]} (start-file-check threads failure {:file-check-timeout-ms 2000})
                   {:keys [stop callbacks interrupted?]} (deref result 1000 nil)]
               (is (= :file-check-failed (:stop-reason stop)))
               (is (= (str "the file check failed after mutant one: " (.getName (class failure))
@@ -3526,11 +3557,8 @@
 
 (deftest file-check-thread-creation-is-captured-before-the-mutant-runs
   (with-file-check-threads
-    (fn [threads]
-      (let [make-thread (fn [work]
-                          (let [thread (Thread. nil ^Runnable work "mutacio-test-inspector" 0 false)]
-                            (swap! threads conj thread)
-                            thread))
+    (fn [_]
+      (let [make-thread (var-get #'run/file-check-thread)
             replacements (atom 0)
             replacement (fn [_]
                           (swap! replacements inc)
@@ -3548,11 +3576,35 @@
                 (is (str/includes? (:stopped stop "") "java.lang.RuntimeException: file check broke"))
                 (is (zero? @replacements))))))))))
 
+(deftest the-file-check-wait-is-captured-before-the-mutant-runs
+  (with-file-check-threads
+    (fn [_]
+      (let [await-check! (var-get #'run/await-file-check!)
+            callbacks (atom [])
+            replacements (atom 0)
+            replacement (fn [& _]
+                          (swap! replacements inc)
+                          (throw (IllegalStateException. "mutant replaced the wait")))]
+        (with-redefs-fn {#'run/await-file-check! await-check!}
+          (fn []
+            (with-redefs [run/run-mutant (fn [_ mutant]
+                                           (alter-var-root #'run/await-file-check! (constantly replacement))
+                                           (assoc mutant :outcome :passed))]
+              (let [mutant {:id "one"}
+                    stop (run/run-batch {:guard ::guard
+                                         :file-check-timeout-ms 200
+                                         :look (fn [_] (throw (RuntimeException. "file check broke")))
+                                         :on-forget #(swap! callbacks conj [:forget %])}
+                                        [mutant])]
+                (is (= :file-check-failed (:stop-reason stop)))
+                (is (str/includes? (:stopped stop "") "java.lang.RuntimeException: file check broke"))
+                (is (= [[:forget mutant]] @callbacks))
+                (is (zero? @replacements))))))))))
+
 (deftest a-huge-file-check-allowance-keeps-an-immediate-description
   (with-file-check-threads
     (fn [threads]
-      (let [failure (proxy [RuntimeException] ["file check broke"]
-                      (getCause [] (swap! threads conj (Thread/currentThread)) nil))
+      (let [failure (RuntimeException. "file check broke")
             {:keys [result]} (start-file-check threads failure
                                                {:file-check-timeout-ms Long/MAX_VALUE})
             {:keys [stop callbacks interrupted?]} (deref result 1000 nil)]
@@ -3564,6 +3616,27 @@
                           :def "f"}]] callbacks))
         (is (false? interrupted?))))))
 
+(deftest a-negative-file-check-allowance-stops-with-the-class-at-once
+  (with-file-check-threads
+    (fn [threads]
+      (let [entered (CountDownLatch. 1)
+            release (CountDownLatch. 1)
+            failure (proxy [RuntimeException] []
+                      (getCause [] (.countDown entered) (.await release) nil))]
+        (try
+          (let [{:keys [result]} (start-file-check threads failure {:file-check-timeout-ms Long/MIN_VALUE})]
+            (is (.await entered 1000 TimeUnit/MILLISECONDS))
+            (let [{:keys [stop callbacks interrupted?]} (deref result 1000 nil)]
+              (is (= :file-check-failed (:stop-reason stop)))
+              (is (= (str "the file check failed after mutant one: " (.getName (class failure))
+                          "\nFiles may have changed. Check the working directory before running again.")
+                     (:stopped stop)))
+              (is (= [[:forget {:id "one"
+                                :def "f"}]] callbacks))
+              (is (false? interrupted?))))
+          (finally
+            (.countDown release)))))))
+
 (deftest a-redefined-transport-daemon-cannot-break-file-check-inspection
   (doseq [replacement [:throws :synchronous]]
     (with-file-check-threads
@@ -3571,7 +3644,6 @@
         (let [release (CountDownLatch. 1)
               calls (atom 0)
               failure (proxy [RuntimeException] []
-                        (getCause [] (swap! threads conj (Thread/currentThread)) nil)
                         (getMessage [] (.await release) "late message"))]
           (try
             (with-redefs [transport/daemon (fn [_ work]
@@ -3600,8 +3672,7 @@
                         (if (= :throws child-action)
                           (throw (IllegalStateException. "childValue failed"))
                           (do (.await release) value))))
-              failure (proxy [RuntimeException] ["file check broke"]
-                        (getCause [] (swap! threads conj (Thread/currentThread)) nil))]
+              failure (RuntimeException. "file check broke")]
           (try
             (let [{:keys [result]} (start-file-check-run threads
                                                          #(try
@@ -3625,12 +3696,12 @@
               closed (CountDownLatch. 1)
               release (CountDownLatch. 1)
               resume-waiter (CountDownLatch. 1)
+              wait-ready? (promise)
               inspector (atom nil)
               state (atom nil)
               message-calls (atom 0)
               make-atom atom
               block! (fn []
-                       (swap! threads conj (Thread/currentThread))
                        (reset! inspector (Thread/currentThread))
                        (.countDown entered)
                        (.await release))
@@ -3644,18 +3715,7 @@
                           (when (= :description late-observation) (block!))
                           "late message"))]
           (try
-            (with-redefs-fn {#'run/await-file-check!
-                             (fn [^CountDownLatch done deadline]
-                               (let [ready? (if close-before-observation?
-                                              (.await entered 1000 TimeUnit/MILLISECONDS)
-                                              (not (.await done (unchecked-subtract deadline (System/nanoTime))
-                                                           TimeUnit/NANOSECONDS)))]
-                                 (is (true? ready?)))
-                               (when-not close-before-observation?
-                                 (.countDown release)
-                                 (.join ^Thread @inspector 1000))
-                               false)
-                             #'clojure.core/atom (fn [& args]
+            (with-redefs-fn {#'clojure.core/atom (fn [& args]
                                                    (let [created (apply make-atom args)]
                                                      (when (and (map? (first args)) (contains? (first args) :closed?))
                                                        (reset! state created)
@@ -3666,9 +3726,21 @@
                                                                       (.await resume-waiter)))))
                                                      created))}
               (fn []
-                (let [{:keys [result]} (start-file-check threads failure {:file-check-timeout-ms (if close-before-observation? 2000 100)})]
+                (let [{:keys [result]} (start-file-check threads failure
+                                                         {:file-check-timeout-ms (if close-before-observation? 2000 100)
+                                                          :await-file-check! (fn [^CountDownLatch done deadline]
+                                                                               (deliver wait-ready?
+                                                                                        (if close-before-observation?
+                                                                                          (.await entered 1000 TimeUnit/MILLISECONDS)
+                                                                                          (not (.await done (unchecked-subtract deadline (System/nanoTime))
+                                                                                                       TimeUnit/NANOSECONDS))))
+                                                                               (when-not close-before-observation?
+                                                                                 (.countDown release)
+                                                                                 (.join ^Thread @inspector 1000))
+                                                                               false)})]
                   (is (.await entered 1000 TimeUnit/MILLISECONDS))
                   (is (.await closed 1000 TimeUnit/MILLISECONDS))
+                  (is (true? (deref wait-ready? 1000 nil)))
                   (is (.isDaemon ^Thread @inspector))
                   (.countDown release)
                   (.join ^Thread @inspector 1000)
@@ -3699,11 +3771,11 @@
               expired (CountDownLatch. 1)
               resume-update (CountDownLatch. 1)
               resume-waiter (CountDownLatch. 1)
+              wait-completed? (promise)
               inspector (atom nil)
               update-atom! swap!
               failure (proxy [RuntimeException] []
                         (getCause []
-                          (swap! threads conj (Thread/currentThread))
                           (reset! inspector (Thread/currentThread))
                           (when (= :interrupt observation) (InterruptedException.)))
                         (getMessage [] "late message"))]
@@ -3713,17 +3785,18 @@
                                (when (and (map? @state) (contains? @state :closed?) (empty? args))
                                  (.countDown updating)
                                  (.await resume-update))
-                               (apply update-atom! state f args))
-                             #'run/await-file-check!
-                             (fn [^CountDownLatch done deadline]
-                               (is (false? (.await done (unchecked-subtract deadline (System/nanoTime))
-                                                   TimeUnit/NANOSECONDS)))
-                               (.countDown expired)
-                               (.await resume-waiter))}
+                               (apply update-atom! state f args))}
               (fn []
-                (let [{:keys [result]} (start-file-check threads failure {})]
+                (let [{:keys [result]} (start-file-check threads failure
+                                                         {:await-file-check! (fn [^CountDownLatch done deadline]
+                                                                               (deliver wait-completed?
+                                                                                        (.await done (unchecked-subtract deadline (System/nanoTime))
+                                                                                                TimeUnit/NANOSECONDS))
+                                                                               (.countDown expired)
+                                                                               (.await resume-waiter))})]
                   (is (.await updating 1000 TimeUnit/MILLISECONDS))
                   (is (.await expired 1000 TimeUnit/MILLISECONDS))
+                  (is (false? (deref wait-completed? 1000 nil)))
                   (.countDown resume-update)
                   (.join ^Thread @inspector 1000)
                   (is (not (.isAlive ^Thread @inspector)))
@@ -3748,9 +3821,7 @@
       (fn [threads]
         (let [release (CountDownLatch. 1)]
           (try
-            (with-redefs-fn {#'run/file-check-cancellation (fn [_ _]
-                                                             (swap! threads conj (Thread/currentThread))
-                                                             (.await release))}
+            (with-redefs-fn {#'run/file-check-cancellation (fn [_ _] (.await release))}
               (fn []
                 (let [{:keys [result]} (start-file-check threads failure {:file-check-timeout-ms 0})
                       result (deref result 1000 nil)]
@@ -3763,10 +3834,7 @@
   (doseq [timeout-ms [0 200]]
     (with-file-check-threads
       (fn [threads]
-        (let [failure (proxy [RuntimeException] ["locked failure"]
-                        (getCause []
-                          (swap! threads conj (Thread/currentThread))
-                          (proxy-super getCause)))
+        (let [failure (RuntimeException. "locked failure")
               held (CountDownLatch. 1)
               release (CountDownLatch. 1)
               holder (future
@@ -3798,7 +3866,7 @@
       (fn [threads]
         (let [entered (CountDownLatch. 1)
               release (CountDownLatch. 1)
-              block! (fn [] (swap! threads conj (Thread/currentThread)) (.countDown entered) (.await release))
+              block! (fn [] (.countDown entered) (.await release))
               message-failure (proxy [RuntimeException] []
                                 (getCause [] (block!) nil))
               failure (proxy [RuntimeException] []
@@ -3827,7 +3895,6 @@
             release (CountDownLatch. 1)
             cancellation (proxy [java.util.concurrent.CancellationException] ["cancelled"]
                            (getCause []
-                             (swap! threads conj (Thread/currentThread))
                              (.countDown entered)
                              (.await release)
                              nil))
@@ -3849,7 +3916,7 @@
         (let [entered (CountDownLatch. 1)
               release (Semaphore. 0)
               ; The accessor may ignore interruption, so only the run's wait can respond to it.
-              block! (fn [] (swap! threads conj (Thread/currentThread)) (.countDown entered) (.acquireUninterruptibly release))
+              block! (fn [] (.countDown entered) (.acquireUninterruptibly release))
               failure (proxy [RuntimeException] []
                         (getCause [] (when (= :cause block-at) (block!)) nil)
                         (getMessage [] (when (= :message block-at) (block!)) "failure"))]

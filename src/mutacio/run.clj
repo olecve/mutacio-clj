@@ -1439,12 +1439,12 @@
 (defn- await-file-check! [^CountDownLatch done deadline]
   (.await done (unchecked-subtract deadline (System/nanoTime)) TimeUnit/NANOSECONDS))
 
-(defn- inspect-file-check-failure [failure timeout-ms make-thread]
+(defn- inspect-file-check-failure [failure timeout-ms make-thread await-check!]
   (when (or (instance? InterruptedException failure)
             (instance? java.nio.channels.ClosedByInterruptException failure))
     (propagate-file-check-cancellation! failure :interrupted))
   ; nanoTime can wrap, so compare elapsed time with subtraction even when the allowance saturates.
-  (let [deadline (unchecked-add (System/nanoTime) (.toNanos TimeUnit/MILLISECONDS timeout-ms))
+  (let [deadline (unchecked-add (System/nanoTime) (.toNanos TimeUnit/MILLISECONDS (max 0 timeout-ms)))
         state (atom {:cancellation (when (instance? java.util.concurrent.CancellationException failure) :cancelled)
                      :description nil
                      :closed? false})
@@ -1465,7 +1465,7 @@
         (.start))
       (catch Throwable _ (.countDown done)))
     (let [interrupted? (try
-                         (await-file-check! done deadline)
+                         (await-check! done deadline)
                          false
                          (catch InterruptedException _ true))
           {:keys [cancellation description]} (swap! state assoc :closed? true)]
@@ -1498,8 +1498,9 @@
   :file-check-timeout-ms bounds failure inspection, defaulting to 2000 ms.
 
   The context's :look and :files-changed-stop, or [[guard/look]] and [[files-changed-stop]]
-  when it has none, and the failure inspection thread constructor are taken before the first
-  mutant runs, so a test that still runs after its timeout cannot replace them with `with-redefs`."
+  when it has none, and the failure inspection thread constructor and :await-file-check! function
+  (defaulting to the built-in wait) are taken before the first mutant runs, so a test that still
+  runs after its timeout cannot replace them with `with-redefs`."
   [{:keys [guard look more-mutants?]
     stop :files-changed-stop
     :as context}
@@ -1508,7 +1509,8 @@
          results []
          look (or look guard/look)
          stop (or stop files-changed-stop)
-         make-thread file-check-thread]
+         make-thread file-check-thread
+         await-check! (or (:await-file-check! context) await-file-check!)]
     (if (nil? mutant)
       {:results results}
       (let [{:keys [stuck? restore-error plan-stuck? plan-stuck-after-run? incomplete? outcome]
@@ -1518,7 +1520,7 @@
                                                               {:changed (look guard)}
                                                               (catch Throwable e
                                                                 {:failure e
-                                                                 :failure-description (inspect-file-check-failure e (:file-check-timeout-ms context file-check-timeout-ms) make-thread)})))]
+                                                                 :failure-description (inspect-file-check-failure e (:file-check-timeout-ms context file-check-timeout-ms) make-thread await-check!)})))]
         (cond
           (or changed failure)
           (do (when-let [on-forget (:on-forget context)]
@@ -1576,7 +1578,7 @@
                                      :stopped (str "restoring " (:def result) " failed, so the namespace stays mutated: "
                                                    restore-error)}
                               incomplete? (assoc :unfinished-ms (:ms result)))
-              :else (recur more results look stop make-thread))))))))
+              :else (recur more results look stop make-thread await-check!))))))))
 
 (defn run-all
   "Run the mutants of `selected` one batch at a time, each the mutants of one definition, as [[run-batch]] does.
