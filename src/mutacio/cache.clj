@@ -395,6 +395,7 @@
                :else :start-over)
         resume? (= :resume mode)]
     {:file (atom file)
+     :path file
      ; Tests can replace the writer's var while this store records outcomes.
      :write-whole apply/write-whole
      :iterate iterate
@@ -521,22 +522,32 @@
   (write! store previous previous-tests))
 
 (defn forget!
-  "Drop each outcome of `mutant` from the store and from its file, so the next run runs that mutant again.
+  "Drop each outcome of `mutant` from the store and try to drop it from its file.
 
   An outcome is the mutant's when its id or its place, which --iterate matches, is the
   mutant's. The file keeps every other outcome and its key as they were, also in a run with
   --fresh or one that starts over, whose store holds none of the file's outcomes. When the file
-  holds no outcome of the mutant, or is missing or no cache that [[open!]] would read, nothing
-  is written."
-  [{:keys [entry file write-whole]
+  holds no outcome of the mutant or is missing, nothing is written.
+
+  Return :dropped after a successful write, :absent when there is no file or matching outcome,
+  or :failed when the file cannot be read or this or an earlier write failed. A failure does not throw,
+  so the caller can still stop the run and write its reports."
+  [{:keys [entry file path write-whole]
     :or {write-whole apply/write-whole}}
    {:keys [id place]}]
-  (let [held? (fn [[result-id result]] (or (= id result-id) (= place (:place result))))
-        on-disk (when-let [path @file]
-                  (try (checked-entry path) (catch Exception _ nil)))]
+  (let [held? (fn [[result-id result]] (or (= id result-id) (= place (:place result))))]
     (swap! entry update :results #(into {} (remove held?) %))
-    (when (some held? (:results on-disk))
-      (write-file! file (update on-disk :results #(into {} (remove held?) %)) write-whole))))
+    (if-let [destination @file]
+      (try
+        (if (java.nio.file.Files/notExists (.toPath (io/file destination)) (make-array java.nio.file.LinkOption 0))
+          :absent
+          (let [on-disk (checked-entry destination)]
+            (if (some held? (:results on-disk))
+              (do (write-file! file (update on-disk :results #(into {} (remove held?) %)) write-whole)
+                  (if @file :dropped :failed))
+              :absent)))
+        (catch Exception _ :failed))
+      (if path :failed :absent))))
 
 (defn finish!
   "Save the reported outcomes `last-run`, their tests, and the test `plans` the report used.

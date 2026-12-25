@@ -942,6 +942,16 @@ the mutant that just ran, or its loading when it failed while it loaded, and up 
 when that mutant's tests still run after the timeout or its restore failed. The run does not undo the files, and the
 cache drops that mutant's outcome, so the next run runs it again.
 
+If the cache file is missing or holds no outcome of the mutant, forgetting it writes nothing and the message stays the
+same. If the cache file cannot be read, writing the updated cache fails, or an earlier cache write failed, the run still
+stops and writes its reports. Instead of promising a rerun, the stop message adds a warning on its own line: "The runner
+could not drop the cached outcome of mutant `<id>`, so delete `<cache file>` or run with --fresh before trusting the
+next run." The warning names the actual cache file, including when its folder was set elsewhere. This also applies to
+the command's file check during a handoff: the warning names the handoff mutant and keeps the child's stop message,
+including any cache note about its own mutant. `--fresh` ignores old outcomes even when the cache cannot be read. It
+replaces that file only after an outcome completes; a run that stops before its first outcome can leave the old file in
+place.
+
 If the file check throws after a mutant ran, the run stops with `:file-check-failed` and exit 2. The report and page
 name the mutant and the failure. The cache drops its outcome before the stop, and no later mutant or target runs,
 including with `--jvm-per-target` or after a handoff. Files may have changed, so check the working directory before

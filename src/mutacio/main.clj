@@ -639,6 +639,10 @@
                                 (select-keys context [:target :since])
                                 {:source-lines (str/split-lines (:source context ""))}))))
 
+(defn- forget-failed-message [stopped mutant file]
+  (str stopped "\nThe runner could not drop the cached outcome of mutant " mutant ", so delete " file
+       " or run with --fresh before trusting the next run."))
+
 (defn mutate-source
   "Mutate `target` from the text `source` against `test-nss`, print the report, and return it.
 
@@ -691,6 +695,7 @@
                              timeout (str ", timeout " timeout " ms")
                              timeout-ms (str ", timeout " timeout-ms " ms for every test, less for selected tests")
                              :else "")))
+        forgotten (atom nil)
         plans (atom {})
         plan-ms (atom {})
         plan-stages (atom {})
@@ -717,7 +722,9 @@
                  :on-result (fn [result]
                               (cache/record! store result @plans note)
                               (progress/record! progress result))
-                 :on-forget #(forget! store %)}
+                 :on-forget (fn [mutant]
+                              (reset! forgotten {:status (forget! store mutant)
+                                                 :id (:id mutant)}))}
         {:keys [results unreached stopped stop-reason stuck-mutant restore-error unfinished-ms]} (run/run-all context to-run)
         _ (progress/finish! progress)
         fresh-results (into {} (map (juxt :id identity)) results)
@@ -738,8 +745,10 @@
                                      :results reported
                                      :ignored ignored
                                      :stopped (when stopped
-                                                (str stopped (when @(:file store)
-                                                               (cache/stop-note stop-reason @(:recorded? store)))))
+                                                (if (= :failed (:status @forgotten))
+                                                  (forget-failed-message stopped (:id @forgotten) (:path store))
+                                                  (str stopped (when @(:file store)
+                                                                 (cache/stop-note stop-reason @(:recorded? store))))))
                                      :note (cache/run-note store note def-names)
                                      :plans report-plans})
                   store
@@ -1254,7 +1263,8 @@
   "Return a stop when the command's file check finds changes or fails, or `nil` otherwise.
 
   The handoff mutant's thread may still change files. Drop its cached outcome when `cache-dir` is given,
-  so the next run tries it again. Mark the stop in its metadata so the caller does not check it twice."
+  so the next run tries it again, or say when the outcome could not be dropped. Mark the stop in its
+  metadata so the caller does not check it twice."
   [summary target {:keys [handoff-guard handoff-mutant handoff-target cache-dir]
                    :as options}]
   (let [look (get-in options [::handoff-functions :look] #'guard/look)
@@ -1271,21 +1281,23 @@
                                       "\nFiles may have changed. Check the working directory before running again.")}
                        (files-changed-stop handoff-guard {:id handoff-mutant
                                                           :stuck? true}
-                                           changed))]
-            (when cache-dir
-              (let [forget! (get-in options [::handoff-functions :forget!] cache/forget!)]
-                (forget! {:entry (atom {})
-                          :write-whole (get-in options [::handoff-functions :write-whole] apply/write-whole)
-                          :file (atom (cache/cache-file cache-dir (or handoff-target target)))}
-                         {:id handoff-mutant})))
+                                           changed))
+                cache-path (when cache-dir (cache/cache-file cache-dir (or handoff-target target)))
+                forget-status (when cache-path
+                                (let [forget! (get-in options [::handoff-functions :forget!] cache/forget!)]
+                                  (forget! {:entry (atom {})
+                                            :write-whole (get-in options [::handoff-functions :write-whole] apply/write-whole)
+                                            :file (atom cache-path)}
+                                           {:id handoff-mutant})))]
             ;; A child's file stop keeps its facts; the command cannot tell which mutant changed files.
-            (vary-meta (merge summary
-                              (if (#{:files-changed :file-check-failed} (:stop-reason summary))
-                                {:stopped (str (:stopped summary) "\n" (if failure
-                                                                         (:stopped stop)
-                                                                         (guard-findings handoff-guard changed)))}
-                                stop)
-                              {:exit 2})
+            (vary-meta (cond-> (merge summary
+                                      (if (#{:files-changed :file-check-failed} (:stop-reason summary))
+                                        {:stopped (str (:stopped summary) "\n" (if failure
+                                                                                 (:stopped stop)
+                                                                                 (guard-findings handoff-guard changed)))}
+                                        stop)
+                                      {:exit 2})
+                         (= :failed forget-status) (update :stopped forget-failed-message handoff-mutant cache-path))
                        assoc ::guard-stop true)))))))
 
 (defn resume-target
