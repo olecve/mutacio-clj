@@ -1,13 +1,13 @@
 ---
 id: MC-0146
 title: "Say when the cache could not drop an outcome"
-status: Idea
+status: Done
 labels: ["cache", "bug"]
 priority: high
 dependencies: []
 created_date: "2026-12-24"
-updated_date: "2026-12-24"
-references: ["https://github.com/olecve/mutacio-clj/pull/81"]
+updated_date: "2026-12-25"
+references: ["https://github.com/olecve/mutacio-clj/pull/81", "https://github.com/olecve/mutacio-clj/pull/85"]
 ---
 
 ## Description
@@ -32,7 +32,7 @@ of promising a rerun.
 
 ### Acceptance checks
 
-- [ ] A test: the cache cannot be read when a mutant is forgotten, and the stop message does not promise a rerun.
+- [x] A test: the cache cannot be read when a mutant is forgotten, and the stop message does not promise a rerun.
 
 ### Origin
 
