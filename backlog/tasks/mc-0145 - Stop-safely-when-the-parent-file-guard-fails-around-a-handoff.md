@@ -1,13 +1,13 @@
 ---
 id: MC-0145
 title: "Stop safely when the parent's file guard fails around a handoff"
-status: Idea
+status: Done
 labels: ["guard", "bug"]
 priority: high
 dependencies: []
 created_date: "2026-12-24"
-updated_date: "2026-12-24"
-references: ["https://github.com/olecve/mutacio-clj/pull/81"]
+updated_date: "2026-12-25"
+references: ["https://github.com/olecve/mutacio-clj/pull/81", "https://github.com/olecve/mutacio-clj/pull/84"]
 ---
 
 ## Description
@@ -32,7 +32,7 @@ stop facts, and return a stop with `:file-check-failed`.
 
 ### Acceptance checks
 
-- [ ] A test: the parent's guard throws after a child ends, the handoff mutant's outcome is dropped, and the run ends
+- [x] A test: the parent's guard throws after a child ends, the handoff mutant's outcome is dropped, and the run ends
       with a report and exit 2.
 
 ### Origin
