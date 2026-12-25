@@ -1260,7 +1260,8 @@
                       :write-whole (get-in options [::handoff-functions :write-whole] apply/write-whole)
                       :file (atom (cache/cache-file cache-dir (or handoff-target target)))}
                      {:id handoff-mutant})))
-        (vary-meta (merge summary stop {:exit 2}) assoc ::guard-stop true)))))
+        (vary-meta (merge summary (when-not (#{:files-changed :file-check-failed} (:stop-reason summary)) stop) {:exit 2})
+                   assoc ::guard-stop true)))))
 
 (defn resume-target
   "Run `target` in children until it finishes, stops for another reason, or reaches [[max-target-restarts]].

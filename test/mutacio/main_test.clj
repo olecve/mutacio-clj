@@ -4080,27 +4080,33 @@
 
 ;; The child's guard can see a file that the stuck thread of the command's JVM wrote.
 (deftest a-child-file-change-stop-still-checks-the-command-guard
-  (fixtures/with-temp-dir
-    (fn [dir]
-      (let [forgotten (atom [])
-            looks (atom 0)]
-        (binding [*out* (java.io.StringWriter.)]
-          (mutate/resume-target {} 'a '[a-test] {:cache-dir (str (io/file dir "cache"))
-                                                 :handoff-guard :guard
-                                                 :handoff-mutant "f/1:1/if->if-not"
-                                                 :handoff-target 'a
-                                                 ::mutate/handoff-functions
-                                                 {:look (fn [_] (when (< 1 (swap! looks inc)) ["changed.txt"]))
-                                                  :files-changed-stop (fn [_ _ changed] {:stopped (str "changed " changed)
-                                                                                         :stop-reason :files-changed})
-                                                  :forget! (fn [store mutant] (swap! forgotten conj [@(:file store) mutant]))
-                                                  :mutate-in-child (fn [& _] {:target 'a
-                                                                              :totals (totals-of 0 0 0)
-                                                                              :stopped "a child saw changed.txt"
-                                                                              :stop-reason :files-changed
-                                                                              :exit 2})}}
-                                false nil))
-        (is (= [[(io/file dir "cache" "a.edn") {:id "f/1:1/if->if-not"}]] @forgotten))))))
+  (doseq [reason [:files-changed :file-check-failed]]
+    (fixtures/with-temp-dir
+      (fn [dir]
+        (let [forgotten (atom [])
+              looks (atom 0)
+              child {:target 'a
+                     :totals (totals-of 0 0 0)
+                     :stopped (str "a child stopped with " reason "; the check of its next stage got stuck")
+                     :stop-reason reason
+                     :unfinished-ms 17
+                     :unreached [{:def "later"
+                                  :mutants 1}]
+                     :exit 2}
+              summary (binding [*out* (java.io.StringWriter.)]
+                        (mutate/resume-target {} 'a '[a-test] {:cache-dir (str (io/file dir "cache"))
+                                                               :handoff-guard :guard
+                                                               :handoff-mutant "f/1:1/if->if-not"
+                                                               :handoff-target 'a
+                                                               ::mutate/handoff-functions
+                                                               {:look (fn [_] (when (< 1 (swap! looks inc)) ["changed.txt"]))
+                                                                :files-changed-stop (fn [_ _ changed] {:stopped (str "changed " changed)
+                                                                                                       :stop-reason :files-changed})
+                                                                :forget! (fn [store mutant] (swap! forgotten conj [@(:file store) mutant]))
+                                                                :mutate-in-child (fn [& _] child)}}
+                                              false nil))]
+          (is (= child (select-keys summary (keys child))))
+          (is (= [[(io/file dir "cache" "a.edn") {:id "f/1:1/if->if-not"}]] @forgotten)))))))
 
 (deftest a-handoff-checks-the-guard-of-its-options-not-the-var
   (with-redefs [guard/look (constantly ["changed.txt"])
@@ -4108,12 +4114,18 @@
     (is (nil? (mutate/handoff-stop {} 'a {:handoff-guard :guard
                                           ::mutate/handoff-functions {:look (constantly nil)}}))
         "a fake left on the var by a stuck test does not stop the run")
-    (is (= "from the options"
-           (:stopped (mutate/handoff-stop {} 'a {:handoff-guard :guard
-                                                 ::mutate/handoff-functions
-                                                 {:look (constantly ["real.txt"])
-                                                  :files-changed-stop (fn [& _] {:stopped "from the options"
-                                                                                 :stop-reason :files-changed})}}))))))
+    (is (= {:stopped "from the options"
+            :stop-reason :files-changed
+            :stuck-mutant "child"
+            :exit 2}
+           (mutate/handoff-stop {:stopped "a child got stuck"
+                                 :stop-reason :plan-stuck
+                                 :stuck-mutant "child"}
+                                'a {:handoff-guard :guard
+                                    ::mutate/handoff-functions
+                                    {:look (constantly ["real.txt"])
+                                     :files-changed-stop (fn [& _] {:stopped "from the options"
+                                                                    :stop-reason :files-changed})}})))))
 
 (deftest a-child-reports-when-the-cache-folder-cannot-be-written
   (fixtures/with-temp-dir
