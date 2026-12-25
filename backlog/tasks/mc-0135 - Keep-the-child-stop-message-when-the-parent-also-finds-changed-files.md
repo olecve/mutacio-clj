@@ -1,13 +1,13 @@
 ---
 id: MC-0135
 title: "Keep the child's stop message when the parent also finds changed files"
-status: Idea
+status: Done
 labels: ["guard", "report"]
 priority: low
 dependencies: []
 created_date: "2026-12-23"
-updated_date: "2026-12-23"
-references: ["https://github.com/olecve/mutacio-clj/pull/76"]
+updated_date: "2026-12-25"
+references: ["https://github.com/olecve/mutacio-clj/pull/76", "https://github.com/olecve/mutacio-clj/pull/82"]
 ---
 
 ## Description
@@ -33,7 +33,7 @@ cached outcome. Or join both texts.
 
 ### Acceptance checks
 
-- [ ] A test: a child stops with `:files-changed` and its own text, the parent's guard finds the same change, and the
+- [x] A test: a child stops with `:files-changed` and its own text, the parent's guard finds the same change, and the
       final stop keeps the child's text.
 
 ### Origin
