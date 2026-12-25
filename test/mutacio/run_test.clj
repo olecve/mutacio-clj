@@ -3489,12 +3489,18 @@
           (f threads)
           (finally
             ; Join runners first so even an inspector they create during cleanup is registered.
-            (doseq [started [threads inspectors]
-                    ^Thread thread @started]
+            (doseq [^Thread thread @threads]
               (.join thread 1000)
               (when (.isAlive thread)
                 (.interrupt thread)
-                (.join thread 1000))
+                (.join thread 1000)))
+            ; an inspector may wait on a latch the test opens only after cleanup, so interrupt it before the join
+            (doseq [^Thread thread @inspectors]
+              (when (.isAlive thread)
+                (.interrupt thread))
+              (.join thread 1000))
+            (doseq [started [threads inspectors]
+                    ^Thread thread @started]
               (is (.isDaemon thread))
               (is (not (.isAlive thread))))))))))
 
@@ -3510,6 +3516,14 @@
 
 (defn- start-file-check [threads failure context]
   (start-file-check-run threads #(failed-file-check failure {} context)))
+
+(deftest a-failed-file-check-wait-still-stops-and-forgets
+  (let [result (failed-file-check (RuntimeException. "guard broke") {}
+                                  {:await-file-check! (fn [_ _] (throw (java.util.concurrent.TimeoutException. "wait broke")))})]
+    (is (= :file-check-failed (get-in result [:stop :stop-reason])))
+    (is (= [[:forget {:id "one"
+                      :def "f"}]] (:callbacks result)))
+    (is (false? (:interrupted? result)))))
 
 (deftest file-check-cleanup-joins-inspectors-before-their-first-accessor
   (let [inspector (promise)

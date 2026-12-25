@@ -1444,6 +1444,7 @@
             (instance? java.nio.channels.ClosedByInterruptException failure))
     (propagate-file-check-cancellation! failure :interrupted))
   ; nanoTime can wrap, so compare elapsed time with subtraction even when the allowance saturates.
+  ; mutate: skip 0: one more millisecond does not change the inspection allowance
   (let [deadline (unchecked-add (System/nanoTime) (.toNanos TimeUnit/MILLISECONDS (max 0 timeout-ms)))
         state (atom {:cancellation (when (instance? java.util.concurrent.CancellationException failure) :cancelled)
                      :description nil
@@ -1467,7 +1468,9 @@
     (let [interrupted? (try
                          (await-check! done deadline)
                          false
-                         (catch InterruptedException _ true))
+                         (catch InterruptedException _ true)
+                         ; a wait that fails otherwise counts as one that ran out, so the stop still comes
+                         (catch Throwable _ false))
           {:keys [cancellation description]} (swap! state assoc :closed? true)]
       (when interrupted?
         (.interrupt (Thread/currentThread))
