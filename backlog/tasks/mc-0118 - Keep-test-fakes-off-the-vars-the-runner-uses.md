@@ -5,7 +5,7 @@ status: Idea
 labels: ["tests", "ci"]
 dependencies: ["MC-0117"]
 created_date: "2026-12-21"
-updated_date: "2026-12-21"
+updated_date: "2026-12-25"
 references: []
 ---
 
@@ -23,6 +23,12 @@ handoff.
 `test/mutacio/main_test.clj` has about 90 more `with-redefs` of vars in `mutacio.main`, `mutacio.run`, `mutacio.cache`,
 `mutacio.lock` and `mutacio.apply` that the runner also calls, such as `run/run-tests`, `cache/write-baseline!`,
 `lock/project-folder` and `mutate/this-jvm`. No nightly has shown one of them leak yet.
+
+The review of PR 83 found one more kind: core functions. The bounded failure inspection in `run-batch` calls
+`clojure.core/swap!` on its state after the wait. A stuck test that leaves a `with-redefs` of `swap!` in place can make
+the run skip `:on-forget`, lose an interrupt, or wait forever. A test that fakes a core function is unlikely, so this is
+recorded here, not fixed. If it is fixed, call the atom's Java `.swap` method, or take the function before the first
+mutant runs.
 
 ### Fix
 
