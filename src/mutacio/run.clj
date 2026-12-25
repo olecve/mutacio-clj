@@ -10,12 +10,12 @@
    [mutacio.guard :as guard]
    [mutacio.parser :as parser]
    [mutacio.report :as report]
-   [mutacio.transport :as transport]
    [rewrite-clj.zip :as z])
   (:import
    (java.io ByteArrayOutputStream OutputStream PrintStream Writer)
    (java.nio ByteBuffer CharBuffer)
-   (java.nio.charset CodingErrorAction StandardCharsets)))
+   (java.nio.charset CodingErrorAction StandardCharsets)
+   (java.util.concurrent CountDownLatch TimeUnit)))
 
 (def ^:dynamic *show-test-output*
   "Keep the current destinations of `*out*`, `*err*` and the process streams during test runs when true."
@@ -1390,24 +1390,25 @@
                    (str "\nAlso, restoring " (:def result) " failed, so the namespace stays mutated: " restore-error)))})
 
 (def ^:private file-check-timeout-ms
-  ; mutate: skip 2000: one millisecond does not change the failure inspection allowance
   2000)
 
-(defn- file-check-cancellation [failure cancellation]
+(defn- record-file-check-observation! [state key value]
+  (swap! state #(if (:closed? %) % (assoc % key value))))
+
+(defn- file-check-cancellation [failure record-cancellation!]
   (loop [cause failure
          seen []]
-    (if (and cause (not-any? #(identical? cause %) seen))
+    (when (and cause (not-any? #(identical? cause %) seen))
       (if (or (instance? InterruptedException cause)
               (instance? java.nio.channels.ClosedByInterruptException cause))
-        (reset! cancellation :interrupted)
+        (record-cancellation! :interrupted)
         (let [seen (conj seen cause)]
           (when (instance? java.util.concurrent.CancellationException cause)
-            (reset! cancellation :cancelled))
+            (record-cancellation! :cancelled))
           ; a cause accessor that throws goes on with what it threw, so an interrupt or a cancel from it still counts
           (recur (when (<= (count seen) 100)
                    (try (ex-cause cause) (catch Throwable e e)))
-                 seen)))
-      @cancellation)))
+                 seen))))))
 
 (defn- propagate-file-check-cancellation! [failure cancellation]
   (when cancellation
@@ -1415,12 +1416,12 @@
       (.interrupt (Thread/currentThread)))
     (throw failure)))
 
-(defn- file-check-failure-description [^Throwable failure cancellation]
+(defn- file-check-failure-description [^Throwable failure record-cancellation!]
   (let [message (try
                   (.getMessage failure)
                   (catch Throwable e
-                    (when (= :interrupted (file-check-cancellation e (atom nil)))
-                      (reset! cancellation :interrupted))
+                    (file-check-cancellation e #(when (= :interrupted %)
+                                                  (record-cancellation! %)))
                     nil))
         description (str (.getName (class failure)) (when message (str ": " message)))
         end (min 500 (count description))]
@@ -1429,20 +1430,36 @@
                           end))))
 
 (defn- inspect-file-check-failure [failure timeout-ms]
-  (let [cancellation (atom nil)
-        description (promise)]
-    (transport/daemon "mutacio-file-check-failure"
-                      #(deliver description
-                                (do
-                                  (file-check-cancellation failure cancellation)
-                                  (when-not @cancellation
-                                    (file-check-failure-description failure cancellation)))))
-    (let [description (try
-                        (deref description timeout-ms nil)
-                        (catch InterruptedException _
-                          (.interrupt (Thread/currentThread))
-                          (throw failure)))]
-      (propagate-file-check-cancellation! failure @cancellation)
+  (when (or (instance? InterruptedException failure)
+            (instance? java.nio.channels.ClosedByInterruptException failure))
+    (propagate-file-check-cancellation! failure :interrupted))
+  (let [deadline (+ (System/nanoTime) (* (long timeout-ms) 1000000))
+        state (atom {:cancellation (when (instance? java.util.concurrent.CancellationException failure) :cancelled)
+                     :description nil
+                     :closed? false})
+        done (CountDownLatch. 1)
+        record-cancellation! #(record-file-check-observation! state :cancellation %)
+        work (fn []
+               (try
+                 (file-check-cancellation failure record-cancellation!)
+                 (when-not (:cancellation @state)
+                   (record-file-check-observation! state :description
+                                                   (file-check-failure-description failure record-cancellation!)))
+                 (finally (.countDown done))))]
+    (try
+      (doto (Thread. nil ^Runnable work "mutacio-file-check-failure" 0 false)
+        (.setDaemon true)
+        (.start))
+      (catch Throwable _ (.countDown done)))
+    (let [interrupted? (try
+                         (.await done (max 0 (- deadline (System/nanoTime))) TimeUnit/NANOSECONDS)
+                         false
+                         (catch InterruptedException _ true))
+          {:keys [cancellation description]} (swap! state assoc :closed? true)]
+      (when interrupted?
+        (.interrupt (Thread/currentThread))
+        (throw failure))
+      (propagate-file-check-cancellation! failure cancellation)
       (or description (.getName (class failure))))))
 
 (defn run-batch

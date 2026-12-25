@@ -3477,25 +3477,148 @@
            (.interrupt (Thread/currentThread))))))))
 
 (defn- with-file-check-threads [f]
-  (let [threads (atom [])
-        daemon transport/daemon]
-    (with-redefs [transport/daemon (fn [name work]
-                                     (let [thread (daemon name work)]
-                                       (swap! threads conj thread)
-                                       thread))]
-      (try
-        (f)
-        (finally
-          (doseq [^Thread thread (reverse @threads)]
-            (.join thread 2000)
-            (is (.isDaemon thread))
-            (is (not (.isAlive thread)))))))))
+  (try
+    (f)
+    (finally
+      (doseq [thread-name ["mutacio-test-file-check" "mutacio-file-check-failure"]
+              ^Thread thread (keys (Thread/getAllStackTraces))
+              :when (= thread-name (.getName thread))]
+        (.join thread 2000)
+        (is (.isDaemon thread))
+        (is (not (.isAlive thread)))))))
+
+(defn- start-file-check-run [f]
+  (let [result (promise)]
+    {:thread (doto (Thread. nil ^Runnable #(deliver result (f))
+                            "mutacio-test-file-check" 0 false)
+               (.setDaemon true)
+               (.start))
+     :result result}))
 
 (defn- start-file-check [failure context]
-  (let [result (promise)]
-    {:thread (transport/daemon "mutacio-test-file-check"
-                               #(deliver result (failed-file-check failure {} context)))
-     :result result}))
+  (start-file-check-run #(failed-file-check failure {} context)))
+
+(deftest a-redefined-transport-daemon-cannot-break-file-check-inspection
+  (doseq [replacement [:throws :synchronous]]
+    (with-file-check-threads
+      (fn []
+        (let [release (CountDownLatch. 1)
+              calls (atom 0)
+              failure (proxy [RuntimeException] []
+                        (getMessage [] (.await release) "late message"))]
+          (try
+            (with-redefs [transport/daemon (fn [_ work]
+                                             (swap! calls inc)
+                                             (if (= :throws replacement)
+                                               (throw (IllegalStateException. "redefined daemon"))
+                                               (work)))]
+              (let [{:keys [result]} (start-file-check failure {})
+                    {:keys [stop callbacks interrupted?]} (deref result 1000 nil)]
+                (is (= :file-check-failed (:stop-reason stop)))
+                (is (= [[:forget {:id "one"
+                                  :def "f"}]] callbacks))
+                (is (false? interrupted?))
+                (is (zero? @calls))))
+            (finally (.countDown release))))))))
+
+(deftest file-check-inspection-does-not-inherit-thread-locals
+  (doseq [child-action [:throws :blocks]]
+    (with-file-check-threads
+      (fn []
+        (let [release (CountDownLatch. 1)
+              calls (atom 0)
+              local (proxy [InheritableThreadLocal] []
+                      (childValue [value]
+                        (swap! calls inc)
+                        (if (= :throws child-action)
+                          (throw (IllegalStateException. "childValue failed"))
+                          (do (.await release) value))))
+              failure (RuntimeException. "file check broke")]
+          (try
+            (let [{:keys [result]} (start-file-check-run
+                                    #(try
+                                       (.set local ::parent-value)
+                                       (failed-file-check failure {})
+                                       (finally (.remove local))))
+                  {:keys [stop callbacks interrupted?]} (deref result 1000 nil)]
+              (is (= :file-check-failed (:stop-reason stop)))
+              (is (= [[:forget {:id "one"
+                                :def "f"}]] callbacks))
+              (is (false? interrupted?))
+              (is (zero? @calls)))
+            (finally (.countDown release))))))))
+
+(deftest late-file-check-observations-cannot-change-the-closed-result
+  (doseq [late-observation [:interrupt :description]]
+    (with-file-check-threads
+      (fn []
+        (let [entered (CountDownLatch. 1)
+              closed (CountDownLatch. 1)
+              release (CountDownLatch. 1)
+              resume-waiter (CountDownLatch. 1)
+              inspector (atom nil)
+              state (atom nil)
+              make-atom atom
+              block! (fn []
+                       (reset! inspector (Thread/currentThread))
+                       (.countDown entered)
+                       (.await release))
+              failure (proxy [RuntimeException] []
+                        (getCause []
+                          (when (= :interrupt late-observation)
+                            (block!)
+                            (InterruptedException. "late interrupt")))
+                        (getMessage [] (block!) "late message"))]
+          (try
+            (with-redefs [atom (fn [& args]
+                                 (let [created (apply make-atom args)]
+                                   (when (and (map? (first args)) (contains? (first args) :closed?))
+                                     (reset! state created)
+                                     (add-watch created ::closed
+                                                (fn [_ _ before after]
+                                                  (when (and (not (:closed? before)) (:closed? after))
+                                                    (.countDown closed)
+                                                    (.await resume-waiter)))))
+                                   created))]
+              (let [{:keys [result]} (start-file-check failure {})]
+                (is (.await entered 1000 TimeUnit/MILLISECONDS))
+                (is (.await closed 1000 TimeUnit/MILLISECONDS))
+                (is (.isDaemon ^Thread @inspector))
+                (.countDown release)
+                (.join ^Thread @inspector 1000)
+                (is (not (.isAlive ^Thread @inspector)))
+                (is (= {:cancellation nil
+                        :description nil
+                        :closed? true}
+                       (some-> @state deref)))
+                (.countDown resume-waiter)
+                (let [{:keys [stop callbacks interrupted?]} (deref result 1000 nil)]
+                  (is (= :file-check-failed (:stop-reason stop)))
+                  (is (= [[:forget {:id "one"
+                                    :def "f"}]] callbacks))
+                  (is (false? interrupted?))
+                  (is (= (str "the file check failed after mutant one: " (.getName (class failure))
+                              "\nFiles may have changed. Check the working directory before running again.")
+                         (:stopped stop))))))
+            (finally
+              (.countDown release)
+              (.countDown resume-waiter))))))))
+
+(deftest direct-file-check-interrupts-and-cancellations-propagate-without-an-inspection-allowance
+  (doseq [[failure interrupted?] [[(InterruptedException. "interrupted") true]
+                                  [(java.nio.channels.ClosedByInterruptException.) true]
+                                  [(java.util.concurrent.CancellationException. "cancelled") false]]]
+    (with-file-check-threads
+      (fn []
+        (let [release (CountDownLatch. 1)]
+          (try
+            (with-redefs-fn {#'run/file-check-cancellation (fn [_ _] (.await release))}
+              (fn []
+                (let [result (failed-file-check failure {} {:file-check-timeout-ms 0})]
+                  (is (identical? failure (:thrown result)))
+                  (is (= interrupted? (:interrupted? result)))
+                  (is (empty? (:callbacks result))))))
+            (finally (.countDown release))))))))
 
 (deftest a-file-check-failure-with-a-held-monitor-forgets-and-stops-within-the-limit
   (doseq [timeout-ms [0 200]]
