@@ -1,13 +1,13 @@
 ---
 id: MC-0136
 title: "Stop safely when the file guard fails after a stuck test"
-status: Idea
+status: Done
 labels: ["run", "guard", "bug"]
 priority: medium
 dependencies: []
 created_date: "2026-12-23"
-updated_date: "2026-12-23"
-references: ["https://github.com/olecve/mutacio-clj/pull/76"]
+updated_date: "2026-12-25"
+references: ["https://github.com/olecve/mutacio-clj/pull/76", "https://github.com/olecve/mutacio-clj/pull/81"]
 ---
 
 ## Description
@@ -39,7 +39,7 @@ reason that says the file check failed, so no later mutant or target runs on fil
 
 ### Acceptance checks
 
-- [ ] A test: a stuck check holds a `with-redefs` of `shell/sh` that throws, and the run stops with a reason, calls
+- [x] A test: a stuck check holds a `with-redefs` of `shell/sh` that throws, and the run stops with a reason, calls
       `:on-forget` once, and runs no later mutant.
 
 ### Origin
