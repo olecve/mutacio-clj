@@ -869,7 +869,7 @@
   (with-old-cache
     (fn [file]
       (let [store (open file {:make-key (key-of "s1")})]
-        (cache/forget! store (mutant "f/1:2/if->if-not" "p2"))
+        (is (= :dropped (cache/forget! store (mutant "f/1:2/if->if-not" "p2"))))
         (is (= (dissoc old-results "f/1:2/if->if-not") (:results (read-cache file))))
         (is (= (dissoc old-results "f/1:2/if->if-not") (:results @(:entry store))))))))
 
@@ -903,9 +903,12 @@
   (with-old-cache
     (fn [file]
       (let [before (slurp file)
-            store (open file {:make-key (key-of "s2")})]
+            writes (atom [])
+            store (assoc (open file {:make-key (key-of "s2")})
+                         :write-whole #(swap! writes conj [%1 %2]))]
         (.setLastModified file 1000000)
-        (cache/forget! store (mutant "g/1:1/when->when-not" "q1"))
+        (is (= :absent (cache/forget! store (mutant "g/1:1/when->when-not" "q1"))))
+        (is (empty? @writes))
         (is (= before (slurp file)))
         (is (= 1000000 (.lastModified file))
             "nothing written")))))
@@ -917,7 +920,7 @@
         (cache/forget! store (mutant "f/1:2/if->if-not" "p-other"))
         (is (= (dissoc old-results "f/1:2/if->if-not") (:results (read-cache file))))))))
 
-(deftest forget-leaves-file-alone-when-it-holds-no-cache
+(deftest forget-reports-failure-and-leaves-file-alone-when-it-holds-no-cache
   (doseq [[content why] [["{:key" "file cannot be read"]
                          [(pr-str {:key {}
                                    :results [["f/1:1/when->when-not" {:outcome :failed
@@ -925,14 +928,100 @@
                           "results are no map"]]]
     (with-old-cache
       (fn [file]
-        (let [store (open file {:make-key (key-of "s1")})]
+        (let [writes (atom [])
+              store (assoc (open file {:make-key (key-of "s1")})
+                           :write-whole #(swap! writes conj [%1 %2]))]
           (spit file content)
           (.setLastModified file 1000000)
-          (cache/forget! store (mutant "f/1:1/when->when-not" "p1"))
+          (is (= :failed (cache/forget! store (mutant "f/1:1/when->when-not" "p1"))))
+          (is (= (dissoc old-results "f/1:1/when->when-not") (:results @(:entry store))))
+          (is (empty? @writes))
           (is (= content (slurp file))
               why)
           (is (= 1000000 (.lastModified file))
               why))))))
+
+(deftest forget-of-a-missing-file-drops-the-memory-outcome-and-writes-nothing
+  (with-old-cache
+    (fn [file]
+      (let [writes (atom [])
+            store (assoc (open file {:make-key (key-of "s1")})
+                         :write-whole #(swap! writes conj [%1 %2]))]
+        (is (.delete file))
+        (is (= :absent (cache/forget! store (mutant "f/1:1/when->when-not" "p1"))))
+        (is (= (dissoc old-results "f/1:1/when->when-not") (:results @(:entry store))))
+        (is (empty? @writes))
+        (is (not (.exists file)))))))
+
+(deftest forget-without-a-cache-file-drops-only-the-memory-outcome
+  (let [store (cache/open! {})]
+    (swap! (:entry store) assoc :results old-results)
+    (is (= :absent (cache/forget! store (mutant "f/1:1/when->when-not" "p1"))))
+    (is (= (dissoc old-results "f/1:1/when->when-not") (:results @(:entry store))))))
+
+(deftest forget-reports-failure-when-the-cache-folder-cannot-be-searched
+  (with-old-cache
+    (fn [file]
+      (let [before (slurp file)
+            writes (atom [])
+            store (assoc (open file {:make-key (key-of "s1")})
+                         :write-whole #(swap! writes conj [%1 %2]))]
+        (fixtures/with-unsearchable (.getParentFile file)
+          #(do (is (= :failed (cache/forget! store (mutant "f/1:1/when->when-not" "p1"))))
+               (is (= (dissoc old-results "f/1:1/when->when-not") (:results @(:entry store))))
+               (is (empty? @writes))))
+        (is (= before (slurp file)))))))
+
+(deftest forget-reports-failure-after-record-could-not-write-another-outcome
+  (with-old-cache
+    (fn [file]
+      (let [before (slurp file)
+            writes (atom [])
+            store (assoc (open file {:make-key (key-of "s1")})
+                         :write-whole (fn [path _]
+                                        (swap! writes conj path)
+                                        (throw (java.io.IOException. "disk full"))))]
+        (with-out-str (cache/record! store (outcome "f/1:1/when->when-not" "p1") {} nil))
+        (is (nil? @(:file store)))
+        (is (= :failed (cache/forget! store (mutant "f/1:2/if->if-not" "p2"))))
+        (is (not (contains? (:results @(:entry store)) "f/1:2/if->if-not")))
+        (is (= [file] @writes))
+        (is (= before (slurp file)))))))
+
+(deftest forget-reports-a-failed-write-and-still-drops-the-memory-outcome
+  (with-old-cache
+    (fn [file]
+      (let [before (slurp file)
+            writes (atom [])
+            store (assoc (open file {:make-key (key-of "s1")})
+                         :write-whole (fn [path text]
+                                        (swap! writes conj [path (edn/read-string text)])
+                                        (throw (java.io.IOException. "disk full"))))
+            output (with-out-str
+                     (is (= :failed (cache/forget! store (mutant "f/1:1/when->when-not" "p1")))))]
+        (is (= [[file (update (edn/read-string before) :results dissoc "f/1:1/when->when-not")]] @writes))
+        (is (= (dissoc old-results "f/1:1/when->when-not") (:results @(:entry store))))
+        (is (nil? @(:file store)))
+        (is (= before (slurp file)))
+        (is (str/includes? output "could not be written"))))))
+
+(deftest fresh-ignores-an-unreadable-cache-and-replaces-it-only-after-an-outcome
+  (with-old-cache
+    (fn [file]
+      (spit file "{:key")
+      (binding [*out* (java.io.StringWriter.)]
+        (let [store (open file {:make-key (key-of "s1")
+                                :fresh true})
+              m (mutant "f/1:1/when->when-not" "p1")]
+          (is (= :fresh (:mode store)))
+          (is (= [m] (:to-run (cache/plan-run store [m]))))
+          (is (empty? (:reused (cache/plan-run store [m]))))
+          (cache/finish! store {} {})
+          (is (= "{:key" (slurp file)))
+          (cache/record! store (outcome (:id m) (:place m)) {} nil)
+          (is (= {(:id m) {:outcome :failed
+                           :place "p1"}}
+                 (:results (read-cache file)))))))))
 
 (deftest old-last-run-without-test-record-is-not-compared
   (with-old-cache

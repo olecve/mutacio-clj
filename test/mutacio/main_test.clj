@@ -2380,6 +2380,124 @@
             (is (not (str/includes? out ". killed  S survived")))
             (is (str/includes? (slurp html-file) "The run stopped early: the file check failed after mutant "))))))))
 
+(defn- failed-forget-note [mutant file]
+  (str "The runner could not drop the cached outcome of mutant " mutant ", so delete " file
+       " or run with --fresh before trusting the next run."))
+
+(defn- set-forget-file! [file state]
+  (case state
+    :unreadable (spit file "{:key")
+    :missing (Files/delete (.toPath ^File file))
+    :absent (spit file (pr-str {:key {}
+                                :results {"other" {:outcome :failed
+                                                   :place "other-place"}}}))
+    (:write-failed :record-failed) nil))
+
+(defn- with-file-stop-forget [state reason f]
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (fixtures/with-target fixtures/target-tests
+        (fn []
+          (let [root (doto (io/file dir "root") .mkdirs)
+                file (io/file dir "cache.edn")
+                report-file (str (io/file dir "report.edn"))
+                html-file (str (io/file dir "report.html"))
+                options {:timeout 1000
+                         :baseline-timeout 3000}
+                _ (run-cached file fixtures/target-tests options)
+                writes (atom [])
+                looks (atom 0)
+                write-whole apply/write-whole
+                expected (atom nil)
+                [summary out] (with-redefs [apply/write-whole
+                                            (fn [path text]
+                                              (swap! writes conj path)
+                                              (if (#{:write-failed :record-failed} state)
+                                                (throw (IOException. "disk full"))
+                                                (write-whole path text)))]
+                                (run-cached file fixtures/target-tests
+                                            (merge options
+                                                   {:guard-root (str root)
+                                                    :fresh true
+                                                    :report report-file
+                                                    :html html-file
+                                                    ::mutate/handoff-functions
+                                                    {:look (fn [_]
+                                                             (when-not (and (= :record-failed state)
+                                                                            (= 1 (swap! looks inc)))
+                                                               (set-forget-file! file state)
+                                                               (reset! expected (when (.exists file) (slurp file)))
+                                                               (if (= :file-check-failed reason)
+                                                                 (throw (AssertionError. "broken file check"))
+                                                                 [["note.txt" :created]])))}})))]
+            (f {:summary summary
+                :out out
+                :file file
+                :mutant (if (= :record-failed state) "positive?/2:32/>->>=" "positive?/2:31/body->nil")
+                :stop-message (if (= :file-check-failed reason)
+                                (str "the file check failed after mutant positive?/2:31/body->nil: "
+                                     "java.lang.AssertionError: broken file check\n"
+                                     "Files may have changed. Check the working directory before running again.")
+                                (:stopped (run/files-changed-stop {:root root
+                                                                   :hashes {}}
+                                                                  {:id (if (= :record-failed state)
+                                                                         "positive?/2:32/>->>="
+                                                                         "positive?/2:31/body->nil")}
+                                                                  [["note.txt" :created]])))
+                :writes @writes
+                :saved (edn/read-string (slurp report-file))
+                :html (slurp html-file)
+                :expected @expected
+                :actual (when (.exists file) (slurp file))})))))))
+
+(deftest a-failed-forget-replaces-the-rerun-promise-in-file-stops
+  (doseq [[state expected-writes] [[:unreadable 0] [:write-failed 1]]
+          reason [:files-changed :file-check-failed]]
+    (with-file-stop-forget state reason
+      (fn [{:keys [summary out file mutant stop-message writes saved html expected actual]}]
+        (is (= reason (:stop-reason summary) (:stop-reason saved)))
+        (is (= 2 (:exit summary) (:exit saved)))
+        (is (empty? (:mutants summary)))
+        (is (= (:stopped summary) (:stopped saved)))
+        (let [warning (failed-forget-note mutant file)]
+          (is (= (str stop-message "\n" warning) (:stopped summary)))
+          (is (str/includes? out warning))
+          (is (str/includes? html (str/escape warning {\< "&lt;"
+                                                       \> "&gt;"}))))
+        (is (not (str/includes? (:stopped summary) "the next run runs it again")))
+        (is (= expected-writes (count writes)))
+        (is (= expected actual))))))
+
+(deftest a-file-stop-warns-when-recording-an-earlier-mutant-failed
+  (with-file-stop-forget :record-failed :files-changed
+    (fn [{:keys [summary out file mutant stop-message writes saved html expected actual]}]
+      (let [warning (failed-forget-note mutant file)]
+        (is (= :files-changed (:stop-reason summary) (:stop-reason saved)))
+        (is (= 2 (:exit summary) (:exit saved)))
+        (is (= ["positive?/2:31/body->nil"] (mapv :id (:mutants summary))))
+        (is (= (str stop-message "\n" warning) (:stopped summary) (:stopped saved)))
+        (is (str/includes? out warning))
+        (is (str/includes? html (str/escape warning {\< "&lt;"
+                                                     \> "&gt;"})))
+        (is (= [file] writes))
+        (is (= expected actual))))))
+
+(deftest a-file-stop-keeps-the-rerun-promise-when-there-is-nothing-to-forget
+  (doseq [state [:missing :absent]
+          reason [:files-changed :file-check-failed]]
+    (with-file-stop-forget state reason
+      (fn [{:keys [summary out writes saved html expected actual]}]
+        (let [note "The cache has no outcome of this mutant, so the next run runs it again."]
+          (is (= reason (:stop-reason summary) (:stop-reason saved)))
+          (is (= 2 (:exit summary) (:exit saved)))
+          (is (= (:stopped summary) (:stopped saved)))
+          (is (str/ends-with? (:stopped summary) note))
+          (is (str/includes? out note))
+          (is (str/includes? html note))
+          (is (not (str/includes? (:stopped summary) "could not drop")))
+          (is (empty? writes))
+          (is (= expected actual)))))))
+
 (deftest run-stops-at-mutant-whose-test-writes-into-working-directory
   (fixtures/with-temp-dir
     (fn [dir]
@@ -4141,6 +4259,80 @@
                                                   :mutate-in-child (fn [& _] (throw (ex-info "No new JVM should start." {})))}}
                                 false nil))
         (is (= [[(io/file dir "cache" "a.edn") {:id "f/1:1/if->if-not"}]] @forgotten))))))
+
+(defn- with-handoff-forget [state child-reason parent-check f]
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [file (cache/cache-file dir 'a)
+            writes (atom [])
+            summary {:stopped (str "a child stopped" (cache/stop-note child-reason false))
+                     :stop-reason child-reason}
+            options {:cache-dir (str dir)
+                     :file-check-timeout-ms 200
+                     :handoff-guard {:root (str dir)
+                                     :hashes {}}
+                     :handoff-mutant "stuck"
+                     :handoff-target 'a
+                     ::mutate/handoff-functions
+                     {:look (fn [_]
+                              (if (= :failed parent-check)
+                                (throw (AssertionError. "broken parent check"))
+                                [["note.txt" :created]]))
+                      :write-whole (fn [path _]
+                                     (swap! writes conj path)
+                                     (throw (IOException. "disk full")))}}]
+        (spit file (pr-str {:key {}
+                            :results {"stuck" {:outcome :timeout
+                                               :place "p"}}}))
+        (set-forget-file! file state)
+        (let [before (when (.exists file) (slurp file))
+              stopped (binding [*out* (StringWriter.)]
+                        (mutate/handoff-stop summary 'b options))
+              parent-message (if (= :failed parent-check)
+                               (str "The command's file check failed after the handoff of mutant stuck: "
+                                    "java.lang.AssertionError: broken parent check\n"
+                                    "Files may have changed. Check the working directory before running again.")
+                               (if (= :stuck child-reason)
+                                 (:stopped (run/files-changed-stop (:handoff-guard options)
+                                                                   {:id "stuck"
+                                                                    :stuck? true}
+                                                                   [["note.txt" :created]]))
+                                 (str "The command's own file check then found changed files in "
+                                      (guard/folder-name dir)
+                                      ", and the runner did not undo them:\n  created note.txt")))]
+          (f {:stopped stopped
+              :file file
+              :expected-stop (if (= :stuck child-reason)
+                               parent-message
+                               (str (:stopped summary) "\n" parent-message))
+              :writes @writes
+              :before before
+              :after (when (.exists file) (slurp file))}))))))
+
+(deftest a-handoff-reports-a-failed-forget-and-keeps-the-childs-message
+  (doseq [[state expected-writes] [[:unreadable 0] [:write-failed 1]]
+          [child-reason parent-check expected-reason] [[:stuck :changed :files-changed]
+                                                       [:stuck :failed :file-check-failed]
+                                                       [:files-changed :changed :files-changed]
+                                                       [:files-changed :failed :files-changed]
+                                                       [:file-check-failed :changed :file-check-failed]
+                                                       [:file-check-failed :failed :file-check-failed]]]
+    (with-handoff-forget state child-reason parent-check
+      (fn [{:keys [stopped file expected-stop writes before after]}]
+        (is (= 2 (:exit stopped)))
+        (is (= expected-reason (:stop-reason stopped)))
+        (is (= (str expected-stop "\n" (failed-forget-note "stuck" file)) (:stopped stopped)))
+        (is (= expected-writes (count writes)))
+        (is (= before after))))))
+
+(deftest a-handoff-keeps-its-stop-message-when-there-is-nothing-to-forget
+  (doseq [state [:missing :absent]]
+    (with-handoff-forget state :stuck :changed
+      (fn [{:keys [stopped expected-stop writes before after]}]
+        (is (= :files-changed (:stop-reason stopped)))
+        (is (= expected-stop (:stopped stopped)))
+        (is (empty? writes))
+        (is (= before after))))))
 
 ;; The child's guard can see a file that the stuck thread of the command's JVM wrote.
 (deftest a-child-file-change-stop-still-checks-the-command-guard
