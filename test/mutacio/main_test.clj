@@ -2425,14 +2425,17 @@
     (fn []
       (doseq [captured? [true false]]
         (let [look (if captured? (constantly nil) guard/look)
+              checked-look (when captured? (run/checked-look))
               stop (if captured? (constantly nil) run/files-changed-stop)
               received (atom nil)]
           (with-redefs [run/run-all (fn [context _] (reset! received context) {:results []})]
             (run-target (cond-> {:timeout 1000
                                  :baseline-timeout 1000}
                           captured? (assoc ::mutate/handoff-functions {:look look
+                                                                       :checked-look checked-look
                                                                        :files-changed-stop stop}))))
           (is (identical? look (:look @received)))
+          (is (identical? checked-look (:checked-look @received)))
           (is (identical? stop (:files-changed-stop @received))))))))
 
 (def ^:private logging-source (fixtures/target-of "logs-result"))
@@ -4172,6 +4175,151 @@
                  (:stopped summary)))
           (is (= [[(io/file dir "cache" "a.edn") {:id "f/1:1/if->if-not"}]] @forgotten)))))))
 
+(deftest a-command-file-check-failure-after-a-child-forgets-and-writes-the-report
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [cache-dir (str (io/file dir "cache"))
+            cache-file (cache/cache-file cache-dir 'a)
+            path (str (io/file dir "run.edn"))
+            mutant "f/1:1/if->if-not"
+            kept {:outcome :failed
+                  :place "other-place"}
+            looks (atom 0)
+            children (atom [])
+            child {:target 'a
+                   :totals (totals-of 0 0 0)
+                   :mutants []
+                   :unfinished-ms 17
+                   :restore-error "child restore failed"
+                   :unreached [{:def "later"
+                                :mutants 1}]
+                   :exit 0}]
+        (fixtures/write! dir "cache/a.edn"
+                         (pr-str {:key {:sources "source"}
+                                  :results {mutant {:outcome :timeout
+                                                    :place "handoff-place"}
+                                            "other" kept}}))
+        (with-out-str
+          (is (= 2 (mutate/mutate-in-children {} '[a b] '[a-test]
+                                              {:cache-dir cache-dir
+                                               :report path
+                                               :handoff-guard :guard
+                                               :handoff-mutant mutant
+                                               :file-check-timeout-ms 200
+                                               ::mutate/handoff-functions
+                                               {:checked-look (run/checked-look)
+                                                :look (fn [g]
+                                                        (is (= :guard g))
+                                                        (when (= 2 (swap! looks inc))
+                                                          (throw (AssertionError. "git check broke"))))
+                                                :mutate-in-child (fn [_ target & _]
+                                                                   (swap! children conj target)
+                                                                   child)}}))))
+        (let [summary (-> path slurp edn/read-string :targets first)]
+          (is (= :file-check-failed (:stop-reason summary)))
+          (is (= 2 (:exit summary)))
+          (is (= (dissoc child :exit) (select-keys summary (keys (dissoc child :exit)))))
+          (is (= (str "The command's file check failed after the handoff of mutant " mutant
+                      ": java.lang.AssertionError: git check broke"
+                      "\nFiles may have changed. Check the working directory before running again.")
+                 (:stopped summary))))
+        (is (= 2 (:exit (edn/read-string (slurp path)))))
+        (is (= {"other" kept} (:results (edn/read-string (slurp cache-file)))))
+        (is (= '[a] @children))
+        (is (= 2 @looks))))))
+
+(deftest a-command-file-check-failure-keeps-the-child-file-stop
+  (doseq [reason [:files-changed :file-check-failed]]
+    (let [child {:stopped "child's file check stopped at its own mutant"
+                 :stop-reason reason
+                 :stuck-mutant "child-mutant"
+                 :restore-error "restore failed"
+                 :unfinished-ms 17
+                 :unreached [{:def "later"
+                              :mutants 1}]
+                 :exit 2}
+          summary (mutate/handoff-stop child 'a
+                                       {:handoff-guard :guard
+                                        :handoff-mutant "parent-mutant"
+                                        :file-check-timeout-ms 200
+                                        ::mutate/handoff-functions
+                                        {:look (fn [_] (throw (Exception. "check broke")))}})]
+      (is (= (dissoc child :stopped) (dissoc summary :stopped)))
+      (is (= (str (:stopped child)
+                  "\nThe command's file check failed after the handoff of mutant parent-mutant: "
+                  "java.lang.Exception: check broke"
+                  "\nFiles may have changed. Check the working directory before running again.")
+             (:stopped summary)))
+      (is (true? (::mutate/guard-stop (meta summary)))))))
+
+(deftest a-command-file-check-interrupt-or-cancellation-propagates-without-forgetting
+  (doseq [[failure interrupted?] [[(InterruptedException. "interrupted") true]
+                                  [(ex-info "wrapped" {} (InterruptedException.)) true]
+                                  [(java.util.concurrent.CancellationException.) false]]]
+    (let [forgotten (atom [])
+          incoming-interrupt? (Thread/interrupted)]
+      (try
+        (let [thrown (try
+                       (mutate/handoff-stop {} 'a
+                                            {:cache-dir "unused-cache"
+                                             :handoff-guard :guard
+                                             :handoff-mutant "parent-mutant"
+                                             :file-check-timeout-ms 200
+                                             ::mutate/handoff-functions
+                                             {:look (fn [_] (throw failure))
+                                              :forget! #(swap! forgotten conj [%1 %2])}})
+                       (catch Throwable e e))
+              observed-interrupt? (Thread/interrupted)]
+          (is (identical? failure thrown))
+          (is (= interrupted? observed-interrupt?)))
+        (is (empty? @forgotten))
+        (finally
+          (Thread/interrupted)
+          (when incoming-interrupt? (.interrupt (Thread/currentThread))))))))
+
+(deftest a-handoff-check-bounds-failure-inspection
+  (let [inspectors (atom [])
+        make-thread (var-get #'run/file-check-thread)
+        checked-look (partial run/checked-look
+                              (fn [work]
+                                (let [thread (make-thread work)]
+                                  (swap! inspectors conj thread)
+                                  thread))
+                              (var-get #'run/await-file-check!))]
+    (try
+      (let [summary (mutate/handoff-stop {} 'a
+                                         {:handoff-guard :guard
+                                          :handoff-mutant "parent-mutant"
+                                          :file-check-timeout-ms 0
+                                          ::mutate/handoff-functions
+                                          {:look (fn [_] (throw (RuntimeException. "outside the inspection allowance")))
+                                           :checked-look checked-look}})]
+        (is (= :file-check-failed (:stop-reason summary)))
+        (is (= (str "The command's file check failed after the handoff of mutant parent-mutant: java.lang.RuntimeException"
+                    "\nFiles may have changed. Check the working directory before running again.")
+               (:stopped summary)))
+        (is (= 1 (count @inspectors))))
+      (finally
+        (doseq [^Thread thread @inspectors]
+          (.join thread 1000)
+          (is (not (.isAlive thread))))))))
+
+(deftest a-handoff-uses-the-captured-protected-check
+  (let [checked-look (run/checked-look)
+        calls (atom [])]
+    (with-redefs [run/checked-look (fn [& _] (throw (AssertionError. "redefined protected check")))]
+      (let [summary (mutate/handoff-stop {} 'a
+                                         {:handoff-guard :guard
+                                          :handoff-mutant "parent-mutant"
+                                          :file-check-timeout-ms 200
+                                          ::mutate/handoff-functions
+                                          {:checked-look checked-look
+                                           :look (fn [g]
+                                                   (swap! calls conj g)
+                                                   (throw (Exception. "check broke")))}})]
+        (is (= :file-check-failed (:stop-reason summary)))
+        (is (= [:guard] @calls))))))
+
 (deftest the-command-guard-findings-name-the-files-but-no-mutant
   (fixtures/with-temp-dir
     (fn [dir]
@@ -4471,6 +4619,10 @@
       (is (= '[b c d] (mapv first children)))
       (doseq [[_ options] children]
         (is (identical? guard/look (get-in options [::mutate/handoff-functions :look])))
+        (let [checked-look (get-in options [::mutate/handoff-functions :checked-look])]
+          (is (fn? checked-look))
+          (with-redefs [run/checked-look (fn [& _] (throw (AssertionError. "redefined protected check")))]
+            (is (= {:changed [:changed]} (checked-look (constantly [:changed]) :guard {})))))
         (is (identical? run/files-changed-stop (get-in options [::mutate/handoff-functions :files-changed-stop])))
         (is (identical? mutate/guard-findings (get-in options [::mutate/handoff-functions :guard-findings])))))))
 

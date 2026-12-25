@@ -3615,6 +3615,60 @@
                 (is (= [[:forget mutant]] @callbacks))
                 (is (zero? @replacements))))))))))
 
+(deftest a-captured-file-check-keeps-its-thread-constructor-and-wait
+  (with-file-check-threads
+    (fn [_]
+      (let [make-thread (var-get #'run/file-check-thread)
+            await-check! (var-get #'run/await-file-check!)
+            calls (atom [])
+            check (with-redefs-fn {#'run/file-check-thread (fn [work]
+                                                             (swap! calls conj :thread)
+                                                             (make-thread work))
+                                   #'run/await-file-check! (fn [done deadline]
+                                                             (swap! calls conj :wait)
+                                                             (await-check! done deadline))}
+                    #(run/checked-look))
+            failure (Exception. "check broke")
+            look (fn [g] (is (= ::guard g)) (throw failure))
+            broken (fn [& _] (throw (AssertionError. "a redefined inspection function ran")))]
+        (with-redefs-fn {#'run/file-check-thread broken
+                         #'run/await-file-check! broken
+                         #'run/checked-look broken}
+          (fn []
+            (let [result (check look ::guard {:file-check-timeout-ms 200})]
+              (is (identical? failure (:failure result)))
+              (is (= "java.lang.Exception: check broke" (:description result))))))
+        (is (= [:thread :wait] @calls))))))
+
+(deftest a-batch-uses-the-captured-protected-check
+  (doseq [[supplied? expected-check] [[true :supplied] [false :fallback]]]
+    (let [check (run/checked-look)
+          checked-look run/checked-look
+          checks (atom [])
+          forgotten (atom [])
+          looked (atom [])
+          broken (fn [& _] (throw (AssertionError. "a redefined check ran")))]
+      (with-redefs [run/checked-look (fn [make-thread await-check! look guard context]
+                                       (swap! checks conj :fallback)
+                                       (checked-look make-thread await-check! look guard context))
+                    run/run-mutant (fn [_ mutant]
+                                     (alter-var-root #'run/checked-look (constantly broken))
+                                     (assoc mutant :outcome :passed :ms 7))]
+        (let [stop (run/run-batch (cond-> {:guard ::guard
+                                           :look (fn [g] (swap! looked conj g) (throw (Exception. "check broke")))
+                                           :file-check-timeout-ms 200
+                                           :on-forget #(swap! forgotten conj %)}
+                                    supplied? (assoc :checked-look (fn [look guard context]
+                                                                     (swap! checks conj :supplied)
+                                                                     (check look guard context))))
+                                  [{:id "one"} {:id "two"}])]
+          (is (= :file-check-failed (:stop-reason stop)))
+          (is (str/includes? (:stopped stop) "java.lang.Exception: check broke"))
+          (is (= [{:id "one"}] @forgotten))
+          (is (= [::guard] @looked))
+          (is (= [expected-check] @checks))
+          (is (= [{:id "two"}] (:unreached stop))))))))
+
 (deftest a-huge-file-check-allowance-keeps-an-immediate-description
   (with-file-check-threads
     (fn [threads]
