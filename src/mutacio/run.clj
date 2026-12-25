@@ -1392,13 +1392,17 @@
   (loop [cause failure
          seen []
          cancelled? false]
-    (if (and cause (< (count seen) 100) (not-any? #(identical? cause %) seen))
+    (if (and cause (not-any? #(identical? cause %) seen))
       (if (or (instance? InterruptedException cause)
               (instance? java.nio.channels.ClosedByInterruptException cause))
         :interrupted
-        (let [cancelled? (or cancelled? (instance? java.util.concurrent.CancellationException cause))
-              next-cause (try (ex-cause cause) (catch Throwable _ nil))]
-          (recur next-cause (conj seen cause) cancelled?)))
+        (let [seen (conj seen cause)
+              cancelled? (or cancelled? (instance? java.util.concurrent.CancellationException cause))]
+          ; a cause accessor that throws goes on with what it threw, so an interrupt or a cancel from it still counts
+          (recur (when (<= (count seen) 100)
+                   (try (ex-cause cause) (catch Throwable e e)))
+                 seen
+                 cancelled?)))
       (when cancelled? :cancelled))))
 
 (defn- propagate-file-check-cancellation! [failure]

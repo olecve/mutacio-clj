@@ -3560,8 +3560,9 @@
 (deftest a-file-check-cause-with-a-throwing-hash-code-does-not-hide-an-interrupt
   (doseq [failure [(proxy [RuntimeException] ["wrapper" (InterruptedException. "interrupted")]
                      (hashCode [] (throw (AssertionError. "hashCode called"))))
-                   (proxy [InterruptedException] ["interrupted"]
-                     (hashCode [] (throw (AssertionError. "hashCode called"))))]]
+                   (RuntimeException. "wrapper"
+                                      (proxy [InterruptedException] ["interrupted"]
+                                        (hashCode [] (throw (AssertionError. "hashCode called")))))]]
     (let [result (failed-file-check failure {})]
       (is (true? (identical? failure (:thrown result))))
       (is (true? (:interrupted? result)))
@@ -3581,6 +3582,26 @@
         (is (= [[:forget {:id "one"
                           :def "f"}]] (:callbacks result)))
         (is (false? (:interrupted? result)))))))
+
+(deftest a-file-check-interrupt-or-cancel-after-100-wrappers-propagates
+  (doseq [[cancellation interrupted?] [[(InterruptedException. "interrupted") true]
+                                       [(java.util.concurrent.CancellationException. "cancelled") false]]]
+    (let [failure (reduce (fn [cause _] (RuntimeException. "wrapper" cause)) cancellation (range 100))
+          result (failed-file-check failure {})]
+      (is (identical? failure (:thrown result)))
+      (is (= interrupted? (:interrupted? result)))
+      (is (empty? (:callbacks result))))))
+
+(deftest a-cause-accessor-that-throws-an-interrupt-or-cancel-propagates-the-failure
+  (doseq [[thrown interrupted?] [[(InterruptedException. "interrupted") true]
+                                 [(java.nio.channels.ClosedByInterruptException.) true]
+                                 [(java.util.concurrent.CancellationException. "cancelled") false]]]
+    (let [failure (proxy [RuntimeException] ["ordinary failure"]
+                    (getCause [] (throw thrown)))
+          result (failed-file-check failure {})]
+      (is (identical? failure (:thrown result)))
+      (is (= interrupted? (:interrupted? result)))
+      (is (empty? (:callbacks result))))))
 
 (deftest a-file-check-cancellation-with-a-throwing-cause-still-propagates
   (let [failure (proxy [java.util.concurrent.CancellationException] ["cancelled"]
