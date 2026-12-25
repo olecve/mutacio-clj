@@ -1388,24 +1388,38 @@
                  (when restore-error
                    (str "\nAlso, restoring " (:def result) " failed, so the namespace stays mutated: " restore-error)))})
 
-(defn- propagate-file-check-cancellation! [failure]
+(defn- file-check-cancellation [failure]
   (loop [cause failure
-         seen #{}
+         seen []
          cancelled? false]
-    (if (and cause (not (contains? seen cause)))
+    (if (and cause (< (count seen) 100) (not-any? #(identical? cause %) seen))
       (if (or (instance? InterruptedException cause)
               (instance? java.nio.channels.ClosedByInterruptException cause))
-        (do (.interrupt (Thread/currentThread))
-            (throw failure))
-        (recur (ex-cause cause) (conj seen cause)
-               (or cancelled? (instance? java.util.concurrent.CancellationException cause))))
-      (when cancelled?
-        (throw failure)))))
+        :interrupted
+        (let [cancelled? (or cancelled? (instance? java.util.concurrent.CancellationException cause))
+              next-cause (try (ex-cause cause) (catch Throwable _ nil))]
+          (recur next-cause (conj seen cause) cancelled?)))
+      (when cancelled? :cancelled))))
+
+(defn- propagate-file-check-cancellation! [failure]
+  (when-let [cancellation (file-check-cancellation failure)]
+    (when (= :interrupted cancellation)
+      (.interrupt (Thread/currentThread)))
+    (throw failure)))
 
 (defn- file-check-failure-description [^Throwable failure]
-  (let [message (try (.getMessage failure) (catch Throwable _ nil))
-        description (str (.getName (class failure)) (when message (str ": " message)))]
-    (subs description 0 (min 500 (count description)))))
+  (let [message (try
+                  (.getMessage failure)
+                  (catch Throwable e
+                    (when (= :interrupted (file-check-cancellation e))
+                      (.interrupt (Thread/currentThread))
+                      (throw failure))
+                    nil))
+        description (str (.getName (class failure)) (when message (str ": " message)))
+        end (min 500 (count description))]
+    (subs description 0 (if (and (= 500 end) (Character/isHighSurrogate (.charAt description 499)))
+                          499
+                          end))))
 
 (defn run-batch
   "Run each mutant of `batch`, the mutants of one definition, in turn, and stop at the first whose tests keep looping, whose restore fails, or that changes a file.

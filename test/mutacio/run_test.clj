@@ -3447,79 +3447,73 @@
       (is (empty? (:unreached result))))))
 
 (defn- failed-file-check [failure result-details]
-  (let [callbacks (atom [])]
-    (with-redefs [run/run-mutant (fn [_ m] (merge m {:outcome :passed
-                                                     :ms 11}
-                                                  result-details))]
-      (assoc (try
-               {:stop (run/run-batch {:guard ::guard
-                                      :look (fn [_] (throw failure))
-                                      :on-result #(swap! callbacks conj [:result %])
-                                      :on-forget #(swap! callbacks conj [:forget %])}
-                                     [{:id "one"
-                                       :def "f"}
-                                      {:id "two"
-                                       :def "f"}])}
-               (catch Throwable e {:thrown e}))
-             :callbacks @callbacks
-             :interrupted? (.isInterrupted (Thread/currentThread))))))
+  (let [incoming-interrupt? (Thread/interrupted)
+        callbacks (atom [])]
+    (try
+      (with-redefs [run/run-mutant (fn [_ m] (merge m {:outcome :passed
+                                                       :ms 11}
+                                                    result-details))]
+        (assoc (try
+                 {:stop (run/run-batch {:guard ::guard
+                                        :look (fn [_] (throw failure))
+                                        :on-result #(swap! callbacks conj [:result %])
+                                        :on-forget #(swap! callbacks conj [:forget %])}
+                                       [{:id "one"
+                                         :def "f"}
+                                        {:id "two"
+                                         :def "f"}])}
+                 (catch Throwable e {:thrown e}))
+               :callbacks @callbacks
+               :interrupted? (.isInterrupted (Thread/currentThread))))
+      (finally
+        (Thread/interrupted)
+        (when incoming-interrupt?
+          (.interrupt (Thread/currentThread)))))))
 
 (deftest a-file-check-interrupt-or-cancel-propagates
   (doseq [[failure interrupted?] [[(InterruptedException. "interrupted") true]
                                   [(java.nio.channels.ClosedByInterruptException.) true]
                                   [(java.util.concurrent.CancellationException. "cancelled") false]]]
-    (try
-      (let [result (failed-file-check failure {})]
-        (is (identical? failure (:thrown result)))
-        (is (= interrupted? (:interrupted? result)))
-        (is (empty? (:callbacks result))))
-      (finally (Thread/interrupted)))))
+    (let [result (failed-file-check failure {})]
+      (is (identical? failure (:thrown result)))
+      (is (= interrupted? (:interrupted? result)))
+      (is (empty? (:callbacks result))))))
 
 (deftest a-wrapped-file-check-interrupt-propagates-and-restores-the-flag
-  (let [failure (java.util.concurrent.ExecutionException. (InterruptedException. "interrupted"))]
-    (try
-      (let [result (failed-file-check failure {})]
-        (is (identical? failure (:thrown result)))
-        (is (true? (:interrupted? result)))
-        (is (empty? (:callbacks result))))
-      (finally (Thread/interrupted)))))
+  (let [failure (java.util.concurrent.ExecutionException. (InterruptedException. "interrupted"))
+        result (failed-file-check failure {})]
+    (is (identical? failure (:thrown result)))
+    (is (true? (:interrupted? result)))
+    (is (empty? (:callbacks result)))))
 
 (deftest a-wrapped-file-check-cancellation-propagates-without-setting-the-flag
-  (let [failure (ex-info "wrapped cancellation" {} (java.util.concurrent.CancellationException. "cancelled"))]
-    (try
-      (let [result (failed-file-check failure {})]
-        (is (identical? failure (:thrown result)))
-        (is (false? (:interrupted? result)))
-        (is (empty? (:callbacks result))))
-      (finally (Thread/interrupted)))))
+  (let [failure (ex-info "wrapped cancellation" {} (java.util.concurrent.CancellationException. "cancelled"))
+        result (failed-file-check failure {})]
+    (is (identical? failure (:thrown result)))
+    (is (false? (:interrupted? result)))
+    (is (empty? (:callbacks result)))))
 
 (deftest a-file-check-interrupt-propagates-through-two-wrappers
-  (let [failure (RuntimeException. "outer" (ex-info "inner" {} (InterruptedException. "interrupted")))]
-    (try
-      (let [result (failed-file-check failure {})]
-        (is (identical? failure (:thrown result)))
-        (is (true? (:interrupted? result)))
-        (is (empty? (:callbacks result))))
-      (finally (Thread/interrupted)))))
+  (let [failure (RuntimeException. "outer" (ex-info "inner" {} (InterruptedException. "interrupted")))
+        result (failed-file-check failure {})]
+    (is (identical? failure (:thrown result)))
+    (is (true? (:interrupted? result)))
+    (is (empty? (:callbacks result)))))
 
 (deftest a-wrapped-closed-by-interrupt-file-check-restores-the-flag
-  (let [failure (RuntimeException. "outer" (java.nio.channels.ClosedByInterruptException.))]
-    (try
-      (let [result (failed-file-check failure {})]
-        (is (identical? failure (:thrown result)))
-        (is (true? (:interrupted? result)))
-        (is (empty? (:callbacks result))))
-      (finally (Thread/interrupted)))))
+  (let [failure (RuntimeException. "outer" (java.nio.channels.ClosedByInterruptException.))
+        result (failed-file-check failure {})]
+    (is (identical? failure (:thrown result)))
+    (is (true? (:interrupted? result)))
+    (is (empty? (:callbacks result)))))
 
 (deftest a-cancellation-with-an-interrupt-cause-restores-the-flag
   (let [failure (doto (java.util.concurrent.CancellationException. "cancelled")
-                  (.initCause (InterruptedException. "interrupted")))]
-    (try
-      (let [result (failed-file-check failure {})]
-        (is (identical? failure (:thrown result)))
-        (is (true? (:interrupted? result)))
-        (is (empty? (:callbacks result))))
-      (finally (Thread/interrupted)))))
+                  (.initCause (InterruptedException. "interrupted")))
+        result (failed-file-check failure {})]
+    (is (identical? failure (:thrown result)))
+    (is (true? (:interrupted? result)))
+    (is (empty? (:callbacks result)))))
 
 (deftest a-file-check-with-an-ordinary-wrapped-failure-still-stops
   (let [result (failed-file-check (RuntimeException. "outer failure" (Exception. "inner failure")) {})]
@@ -3545,20 +3539,113 @@
                     (doto (java.util.concurrent.CancellationException. "cancelled") (.initCause inner))
                     (RuntimeException. "outer failure" inner))]
       (reset! outer failure)
-      (try
-        (let [result (failed-file-check failure {})]
-          (is (= cancel? (identical? failure (:thrown result))))
-          (is (= stop-reason (get-in result [:stop :stop-reason])))
-          (is (= callbacks (:callbacks result)))
-          (is (= 1 @visits))
-          (is (false? (:interrupted? result))))
-        (finally (Thread/interrupted))))))
+      (let [result (failed-file-check failure {})]
+        (is (= cancel? (identical? failure (:thrown result))))
+        (is (= stop-reason (get-in result [:stop :stop-reason])))
+        (is (= callbacks (:callbacks result)))
+        (is (= 1 @visits))
+        (is (false? (:interrupted? result)))))))
+
+(deftest equal-file-check-wrappers-do-not-hide-an-interrupt
+  (let [wrap (fn [cause]
+               (proxy [RuntimeException] ["equal wrapper" cause]
+                 (equals [_] true)
+                 (hashCode [] 0)))
+        failure (wrap (wrap (InterruptedException. "interrupted")))
+        result (failed-file-check failure {})]
+    (is (true? (identical? failure (:thrown result))))
+    (is (true? (:interrupted? result)))
+    (is (empty? (:callbacks result)))))
+
+(deftest a-file-check-cause-with-a-throwing-hash-code-does-not-hide-an-interrupt
+  (doseq [failure [(proxy [RuntimeException] ["wrapper" (InterruptedException. "interrupted")]
+                     (hashCode [] (throw (AssertionError. "hashCode called"))))
+                   (proxy [InterruptedException] ["interrupted"]
+                     (hashCode [] (throw (AssertionError. "hashCode called"))))]]
+    (let [result (failed-file-check failure {})]
+      (is (true? (identical? failure (:thrown result))))
+      (is (true? (:interrupted? result)))
+      (is (empty? (:callbacks result))))))
+
+(deftest a-file-check-with-fresh-causes-stops-after-100-causes
+  (let [visits (atom 0)]
+    (letfn [(fresh-cause []
+              (proxy [RuntimeException] ["fresh cause"]
+                (getCause []
+                  (when (> (swap! visits inc) 110)
+                    (throw (AssertionError. "cause walk was not bounded")))
+                  (fresh-cause))))]
+      (let [result (failed-file-check (fresh-cause) {})]
+        (is (= :file-check-failed (get-in result [:stop :stop-reason])))
+        (is (= 100 @visits))
+        (is (= [[:forget {:id "one"
+                          :def "f"}]] (:callbacks result)))
+        (is (false? (:interrupted? result)))))))
+
+(deftest a-file-check-cancellation-with-a-throwing-cause-still-propagates
+  (let [failure (proxy [java.util.concurrent.CancellationException] ["cancelled"]
+                  (getCause [] (throw (Exception. "cause broke"))))
+        result (failed-file-check failure {})]
+    (is (true? (identical? failure (:thrown result))))
+    (is (false? (:interrupted? result)))
+    (is (empty? (:callbacks result)))))
+
+(deftest an-ordinary-file-check-failure-with-a-throwing-cause-forgets-and-stops
+  (let [failure (proxy [RuntimeException] ["ordinary failure"]
+                  (getCause [] (throw (Exception. "cause broke"))))
+        result (failed-file-check failure {})]
+    (is (= :file-check-failed (get-in result [:stop :stop-reason])))
+    (is (str/includes? (get-in result [:stop :stopped] "") "ordinary failure"))
+    (is (= [[:forget {:id "one"
+                      :def "f"}]] (:callbacks result)))
+    (is (false? (:interrupted? result)))))
+
+(deftest a-file-check-message-that-throws-an-interrupt-propagates-the-original-failure
+  (doseq [message-failure [(InterruptedException. "message interrupted")
+                           (RuntimeException. "wrapped" (InterruptedException. "message interrupted"))]]
+    (let [failure (proxy [RuntimeException] []
+                    (getMessage [] (throw message-failure)))
+          result (failed-file-check failure {})]
+      (is (true? (identical? failure (:thrown result))))
+      (is (true? (:interrupted? result))))))
+
+(deftest a-file-check-description-does-not-split-an-emoji-at-the-cutoff
+  (let [prefix (str "java.lang.RuntimeException: "
+                    (apply str (repeat (- 499 (count "java.lang.RuntimeException: ")) "x")))
+        failure (RuntimeException. (str (subs prefix (count "java.lang.RuntimeException: ")) "😀"))
+        {:keys [stop interrupted?]} (failed-file-check failure {})
+        stopped (:stopped stop "")]
+    (is (= :file-check-failed (:stop-reason stop)))
+    (is (= (str "the file check failed after mutant one: " prefix
+                "\nFiles may have changed. Check the working directory before running again.")
+           stopped))
+    (is (= stopped (String. (.getBytes stopped java.nio.charset.StandardCharsets/UTF_8)
+                            java.nio.charset.StandardCharsets/UTF_8)))
+    (is (false? interrupted?))))
+
+(deftest failed-file-check-isolates-and-restores-an-incoming-interrupt
+  (let [incoming-interrupt? (Thread/interrupted)]
+    (try
+      (doseq [interrupted? [false true]
+              failure [(RuntimeException. "ordinary failure")
+                       (InterruptedException. "interrupted")]]
+        (when interrupted?
+          (.interrupt (Thread/currentThread)))
+        (let [result (failed-file-check failure {})
+              restored-interrupt? (Thread/interrupted)]
+          (is (= (instance? InterruptedException failure) (:interrupted? result)))
+          (is (= interrupted? restored-interrupt?))))
+      (finally
+        (Thread/interrupted)
+        (when incoming-interrupt?
+          (.interrupt (Thread/currentThread)))))))
 
 (deftest an-unprintable-file-check-failure-still-gives-a-bounded-stop
   (let [message (apply str (repeat 1000 "x"))
         failure (ex-info message {:x (lazy-seq (throw (Exception. "boom")))})
-        {:keys [stop callbacks]} (failed-file-check failure {})
+        {:keys [stop callbacks interrupted?]} (failed-file-check failure {})
         stopped (:stopped stop "")]
+    (is (false? interrupted?))
     (is (= :file-check-failed (:stop-reason stop)))
     (is (= (str "the file check failed after mutant one: clojure.lang.ExceptionInfo: "
                 (apply str (repeat (- 500 (count "clojure.lang.ExceptionInfo: ")) "x"))
@@ -3569,18 +3656,22 @@
                       :def "f"}]] callbacks))))
 
 (deftest a-file-check-failure-whose-message-throws-falls-back-to-its-class
-  (let [failure (proxy [RuntimeException] []
-                  (getMessage [] (throw (Exception. "message broke"))))
-        {:keys [stop callbacks]} (failed-file-check failure {})]
-    (is (= :file-check-failed (:stop-reason stop)))
-    (is (= (str "the file check failed after mutant one: " (.getName (class failure))
-                "\nFiles may have changed. Check the working directory before running again.")
-           (:stopped stop)))
-    (is (= [[:forget {:id "one"
-                      :def "f"}]] callbacks))))
+  (doseq [message-failure [(Exception. "message broke")
+                           (java.util.concurrent.CancellationException. "message cancelled")]]
+    (let [failure (proxy [RuntimeException] []
+                    (getMessage [] (throw message-failure)))
+          {:keys [stop callbacks interrupted?]} (failed-file-check failure {})]
+      (is (false? interrupted?))
+      (is (= :file-check-failed (:stop-reason stop)))
+      (is (= (str "the file check failed after mutant one: " (.getName (class failure))
+                  "\nFiles may have changed. Check the working directory before running again.")
+             (:stopped stop)))
+      (is (= [[:forget {:id "one"
+                        :def "f"}]] callbacks)))))
 
 (deftest a-failed-file-check-keeps-a-restore-failure-and-its-warning
-  (let [{:keys [stop callbacks]} (failed-file-check (Exception. "file check broke") {:restore-error "restore broke"})]
+  (let [{:keys [stop callbacks interrupted?]} (failed-file-check (Exception. "file check broke") {:restore-error "restore broke"})]
+    (is (false? interrupted?))
     (is (= :file-check-failed (:stop-reason stop)))
     (is (= "restore broke" (:restore-error stop)))
     (is (str/includes? (:stopped stop) "java.lang.Exception: file check broke"))
