@@ -56,7 +56,7 @@
 
 (defn prepare-source
   "Read the scope and cache of `source`, and decide whether its target needs a baseline."
-  [file source {:keys [defs since cache fresh iterate]}]
+  [file source {:keys [defs since cache fresh baseline-command iterate]}]
   (let [started (System/nanoTime)
         lines (when since (git/lines-since file since))
         {:keys [selected ignored unused-markers]
@@ -74,6 +74,7 @@
                                                         cache/with-ids
                                                         (into {} (map (juxt :place :id))))
                                   :fresh fresh
+                                  :baseline-command baseline-command
                                   :iterate iterate))
         plan (cache/plan-run store selected)
         to-run (:to-run plan)
@@ -661,7 +662,7 @@
   [[mutate]] supplies `prepared` scope and cache data and a `baseline-result` shared by the
   targets, and `more-mutants?` says whether a later target has mutants left to run. A direct
   call prepares its own scope and runs a baseline when needed."
-  [target file source test-nss {:keys [defs since timeout all-tests cache fresh iterate prepared
+  [target file source test-nss {:keys [defs since timeout all-tests cache fresh baseline-command iterate prepared
                                        baseline-result more-mutants? defer-output? load-ms test-load-ms setup-ms]
                                 :as options}]
   (let [started (Instant/now)
@@ -673,6 +674,7 @@
                                                   :since since
                                                   :cache cache
                                                   :fresh fresh
+                                                  :baseline-command baseline-command
                                                   :iterate iterate}))
         _ (when-not prepared (some-> message println))
         {:keys [ms covered note]
@@ -1303,11 +1305,16 @@
 (defn resume-target
   "Run `target` in children until it finishes, stops for another reason, or reaches [[max-target-restarts]].
 
-  Start from `summary` when this JVM already ran the target. Each replacement reuses the cache,
-  also after `--fresh`. The last child supplies outcomes; earlier attempts keep their times. `:prior-jvms` in
+  Start from `summary` when this JVM already ran the target. Keep `:fresh` and `:baseline-command`
+  for each replacement. [[cache/open!]] reuses outcomes only when the entry it reads has the same
+  command UUID and cache key. Without `:fresh`, cache reuse follows the usual rules.
+  The last child supplies outcomes; earlier attempts keep their times. `:prior-jvms` in
   `options` keeps shared setup already done for a target handed off before its mutations began."
   [jvm target test-nss options one-target? summary]
-  (let [mutate-in-child (get-in options [::handoff-functions :mutate-in-child] mutate-in-child)
+  (let [options (cond-> options
+                  (and (:fresh options) (nil? (:baseline-command options)))
+                  (assoc :baseline-command (str (java.util.UUID/randomUUID))))
+        mutate-in-child (get-in options [::handoff-functions :mutate-in-child] mutate-in-child)
         handoff-stop (get-in options [::handoff-functions :handoff-stop] handoff-stop)
         handoff-ms (atom 0)
         check-handoff (fn [summary]
@@ -1335,7 +1342,7 @@
             (println (str "The mutant at " (:stuck-mutant summary) " is stuck. Its loop counts as caught."
                           " Going on in a new JVM with "
                           (counted (->> summary :unreached (map :mutants) (reduce + 0)) "mutant") " left."))
-            (recur (update (mutate-in-child jvm target test-nss (dissoc options :fresh) one-target?) :jvms (fn [entries] (mapv #(assoc % :start :stuck-mutant) entries)))
+            (recur (update (mutate-in-child jvm target test-nss options one-target?) :jvms (fn [entries] (mapv #(assoc % :start :stuck-mutant) entries)))
                    (conj restarts (:stuck-mutant summary))
                    jvms
                    (report/merge-run-times earlier summary)))
@@ -1693,14 +1700,16 @@
 (defn command-jvm
   "Read the private child handoff and command settings from JVM properties."
   []
-  {:until-exit? true
-   :folder-lock (some-> (System/getProperty "mutacio.folder-lock") edn/read-string)
-   :core-paths (some-> (System/getProperty "mutacio.core-paths") edn/read-string)
-   :run-outputs (some-> (System/getProperty "mutacio.run-outputs") edn/read-string)
-   :in-child? (Boolean/getBoolean "mutacio.child")
-   :tests-selected? (Boolean/getBoolean "mutacio.tests-selected")
-   :baseline-command (System/getProperty "mutacio.baseline-command")
-   :baseline-targets (some-> (System/getProperty "mutacio.baseline-targets") edn/read-string)})
+  (let [folder-lock (some-> (System/getProperty "mutacio.folder-lock") edn/read-string)]
+    {:until-exit? true
+     :folder-lock folder-lock
+     :core-paths (some-> (System/getProperty "mutacio.core-paths") edn/read-string)
+     :run-outputs (some-> (System/getProperty "mutacio.run-outputs") edn/read-string)
+     :in-child? (Boolean/getBoolean "mutacio.child")
+     :tests-selected? (Boolean/getBoolean "mutacio.tests-selected")
+     :baseline-command (when (Boolean/getBoolean "mutacio.child")
+                         (System/getProperty "mutacio.baseline-command"))
+     :baseline-targets (some-> (System/getProperty "mutacio.baseline-targets") edn/read-string)}))
 
 (defn -main
   "Run the command line `args` as [[run-cli]] does, and exit with its code."

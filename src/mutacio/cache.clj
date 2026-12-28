@@ -365,11 +365,13 @@
 
   `make-key` gives this run's key. Which outcomes are kept:
 
-  - the same key: every outcome;
+  - `fresh`: none, unless `baseline-command` is set and matches the entry read from the file,
+    and the key is the same; then every outcome;
+  - without `fresh`, the same key: every outcome;
   - `iterate`, with the same test namespaces, runner and options: the caught and unviable ones
     for each mutant whose definition's text and place in it are the same, by
     `current-places`, also when the sources changed. `current-places` is called only then;
-  - `fresh`, or another key: none.
+  - another key: none.
 
   An outcome --iterate kept is marked :trusted?, and only another run with `iterate` reuses it.
   Only a resumed run keeps the test plans and notes. The outcomes the last run reported, by
@@ -378,8 +380,9 @@
   an old cache without them cannot be compared.
 
   Nothing is written until [[record!]] or [[finish!]]. With no `file`, or when the key cannot be
-  made, nothing is read or written."
-  [{:keys [file make-key current-places fresh iterate]}]
+  made, nothing is read or written. Fresh opens mark writes with `baseline-command`, the fresh
+  command's UUID; plain opens keep the entry's old UUID. It is not part of the key."
+  [{:keys [file make-key current-places fresh iterate baseline-command]}]
   (let [key (when file
               (try (make-key)
                    (catch Exception e
@@ -389,11 +392,16 @@
         old (when file (read-entry file))
         old-key (:key old)
         mode (cond
-               fresh :fresh
+               fresh (if (and baseline-command
+                              (= baseline-command (:baseline-command old))
+                              (= old-key key))
+                       :resume
+                       :fresh)
                (and old (= old-key key)) :resume
                (and iterate old (= (dissoc old-key :sources) (dissoc key :sources))) :iterate
                :else :start-over)
-        resume? (= :resume mode)]
+        resume? (= :resume mode)
+        command (if fresh baseline-command (:baseline-command old))]
     {:file (atom file)
      :path file
      ; Tests can replace the writer's var while this store records outcomes.
@@ -404,13 +412,14 @@
      :old-key old-key
      :seen-plans (atom {})
      :recorded? (atom false)
-     :entry (atom {:key key
-                   :results (case mode
-                              :resume (:results old)
-                              :iterate (iterate-results (:results old) (current-places))
-                              {})
-                   :plans (if resume? (:plans old {}) {})
-                   :notes (if resume? (:notes old {}) {})})
+     :entry (atom (cond-> {:key key
+                           :results (case mode
+                                      :resume (:results old)
+                                      :iterate (iterate-results (:results old) (current-places))
+                                      {})
+                           :plans (if resume? (:plans old {}) {})
+                           :notes (if resume? (:notes old {}) {})}
+                    command (assoc :baseline-command command)))
      :tests {:test-nss (->> key :test-nss (map symbol) sort vec)
              :all-tests (get-in key [:options :all-tests])}
      :previous-tests (:last-run-tests old)
@@ -580,6 +589,7 @@
   (when dir
     {:file (cache-file dir target)
      :root root
+     :baseline-command (:baseline-command options)
      :make-key #(project-key root test-nss options)}))
 
 (defn with-progress

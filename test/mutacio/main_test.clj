@@ -2844,6 +2844,38 @@
 (deftest direct-mutate-source-forwards-all-tests-to-the-baseline-key
   (check-direct-baseline-options {:all-tests true}))
 
+(defn- check-direct-outcome-command [descriptor-command saved-command expected-defs]
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [source "(ns a)\n(defn f [] :f)\n"
+            selected (cache/with-ids (:selected (forms/scope source {})))
+            descriptor {:file (cache/cache-file root 'a)
+                        :make-key (constantly (cache/run-key {:sources "same"
+                                                              :runner "same"}))
+                        :baseline-command descriptor-command}
+            store (cache/open! (assoc descriptor :fresh true :baseline-command saved-command))
+            attempted (atom [])]
+        (doseq [mutant selected]
+          (cache/record! store (assoc mutant :outcome :failed) {} nil))
+        (with-redefs [run/run-all (fn [{:keys [on-result]} mutants]
+                                    (reset! attempted (mapv :def mutants))
+                                    (let [results (mapv #(assoc % :outcome :failed :ms 1) mutants)]
+                                      (run! on-result results)
+                                      {:results results}))]
+          (with-out-str
+            (mutate/mutate-source 'a "a.clj" source [] {:cache descriptor
+                                                        :fresh true
+                                                        :baseline-command "this-command"
+                                                        :baseline-result {:ms 1}})))
+        (is (= expected-defs @attempted))
+        (is (= "this-command" (:baseline-command (edn/read-string (slurp (:file descriptor))))))))))
+
+(deftest direct-mutate-source-uses-its-command-instead-of-the-cache-descriptors-command
+  (check-direct-outcome-command "older-command" "older-command" ["f"]))
+
+(deftest direct-mutate-source-resumes-its-command-without-an-id-in-the-cache-descriptor
+  (check-direct-outcome-command nil "this-command" []))
+
 (deftest plain-baseline-fallback-is-reused-with-times-and-write-allowances
   (fixtures/with-temp-dir
     (fn [root]
@@ -3853,6 +3885,7 @@
             calls (atom [])
             options {:cache-dir (str (io/file dir "cache"))
                      :fresh true
+                     :baseline-command "given-command"
                      :iterate true
                      :timeout 42
                      :defs ["f"]
@@ -3871,8 +3904,8 @@
               "resuming returns a result; the caller writes it")
           (is (= 1 (report/exit-code summary)))
           (is (= [[:jvm 'a '[a-test] options true]
-                  [:jvm 'a '[a-test] (dissoc options :fresh) true]
-                  [:jvm 'a '[a-test] (dissoc options :fresh) true]] @calls)))
+                  [:jvm 'a '[a-test] options true]
+                  [:jvm 'a '[a-test] options true]] @calls)))
         (reset! calls [])
         (reset! reports (conj (mapv #(assoc stuck :stuck-mutant (str %)) (range 6)) finished))
         (let [summary (mutate/resume-target :jvm 'a '[a-test] options true nil)]
@@ -3880,6 +3913,240 @@
           (is (= ["0" "1" "2" "3" "4"] (:restarts summary)))
           (is (= "5" (:stuck-mutant summary)))
           (is (= 2 (report/exit-code summary))))))))
+
+(deftest fresh-resume-target-gives-each-child-the-same-new-command-id
+  (let [commands (atom [])
+        properties ["mutacio.child" "mutacio.folder-lock" "mutacio.baseline-command"]
+        previous (into {} (map (fn [k] [k (System/getProperty k)])) properties)
+        stuck {:totals (totals-of 1 1 0)
+               :stop-reason :stuck
+               :stuck-mutant "a"}
+        done {:totals (totals-of 2 2 0)}
+        options {:fresh true
+                 ::mutate/handoff-functions
+                 {:mutate-in-child (fn [_ _ _ options _]
+                                     (System/setProperty "mutacio.baseline-command" (:baseline-command options))
+                                     (swap! commands conj (:baseline-command (mutate/command-jvm)))
+                                     (case (count @commands)
+                                       (1 3) stuck
+                                       (2 4) done
+                                       (throw (AssertionError. "Unexpected child invocation."))))}}]
+    (try
+      (System/setProperty "mutacio.child" "true")
+      (System/clearProperty "mutacio.folder-lock")
+      (dotimes [_ 2]
+        (with-out-str
+          (is (= 0 (report/exit-code (mutate/resume-target {} 'a [] options true nil))))))
+      (is (= 4 (count @commands)))
+      (doseq [children (partition 2 @commands)]
+        (is (every? some? children))
+        (is (apply = children)))
+      (is (not= (first @commands) (nth @commands 2)))
+      (finally
+        (doseq [[k v] previous]
+          (if v (System/setProperty k v) (System/clearProperty k)))))))
+
+(defn- with-replacement-cache
+  "Run real cache planning and recording with a fake stuck mutant and fake child JVMs."
+  [{:keys [fresh write-mode in-parent? final-loop? finish? replace-entry?]} expected-exit f]
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [source (str "(ns a)\n(defn f [] :f)\n(defn g [] :g)\n"
+                        (when-not fresh "(defn h [] :h)\n"))
+            file (doto (io/file root "source.clj") (spit source))
+            cache-dir (str (io/file root "cache"))
+            path #(cache/cache-file cache-dir %)
+            selected (:selected (mutate/prepare-source file source {}))
+            ids (mapv :id selected)
+            attempts (atom {})
+            children (atom [])
+            failed-writes (atom 0)
+            entry-before-replacement (atom nil)
+            replaced-entry (atom nil)
+            key (cache/run-key {:sources "same"
+                                :runner "same"
+                                :test-nss []})
+            record! cache/record!
+            options {:cache-dir cache-dir
+                     :fresh fresh
+                     :timeout 25
+                     :machine-wait-ms 0
+                     :core-wait-ms 0
+                     :report (str (io/file root "run.edn"))
+                     :defs-by-target (when final-loop? {'a ["f"]})}]
+        (with-redefs [cache/project-key (fn [& _] key)
+                      mutate/source-file (constantly file)
+                      mutate/load-namespaces (constantly {})
+                      mutate/shared-baseline (fn [& _] {:ms 1})
+                      cache/record! (fn [store & args]
+                                      (apply record! (cond-> store
+                                                       (and (= :failed write-mode)
+                                                            (= (path 'a) (:path store))
+                                                            (= 1 (count (get @attempts 'a))))
+                                                       (assoc :write-whole (fn [& _]
+                                                                             (swap! failed-writes inc)
+                                                                             (throw (IOException. "disk full")))))
+                                             args))
+                      run/run-all (fn [{:keys [target on-result more-mutants?]} mutants]
+                                    (swap! attempts update target (fnil conj []) (mapv :id mutants))
+                                    (let [looped? (and (not finish?) (= 'a target) (= 1 (count (get @attempts target))))
+                                          stuck? (and looped? (or (next mutants) more-mutants?))
+                                          results (if looped?
+                                                    (when (not= :none write-mode)
+                                                      [(assoc (first mutants) :outcome :timeout :stuck? true :ms 1)])
+                                                    (mapv #(assoc % :outcome :failed :ms 1) mutants))]
+                                      (run! on-result results)
+                                      (cond-> {:results results}
+                                        stuck? (assoc :stopped "stuck"
+                                                      :stop-reason :stuck
+                                                      :stuck-mutant (first ids)
+                                                      :unreached [{:def "g"
+                                                                   :mutants (dec (count mutants))}]))))
+                      mutate/run-child (fn [jvm args report-file]
+                                         (when (>= (count @children) (cond finish? 0 in-parent? 2 :else 3))
+                                           (throw (AssertionError. "Unexpected child invocation.")))
+                                         (let [target (symbol (first args))
+                                               defs (keep (fn [[flag value]] (when (= "-d" flag) value)) (partition 2 1 args))
+                                               fresh (boolean (some #{"--fresh"} args))
+                                               command (:baseline-command jvm)
+                                               child-options {:fresh fresh
+                                                              :timeout 25
+                                                              :machine-wait-ms 0
+                                                              :core-wait-ms 0
+                                                              :defs defs
+                                                              :baseline-command command
+                                                              :cache (cache/project-cache cache-dir root target [] {:baseline-command command})
+                                                              :baseline-result {:ms 1}
+                                                              :in-child? true}
+                                               _ (swap! children conj {:target target
+                                                                       :fresh fresh
+                                                                       :command command})
+                                               _ (when (and (= 'a target) (= 2 (count @children)))
+                                                   (reset! entry-before-replacement (edn/read-string (slurp (path target)))))
+                                               _ (when (and replace-entry? (= 2 (count @children)))
+                                                   (let [entry (edn/read-string (slurp (path target)))
+                                                         foreign-command (str (java.util.UUID/randomUUID))]
+                                                     (reset! replaced-entry entry)
+                                                     (spit (path target)
+                                                           (pr-str (-> entry
+                                                                       (assoc :baseline-command foreign-command)
+                                                                       (update :results update-vals #(assoc % :outcome :passed)))))))
+                                               summary (mutate/mutate-source target file source [] child-options)]
+                                           (spit report-file (pr-str summary))
+                                           {:exit (report/exit-code summary)}))]
+          (doseq [target '[a b]]
+            (let [store (cache/open! (assoc (cache/project-cache cache-dir root target [] {:baseline-command "older-command"}) :fresh true))]
+              (doseq [mutant (if fresh selected (take-last 1 selected))]
+                (record! store (assoc mutant :outcome :passed) {} nil))))
+          (let [seeded-entry (edn/read-string (slurp (path 'a)))
+                {:keys [result out]} (fixtures/capture-console
+                                      #(if in-parent?
+                                         (mutate/mutate '[a b] [] options)
+                                         (mutate/mutate-in-children {} '[a b] [] options)))
+                report (edn/read-string (slurp (:report options)))
+                caches (mapv #(edn/read-string (slurp (path %))) '[a b])]
+            (is (= expected-exit result) out)
+            (f {:ids ids
+                :attempts @attempts
+                :children @children
+                :failed-writes @failed-writes
+                :seeded-entry seeded-entry
+                :entry-before-replacement @entry-before-replacement
+                :replaced-entry @replaced-entry
+                :report report
+                :caches caches})))))))
+
+(deftest fresh-replacement-runs-mutants-when-the-stuck-jvm-wrote-no-cache
+  (with-replacement-cache {:fresh true
+                           :write-mode :none}
+    0
+    (fn [{:keys [ids attempts children report]}]
+      (is (= [ids ids] (get attempts 'a)))
+      (is (= [ids] (get attempts 'b)))
+      (is (= [true true true] (mapv :fresh children)))
+      (is (= [:killed :killed] (mapv :outcome (-> report :targets first :mutants)))))))
+
+(deftest fresh-replacement-runs-mutants-when-every-cache-write-failed
+  (with-replacement-cache {:fresh true
+                           :write-mode :failed}
+    0
+    (fn [{:keys [ids attempts children report failed-writes seeded-entry entry-before-replacement]}]
+      (is (= 1 failed-writes))
+      (is (= seeded-entry entry-before-replacement))
+      (is (= [ids ids] (get attempts 'a)))
+      (is (= [true true true] (mapv :fresh children)))
+      (is (= [:killed :killed] (mapv :outcome (-> report :targets first :mutants)))))))
+
+(deftest fresh-replacement-reuses-only-outcomes-this-command-wrote
+  (with-replacement-cache {:fresh true
+                           :write-mode :success}
+    0
+    (fn [{:keys [ids attempts children report caches]}]
+      (is (= [ids (subvec ids 1)] (get attempts 'a)))
+      (is (= [ids] (get attempts 'b)))
+      (is (= [true true true] (mapv :fresh children)))
+      (is (= [:timeout :killed] (mapv :outcome (-> report :targets first :mutants))))
+      (let [commands (mapv :command children)]
+        (is (string? (first commands)))
+        (is (not= "older-command" (first commands)))
+        (is (apply = (concat commands (map :baseline-command caches))))))))
+
+(deftest fresh-replacement-runs-mutants-after-another-command-replaces-the-entry
+  (with-replacement-cache {:fresh true
+                           :write-mode :success
+                           :replace-entry? true}
+    0
+    (fn [{:keys [ids attempts children report replaced-entry]}]
+      (is (= (:command (first children)) (:baseline-command replaced-entry)))
+      (is (= :timeout (get-in replaced-entry [:results (first ids) :outcome])))
+      (is (= [ids ids] (get attempts 'a)))
+      (is (= [ids] (get attempts 'b)))
+      (is (= [true true true] (mapv :fresh children)))
+      (is (= [:killed :killed] (mapv :outcome (-> report :targets first :mutants)))))))
+
+(deftest plain-replacement-still-reuses-earlier-commands-outcomes
+  (with-replacement-cache {:write-mode :failed} 1
+    (fn [{:keys [ids attempts children report failed-writes]}]
+      (is (= 3 (count ids)))
+      (is (= 1 failed-writes))
+      (is (= [(subvec ids 0 2) (subvec ids 0 2)] (get attempts 'a)))
+      (is (= [false false false] (mapv :fresh children)))
+      (is (= [:killed :killed :survived] (mapv :outcome (-> report :targets first :mutants)))))))
+
+(deftest fresh-parent-handoff-keeps-fresh-after-a-missing-cache-write
+  (with-replacement-cache {:fresh true
+                           :write-mode :none
+                           :in-parent? true}
+    0
+    (fn [{:keys [ids attempts children]}]
+      (is (= [ids ids] (get attempts 'a)))
+      (is (= [ids] (get attempts 'b)))
+      (is (= [true true] (mapv :fresh children))))))
+
+(deftest fresh-in-process-run-runs-earlier-commands-outcomes-again
+  (with-replacement-cache {:fresh true
+                           :write-mode :success
+                           :in-parent? true
+                           :finish? true}
+    0
+    (fn [{:keys [ids attempts children]}]
+      (is (= [ids] (get attempts 'a)))
+      (is (= [ids] (get attempts 'b)))
+      (is (empty? children)))))
+
+(deftest fresh-parent-handoff-after-a-final-loop-reuses-only-that-target
+  (with-replacement-cache {:fresh true
+                           :write-mode :success
+                           :in-parent? true
+                           :final-loop? true}
+    0
+    (fn [{:keys [ids attempts children caches report]}]
+      (is (= [[(first ids)] []] (get attempts 'a)))
+      (is (= [ids] (get attempts 'b)))
+      (is (= [true true] (mapv :fresh children)))
+      (is (= [:timeout] (mapv :outcome (-> report :targets first :mutants))))
+      (is (string? (:command (first children))))
+      (is (apply = (concat (map :command children) (map :baseline-command caches)))))))
 
 ;; Tests that loop with no mutation loop again in a new JVM, so a new JVM would only repeat the stop.
 (deftest a-stuck-plan-starts-no-new-jvm
@@ -6325,6 +6592,44 @@
       (finally
         (doseq [[k v] previous]
           (if v (System/setProperty k v) (System/clearProperty k)))))))
+
+(deftest top-level-fresh-commands-ignore-the-inherited-command-property
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [values {"mutacio.child" "false"
+                    "mutacio.folder-lock" nil
+                    "mutacio.baseline-command" (str (java.util.UUID/randomUUID))}
+            previous (into {} (map (fn [[k _]] [k (System/getProperty k)])) values)
+            file (doto (io/file root "source.clj") (spit "(ns source)"))]
+        (try
+          (doseq [[k v] values]
+            (if v (System/setProperty k v) (System/clearProperty k)))
+          (doseq [children? [false true]]
+            (let [commands (atom [])
+                  summary (fn [options]
+                            (swap! commands conj (:baseline-command options))
+                            {:totals (totals-of 0 0 0)})]
+              (with-redefs [mutate/source-file (constantly file)
+                            mutate/run-test-namespaces (constantly [])
+                            mutate/load-namespaces (fn [& _])
+                            mutate/prepare-source (fn [& _] {})
+                            mutate/mutate-source (fn [_ _ _ _ options] (summary options))
+                            mutate/resume-target (fn [_ _ _ options _ _] (summary options))]
+                (dotimes [_ 2]
+                  (with-out-str
+                    (is (= 0 (mutate/run-cli (cond-> ["source" "--fresh"]
+                                               children? (conj "--jvm-per-target"))
+                                             (io/file root "applied.edn") nil
+                                             (assoc (mutate/command-jvm) :until-exit? false
+                                                    ::mutate/folder (str root)
+                                                    :machine-wait-ms 0 :core-wait-ms 0)))))))
+              (is (= 2 (count @commands)))
+              (is (every? some? @commands))
+              (is (apply distinct? @commands))
+              (is (not-any? #{(get values "mutacio.baseline-command")} @commands))))
+          (finally
+            (doseq [[k v] previous]
+              (if v (System/setProperty k v) (System/clearProperty k)))))))))
 
 (deftest run-cli-forwards-core-paths-to-serial-and-child-runs
   (doseq [children? [false true] paths [[] ["serial-core"]]]

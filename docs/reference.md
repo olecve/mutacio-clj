@@ -70,16 +70,16 @@ its output as it runs, in UTF-8, so a process that a child starts, and a message
 in the cache folder and gets no `--html`. The parent writes the user reports and pages from the final summaries. The run
 ends with the totals. With several targets and `-r run.edn`, the parent builds the one file from the final child
 reports. When a child stops at a stuck mutant, the parent starts a new child for that target, up to 5 times per target.
-The cache reuses the finished outcomes, including the stuck timeout, even with `--fresh`. After the limit, the target
-stops with exit 2. Other early stops end only that target, and the next target runs, but the exit code is 2. A child
-counts as stopped early when it ends without a report, such as when it crashes, when its exit code does not match its
-report, or when it still runs 30 s after it wrote its report, and the run ends it. When a process that a child started
-still holds the child's output 30 s after the child ended, the run goes on without the rest of that output. A target
-that stops because a test changed a file or the file check failed stops the whole run, since every child works in the
-same folder. Each child starts the JVM and loads the namespaces. The first child that needs a baseline records it for
-all targets; later children reuse that record when its key matches, including with `--fresh`. JVM startup and loading
-still make this mode take longer. The same command with `--fresh` in the two modes gives the same outcomes, unless one
-target changes the state of a later one.
+The cache reuses saved outcomes when the key matches, including the stuck timeout. With `--fresh`, a replacement reuses
+only the outcomes this command saved. After the limit, the target stops with exit 2. Other early stops end only that
+target, and the next target runs, but the exit code is 2. A child counts as stopped early when it ends without a report,
+such as when it crashes, when its exit code does not match its report, or when it still runs 30 s after it wrote its
+report, and the run ends it. When a process that a child started still holds the child's output 30 s after the child
+ended, the run goes on without the rest of that output. A target that stops because a test changed a file or the file
+check failed stops the whole run, since every child works in the same folder. Each child starts the JVM and loads the
+namespaces. The first child that needs a baseline records it for all targets; later children reuse that record when its
+key matches, including with `--fresh`. JVM startup and loading still make this mode take longer. The same command with
+`--fresh` in the two modes gives the same outcomes, unless one target changes the state of a later one.
 
 The run knows only the test namespaces it loads. With no `-t`, it loads every namespace under `--test-dir` whose name
 matches `--test-regex`: by default every namespace under `test/` whose name ends in `-test`. The name comes from the
@@ -107,7 +107,7 @@ search finds, the console says how many. A gap may be one that a left-out test c
 | `--trust-coverage`           | Report mutants with an `:uncovered` plan as no coverage without running tests. Test selection can miss calls.   |
 | `--show-test-output`         | Print what the tests write as they run.                                                                         |
 | `--jvm-per-target`           | Run each target in a JVM of its own, one after the other.                                                       |
-| `--fresh`                    | Run every mutant again, replace the cached outcomes, and reuse only baselines recorded by this command.         |
+| `--fresh`                    | Run every mutant again and replace the cached outcomes.                                                         |
 | `--iterate`                  | Reuse the caught and unviable outcomes after a change. See [Iterate](#iterate).                                 |
 | `--apply 'ROW:COL:OPERATOR'` | Write the mutant at this place into the file, and run nothing. Needs no `-t`.                                   |
 | `--restore`                  | Put back the code that `--apply` replaced. Needs no target.                                                     |
@@ -873,8 +873,9 @@ A direct `mutate-source` call forwards `:fresh` and every option the baseline ke
 A new JVM after a stuck mutant loads the original baseline targets in their original order and gets every option the key
 reads, so it can reuse the record. All children of `--jvm-per-target` use the same ordered baseline targets, so they can
 share the first child's record. With `--fresh`, every later target still runs its mutants again. A replacement JVM
-resumes completed outcomes of its own target, including the stuck timeout. See
-[ADR 0018](adr/0018-reuse-the-baseline-when-no-file-changed.md).
+resumes completed outcomes of its own target, including the stuck timeout. With `--fresh`, it reuses only this command's
+saved outcomes with matching keys. It refreshes the baseline once per command while the saved record remains reusable.
+See [ADR 0018](adr/0018-reuse-the-baseline-when-no-file-changed.md).
 
 ### Iterate
 
