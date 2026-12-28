@@ -136,6 +136,8 @@ step, such as a check, a retry or a new JVM, records its time the same way. When
 
 - Plain words and short sentences, one idea each. American spelling. No em-dashes.
 - Comments say why, not what. Prefer a better name to a docstring, and a docstring to a comment.
+- The guide and the reference say what a user sees or must do. How the runner works inside goes in docstrings or ADRs.
+  An edge case a user can meet gets one line in the reference, not a paragraph.
 - A docstring's summary is alone on line 1, starts with a verb, and is followed by a blank line before any body.
 - Use `[[var]]` to link a var in a docstring, and backticks for code and argument names.
 - PR descriptions: a short plain summary with an example, then `<details>` folds for Details and Verification.
