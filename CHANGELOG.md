@@ -3,6 +3,20 @@
 The changes a user can see in each release, newest first. A release is a git tag; pin it with its commit in `deps.edn`,
 as the README shows. Each entry links the pull request that made the change.
 
+## v0.3.1 (2026-12-28)
+
+- Stop the run with `:file-check-failed` and exit 2 when the file check throws after a mutant, also after a stuck test.
+  The cache drops that mutant's outcome, no later mutant or target runs, and the reports are still written.
+  [#81](https://github.com/olecve/mutacio-clj/pull/81)
+- Keep the stop reason and message of a JVM that stopped for changed files after a handoff, and add what the command's
+  own file check found. [#82](https://github.com/olecve/mutacio-clj/pull/82)
+- Read a failed file check's error for at most 2 seconds, so a stuck error message cannot hang the run.
+  [#83](https://github.com/olecve/mutacio-clj/pull/83)
+- Stop safely with `:file-check-failed` when the command's own file check throws after a handoff to a new JVM.
+  [#84](https://github.com/olecve/mutacio-clj/pull/84)
+- Say when the cache could not drop a stopped mutant's outcome, and name the cache file to delete, instead of promising
+  that the next run runs it again. [#85](https://github.com/olecve/mutacio-clj/pull/85)
+
 ## v0.3.0 (2026-12-23)
 
 - Check a definition's tests in more stages, with budgets of 1, 10, 60 and 180 seconds. Most mutants now run only the
