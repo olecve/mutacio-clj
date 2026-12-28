@@ -1309,7 +1309,10 @@
   The last child supplies outcomes; earlier attempts keep their times. `:prior-jvms` in
   `options` keeps shared setup already done for a target handed off before its mutations began."
   [jvm target test-nss options one-target? summary]
-  (let [mutate-in-child (get-in options [::handoff-functions :mutate-in-child] mutate-in-child)
+  (let [options (cond-> options
+                  (and (:fresh options) (nil? (:baseline-command options)))
+                  (assoc :baseline-command (str (java.util.UUID/randomUUID))))
+        mutate-in-child (get-in options [::handoff-functions :mutate-in-child] mutate-in-child)
         handoff-stop (get-in options [::handoff-functions :handoff-stop] handoff-stop)
         handoff-ms (atom 0)
         check-handoff (fn [summary]
@@ -1701,7 +1704,8 @@
    :run-outputs (some-> (System/getProperty "mutacio.run-outputs") edn/read-string)
    :in-child? (Boolean/getBoolean "mutacio.child")
    :tests-selected? (Boolean/getBoolean "mutacio.tests-selected")
-   :baseline-command (System/getProperty "mutacio.baseline-command")
+   :baseline-command (when (Boolean/getBoolean "mutacio.child")
+                       (System/getProperty "mutacio.baseline-command"))
    :baseline-targets (some-> (System/getProperty "mutacio.baseline-targets") edn/read-string)})
 
 (defn -main
