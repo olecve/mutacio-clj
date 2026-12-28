@@ -3893,21 +3893,25 @@
                  {:mutate-in-child (fn [_ _ _ options _]
                                      (swap! commands conj (:baseline-command options))
                                      (case (count @commands)
-                                       1 stuck
-                                       2 done
+                                       (1 3) stuck
+                                       (2 4) done
                                        (throw (AssertionError. "Unexpected child invocation."))))}}]
-    (with-out-str
-      (is (= 0 (report/exit-code (mutate/resume-target {} 'a [] options true nil)))))
-    (is (= 2 (count @commands)))
-    (is (some? (first @commands)))
-    (is (apply = @commands))))
+    (dotimes [_ 2]
+      (with-out-str
+        (is (= 0 (report/exit-code (mutate/resume-target {} 'a [] options true nil))))))
+    (is (= 4 (count @commands)))
+    (doseq [children (partition 2 @commands)]
+      (is (every? some? children))
+      (is (apply = children)))
+    (is (not= (first @commands) (nth @commands 2)))))
 
 (defn- with-replacement-cache
   "Run real cache planning and recording with a fake stuck mutant and fake child JVMs."
   [{:keys [fresh write-mode in-parent? final-loop? finish? replace-entry?]} expected-exit f]
   (fixtures/with-temp-dir
     (fn [root]
-      (let [source "(ns a)\n(defn f [] :f)\n(defn g [] :g)\n"
+      (let [source (str "(ns a)\n(defn f [] :f)\n(defn g [] :g)\n"
+                        (when-not fresh "(defn h [] :h)\n"))
             file (doto (io/file root "source.clj") (spit source))
             cache-dir (str (io/file root "cache"))
             path #(cache/cache-file cache-dir %)
@@ -3915,6 +3919,8 @@
             ids (mapv :id selected)
             attempts (atom {})
             children (atom [])
+            failed-writes (atom 0)
+            entry-before-replacement (atom nil)
             replaced-entry (atom nil)
             key (cache/run-key {:sources "same"
                                 :runner "same"
@@ -3936,7 +3942,9 @@
                                                        (and (= :failed write-mode)
                                                             (= (path 'a) (:path store))
                                                             (= 1 (count (get @attempts 'a))))
-                                                       (assoc :write-whole (fn [& _] (throw (IOException. "disk full")))))
+                                                       (assoc :write-whole (fn [& _]
+                                                                             (swap! failed-writes inc)
+                                                                             (throw (IOException. "disk full")))))
                                              args))
                       run/run-all (fn [{:keys [target on-result]} mutants]
                                     (swap! attempts update target (fnil conj []) (mapv :id mutants))
@@ -3969,6 +3977,8 @@
                                                _ (swap! children conj {:target target
                                                                        :fresh fresh
                                                                        :command command})
+                                               _ (when (and (= 'a target) (= 2 (count @children)))
+                                                   (reset! entry-before-replacement (edn/read-string (slurp (path target)))))
                                                _ (when (and replace-entry? (= 2 (count @children)))
                                                    (let [entry (edn/read-string (slurp (path target)))
                                                          foreign-command (str (java.util.UUID/randomUUID))]
@@ -3982,9 +3992,10 @@
                                            {:exit (report/exit-code summary)}))]
           (doseq [target '[a b]]
             (let [store (cache/open! (cache/project-cache cache-dir root target [] {:baseline-command "older-command"}))]
-              (doseq [mutant (if fresh selected (rest selected))]
+              (doseq [mutant (if fresh selected (take-last 1 selected))]
                 (record! store (assoc mutant :outcome :passed) {} nil))))
-          (let [{:keys [result out]} (fixtures/capture-console
+          (let [seeded-entry (edn/read-string (slurp (path 'a)))
+                {:keys [result out]} (fixtures/capture-console
                                       #(if in-parent?
                                          (mutate/mutate '[a b] [] options)
                                          (mutate/mutate-in-children {} '[a b] [] options)))
@@ -3994,6 +4005,9 @@
             (f {:ids ids
                 :attempts @attempts
                 :children @children
+                :failed-writes @failed-writes
+                :seeded-entry seeded-entry
+                :entry-before-replacement @entry-before-replacement
                 :replaced-entry @replaced-entry
                 :report report
                 :caches caches})))))))
@@ -4012,7 +4026,9 @@
   (with-replacement-cache {:fresh true
                            :write-mode :failed}
     0
-    (fn [{:keys [ids attempts children report]}]
+    (fn [{:keys [ids attempts children report failed-writes seeded-entry entry-before-replacement]}]
+      (is (= 1 failed-writes))
+      (is (= seeded-entry entry-before-replacement))
       (is (= [ids ids] (get attempts 'a)))
       (is (= [true true true] (mapv :fresh children)))
       (is (= [:killed :killed] (mapv :outcome (-> report :targets first :mutants)))))))
@@ -4045,11 +4061,13 @@
       (is (= [:killed :killed] (mapv :outcome (-> report :targets first :mutants)))))))
 
 (deftest plain-replacement-still-reuses-earlier-commands-outcomes
-  (with-replacement-cache {:write-mode :none} 1
-    (fn [{:keys [ids attempts children report]}]
-      (is (= [[(first ids)] [(first ids)]] (get attempts 'a)))
+  (with-replacement-cache {:write-mode :failed} 1
+    (fn [{:keys [ids attempts children report failed-writes]}]
+      (is (= 3 (count ids)))
+      (is (= 1 failed-writes))
+      (is (= [(subvec ids 0 2) (subvec ids 0 2)] (get attempts 'a)))
       (is (= [false false false] (mapv :fresh children)))
-      (is (= [:killed :survived] (mapv :outcome (-> report :targets first :mutants)))))))
+      (is (= [:killed :killed :survived] (mapv :outcome (-> report :targets first :mutants)))))))
 
 (deftest fresh-parent-handoff-keeps-fresh-after-a-missing-cache-write
   (with-replacement-cache {:fresh true
@@ -6535,12 +6553,15 @@
   (fixtures/with-temp-dir
     (fn [root]
       (let [values {"mutacio.child" "false"
+                    "mutacio.folder-lock" nil
                     "mutacio.baseline-command" (str (java.util.UUID/randomUUID))}
             previous (into {} (map (fn [[k _]] [k (System/getProperty k)])) values)
             file (doto (io/file root "source.clj") (spit "(ns source)"))]
         (try
-          (doseq [[k v] values] (System/setProperty k v))
-          (doseq [children? [false true]]
+          (doseq [[k v] values]
+            (if v (System/setProperty k v) (System/clearProperty k)))
+          (doseq [child-flag ["false" "true"] children? [false true]]
+            (System/setProperty "mutacio.child" child-flag)
             (let [commands (atom [])
                   summary (fn [options]
                             (swap! commands conj (:baseline-command options))
@@ -6556,7 +6577,9 @@
                     (is (= 0 (mutate/run-cli (cond-> ["source" "--fresh"]
                                                children? (conj "--jvm-per-target"))
                                              (io/file root "applied.edn") nil
-                                             (assoc (mutate/command-jvm) ::mutate/folder-lock :held)))))))
+                                             (assoc (mutate/command-jvm) :until-exit? false
+                                                    ::mutate/folder (str root)
+                                                    :machine-wait-ms 0 :core-wait-ms 0)))))))
               (is (= 2 (count @commands)))
               (is (every? some? @commands))
               (is (apply distinct? @commands))

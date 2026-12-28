@@ -1698,15 +1698,16 @@
 (defn command-jvm
   "Read the private child handoff and command settings from JVM properties."
   []
-  {:until-exit? true
-   :folder-lock (some-> (System/getProperty "mutacio.folder-lock") edn/read-string)
-   :core-paths (some-> (System/getProperty "mutacio.core-paths") edn/read-string)
-   :run-outputs (some-> (System/getProperty "mutacio.run-outputs") edn/read-string)
-   :in-child? (Boolean/getBoolean "mutacio.child")
-   :tests-selected? (Boolean/getBoolean "mutacio.tests-selected")
-   :baseline-command (when (Boolean/getBoolean "mutacio.child")
-                       (System/getProperty "mutacio.baseline-command"))
-   :baseline-targets (some-> (System/getProperty "mutacio.baseline-targets") edn/read-string)})
+  (let [folder-lock (some-> (System/getProperty "mutacio.folder-lock") edn/read-string)]
+    {:until-exit? true
+     :folder-lock folder-lock
+     :core-paths (some-> (System/getProperty "mutacio.core-paths") edn/read-string)
+     :run-outputs (some-> (System/getProperty "mutacio.run-outputs") edn/read-string)
+     :in-child? (Boolean/getBoolean "mutacio.child")
+     :tests-selected? (Boolean/getBoolean "mutacio.tests-selected")
+     :baseline-command (when (and (Boolean/getBoolean "mutacio.child") (some? folder-lock))
+                         (System/getProperty "mutacio.baseline-command"))
+     :baseline-targets (some-> (System/getProperty "mutacio.baseline-targets") edn/read-string)}))
 
 (defn -main
   "Run the command line `args` as [[run-cli]] does, and exit with its code."
