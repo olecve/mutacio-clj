@@ -380,8 +380,8 @@
   an old cache without them cannot be compared.
 
   Nothing is written until [[record!]] or [[finish!]]. With no `file`, or when the key cannot be
-  made, nothing is read or written. `baseline-command` marks writes with the fresh command's UUID;
-  it is not part of the key."
+  made, nothing is read or written. Fresh opens mark writes with `baseline-command`, the fresh
+  command's UUID; plain opens keep the entry's old UUID. It is not part of the key."
   [{:keys [file make-key current-places fresh iterate baseline-command]}]
   (let [key (when file
               (try (make-key)
@@ -400,7 +400,8 @@
                (and old (= old-key key)) :resume
                (and iterate old (= (dissoc old-key :sources) (dissoc key :sources))) :iterate
                :else :start-over)
-        resume? (= :resume mode)]
+        resume? (= :resume mode)
+        command (if fresh baseline-command (:baseline-command old))]
     {:file (atom file)
      :path file
      ; Tests can replace the writer's var while this store records outcomes.
@@ -418,7 +419,7 @@
                                       {})
                            :plans (if resume? (:plans old {}) {})
                            :notes (if resume? (:notes old {}) {})}
-                    baseline-command (assoc :baseline-command baseline-command)))
+                    command (assoc :baseline-command command)))
      :tests {:test-nss (->> key :test-nss (map symbol) sort vec)
              :all-tests (get-in key [:options :all-tests])}
      :previous-tests (:last-run-tests old)

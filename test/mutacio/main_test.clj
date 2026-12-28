@@ -2844,6 +2844,38 @@
 (deftest direct-mutate-source-forwards-all-tests-to-the-baseline-key
   (check-direct-baseline-options {:all-tests true}))
 
+(defn- check-direct-outcome-command [descriptor-command saved-command expected-defs]
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [source "(ns a)\n(defn f [] :f)\n"
+            selected (cache/with-ids (:selected (forms/scope source {})))
+            descriptor {:file (cache/cache-file root 'a)
+                        :make-key (constantly (cache/run-key {:sources "same"
+                                                              :runner "same"}))
+                        :baseline-command descriptor-command}
+            store (cache/open! (assoc descriptor :fresh true :baseline-command saved-command))
+            attempted (atom [])]
+        (doseq [mutant selected]
+          (cache/record! store (assoc mutant :outcome :failed) {} nil))
+        (with-redefs [run/run-all (fn [{:keys [on-result]} mutants]
+                                    (reset! attempted (mapv :def mutants))
+                                    (let [results (mapv #(assoc % :outcome :failed :ms 1) mutants)]
+                                      (run! on-result results)
+                                      {:results results}))]
+          (with-out-str
+            (mutate/mutate-source 'a "a.clj" source [] {:cache descriptor
+                                                        :fresh true
+                                                        :baseline-command "this-command"
+                                                        :baseline-result {:ms 1}})))
+        (is (= expected-defs @attempted))
+        (is (= "this-command" (:baseline-command (edn/read-string (slurp (:file descriptor))))))))))
+
+(deftest direct-mutate-source-uses-its-command-instead-of-the-cache-descriptors-command
+  (check-direct-outcome-command "older-command" "older-command" ["f"]))
+
+(deftest direct-mutate-source-resumes-its-command-without-an-id-in-the-cache-descriptor
+  (check-direct-outcome-command nil "this-command" []))
+
 (deftest plain-baseline-fallback-is-reused-with-times-and-write-allowances
   (fixtures/with-temp-dir
     (fn [root]
@@ -3884,6 +3916,8 @@
 
 (deftest fresh-resume-target-gives-each-child-the-same-new-command-id
   (let [commands (atom [])
+        properties ["mutacio.child" "mutacio.folder-lock" "mutacio.baseline-command"]
+        previous (into {} (map (fn [k] [k (System/getProperty k)])) properties)
         stuck {:totals (totals-of 1 1 0)
                :stop-reason :stuck
                :stuck-mutant "a"}
@@ -3891,19 +3925,26 @@
         options {:fresh true
                  ::mutate/handoff-functions
                  {:mutate-in-child (fn [_ _ _ options _]
-                                     (swap! commands conj (:baseline-command options))
+                                     (System/setProperty "mutacio.baseline-command" (:baseline-command options))
+                                     (swap! commands conj (:baseline-command (mutate/command-jvm)))
                                      (case (count @commands)
                                        (1 3) stuck
                                        (2 4) done
                                        (throw (AssertionError. "Unexpected child invocation."))))}}]
-    (dotimes [_ 2]
-      (with-out-str
-        (is (= 0 (report/exit-code (mutate/resume-target {} 'a [] options true nil))))))
-    (is (= 4 (count @commands)))
-    (doseq [children (partition 2 @commands)]
-      (is (every? some? children))
-      (is (apply = children)))
-    (is (not= (first @commands) (nth @commands 2)))))
+    (try
+      (System/setProperty "mutacio.child" "true")
+      (System/clearProperty "mutacio.folder-lock")
+      (dotimes [_ 2]
+        (with-out-str
+          (is (= 0 (report/exit-code (mutate/resume-target {} 'a [] options true nil))))))
+      (is (= 4 (count @commands)))
+      (doseq [children (partition 2 @commands)]
+        (is (every? some? children))
+        (is (apply = children)))
+      (is (not= (first @commands) (nth @commands 2)))
+      (finally
+        (doseq [[k v] previous]
+          (if v (System/setProperty k v) (System/clearProperty k)))))))
 
 (defn- with-replacement-cache
   "Run real cache planning and recording with a fake stuck mutant and fake child JVMs."
@@ -3946,10 +3987,11 @@
                                                                              (swap! failed-writes inc)
                                                                              (throw (IOException. "disk full")))))
                                              args))
-                      run/run-all (fn [{:keys [target on-result]} mutants]
+                      run/run-all (fn [{:keys [target on-result more-mutants?]} mutants]
                                     (swap! attempts update target (fnil conj []) (mapv :id mutants))
-                                    (let [stuck? (and (not finish?) (= 'a target) (= 1 (count (get @attempts target))))
-                                          results (if stuck?
+                                    (let [looped? (and (not finish?) (= 'a target) (= 1 (count (get @attempts target))))
+                                          stuck? (and looped? (or (next mutants) more-mutants?))
+                                          results (if looped?
                                                     (when (not= :none write-mode)
                                                       [(assoc (first mutants) :outcome :timeout :stuck? true :ms 1)])
                                                     (mapv #(assoc % :outcome :failed :ms 1) mutants))]
@@ -3964,13 +4006,15 @@
                                          (when (>= (count @children) (cond finish? 0 in-parent? 2 :else 3))
                                            (throw (AssertionError. "Unexpected child invocation.")))
                                          (let [target (symbol (first args))
+                                               defs (keep (fn [[flag value]] (when (= "-d" flag) value)) (partition 2 1 args))
                                                fresh (boolean (some #{"--fresh"} args))
                                                command (:baseline-command jvm)
                                                child-options {:fresh fresh
                                                               :timeout 25
                                                               :machine-wait-ms 0
                                                               :core-wait-ms 0
-                                                              :defs (when (and final-loop? (= 'a target)) ["f"])
+                                                              :defs defs
+                                                              :baseline-command command
                                                               :cache (cache/project-cache cache-dir root target [] {:baseline-command command})
                                                               :baseline-result {:ms 1}
                                                               :in-child? true}
@@ -3991,7 +4035,7 @@
                                            (spit report-file (pr-str summary))
                                            {:exit (report/exit-code summary)}))]
           (doseq [target '[a b]]
-            (let [store (cache/open! (cache/project-cache cache-dir root target [] {:baseline-command "older-command"}))]
+            (let [store (cache/open! (assoc (cache/project-cache cache-dir root target [] {:baseline-command "older-command"}) :fresh true))]
               (doseq [mutant (if fresh selected (take-last 1 selected))]
                 (record! store (assoc mutant :outcome :passed) {} nil))))
           (let [seeded-entry (edn/read-string (slurp (path 'a)))
@@ -6560,8 +6604,7 @@
         (try
           (doseq [[k v] values]
             (if v (System/setProperty k v) (System/clearProperty k)))
-          (doseq [child-flag ["false" "true"] children? [false true]]
-            (System/setProperty "mutacio.child" child-flag)
+          (doseq [children? [false true]]
             (let [commands (atom [])
                   summary (fn [options]
                             (swap! commands conj (:baseline-command options))

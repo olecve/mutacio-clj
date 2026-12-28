@@ -609,7 +609,7 @@
     (fn [root]
       (let [options {:baseline-command "this-command"}
             descriptor (cache/project-cache (io/file root "cache") root 'a '[a-test] options)
-            store (cache/open! descriptor)
+            store (cache/open! (assoc descriptor :fresh true))
             file (:file descriptor)]
         (cache/record! store (outcome "f/1" "p1") {} nil)
         (is (= "this-command" (:baseline-command (read-cache file))))
@@ -622,6 +622,7 @@
     (fn [dir]
       (let [file (cache/cache-file dir 'a)
             store (open file {:make-key (key-of "s1")
+                              :fresh true
                               :baseline-command "this-command"})]
         (cache/record! store (outcome "f/1" "p1") {} nil)
         (is (= "this-command" (:baseline-command (read-cache file))))
@@ -633,13 +634,31 @@
                  (:reused plan)))
           (is (empty? (:to-run plan))))))))
 
-(deftest finish-records-the-command-even-without-a-new-outcome
+(deftest finish-preserves-the-command-of-a-fresh-resume-without-a-new-outcome
   (with-old-cache
     (fn [file]
+      (write-cache file (assoc (read-cache file) :baseline-command "this-command"))
       (cache/finish! (open file {:make-key (key-of "s1")
+                                 :fresh true
                                  :baseline-command "this-command"}) old-last-run {})
       (is (= "this-command" (:baseline-command (read-cache file))))
       (is (= old-results (:results (read-cache file)))))))
+
+(deftest plain-open-keeps-the-outcomes-command-when-another-command-is-given
+  (doseq [old-command [nil "older-command"]]
+    (with-old-cache
+      (fn [file]
+        (when old-command
+          (write-cache file (assoc (read-cache file) :baseline-command old-command)))
+        (cache/finish! (open file {:make-key (key-of "s1")
+                                   :baseline-command "this-command"}) old-last-run {})
+        (is (= old-command (:baseline-command (read-cache file))))
+        (is (= old-results (:results (read-cache file))))
+        (let [fresh (open file {:make-key (key-of "s1")
+                                :fresh true
+                                :baseline-command "this-command"})]
+          (is (= :fresh (:mode fresh)))
+          (is (empty? (:results @(:entry fresh)))))))))
 
 (deftest fresh-resumes-outcomes-with-the-same-command-and-key
   (with-old-cache

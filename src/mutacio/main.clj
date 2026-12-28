@@ -56,7 +56,7 @@
 
 (defn prepare-source
   "Read the scope and cache of `source`, and decide whether its target needs a baseline."
-  [file source {:keys [defs since cache fresh iterate]}]
+  [file source {:keys [defs since cache fresh baseline-command iterate]}]
   (let [started (System/nanoTime)
         lines (when since (git/lines-since file since))
         {:keys [selected ignored unused-markers]
@@ -74,6 +74,7 @@
                                                         cache/with-ids
                                                         (into {} (map (juxt :place :id))))
                                   :fresh fresh
+                                  :baseline-command baseline-command
                                   :iterate iterate))
         plan (cache/plan-run store selected)
         to-run (:to-run plan)
@@ -661,7 +662,7 @@
   [[mutate]] supplies `prepared` scope and cache data and a `baseline-result` shared by the
   targets, and `more-mutants?` says whether a later target has mutants left to run. A direct
   call prepares its own scope and runs a baseline when needed."
-  [target file source test-nss {:keys [defs since timeout all-tests cache fresh iterate prepared
+  [target file source test-nss {:keys [defs since timeout all-tests cache fresh baseline-command iterate prepared
                                        baseline-result more-mutants? defer-output? load-ms test-load-ms setup-ms]
                                 :as options}]
   (let [started (Instant/now)
@@ -673,6 +674,7 @@
                                                   :since since
                                                   :cache cache
                                                   :fresh fresh
+                                                  :baseline-command baseline-command
                                                   :iterate iterate}))
         _ (when-not prepared (some-> message println))
         {:keys [ms covered note]
@@ -1705,7 +1707,7 @@
      :run-outputs (some-> (System/getProperty "mutacio.run-outputs") edn/read-string)
      :in-child? (Boolean/getBoolean "mutacio.child")
      :tests-selected? (Boolean/getBoolean "mutacio.tests-selected")
-     :baseline-command (when (and (Boolean/getBoolean "mutacio.child") (some? folder-lock))
+     :baseline-command (when (Boolean/getBoolean "mutacio.child")
                          (System/getProperty "mutacio.baseline-command"))
      :baseline-targets (some-> (System/getProperty "mutacio.baseline-targets") edn/read-string)}))
 
