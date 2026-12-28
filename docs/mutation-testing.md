@@ -33,7 +33,7 @@ the classpath, such as `-M:test:mutate`. The examples come from [cljs-patrol](ht
 # the lines your branch changed, with a page to read
 clojure -M:test:mutate cljs-patrol.groups.reagent -t cljs-patrol.groups.reagent-test -s main --html reagent.html
 # one definition; my.app.core/parse-line is the same as my.app.core -d parse-line
-clojure -M:test:mutate cljs-patrol.groups.reagent -t cljs-patrol.groups.reagent-test -d holds-focus?
+clojure -M:test:mutate cljs-patrol.groups.reagent -t cljs-patrol.groups.reagent-test -d 'holds-focus?'
 # the whole namespace
 clojure -M:test:mutate cljs-patrol.groups.reagent -t cljs-patrol.groups.reagent-test
 ```
@@ -48,8 +48,8 @@ worktree. See [Folder lock](reference.md#folder-lock).
 ### What you see
 
 First the baseline runs the tests once with no planted bug and records which tests call each function. Then each
-function gets a line with a mark per planted bug and its counts. `[13/13]` is how far the whole run is. A planted bug
-the cache holds gets no mark.
+function gets a line with a mark per planted bug and its counts. `[13/13]` shows progress through the mutants left to
+run for this target and JVM. A planted bug the cache holds gets no mark.
 
 ```text
 Baseline: 41 tests in 1 namespace, to record which tests call each function …
@@ -60,7 +60,8 @@ holds-focus?  ..S.S.S..S...  9/13 killed, 4 survived  [13/13]
 . killed  S survived  N no coverage  T timed out  U did not compile
 ```
 
-At the end it lists each survivor, its line before (`-`) and after (`+`), a command to apply one, and the totals:
+At the end it lists survivors, usually with before (`-`) and after (`+`) lines, an apply command, and totals. Body
+survivors normally show only the original line.
 
 ```text
 Survived:
@@ -75,10 +76,13 @@ To watch a new test fail on a survivor, apply it to the file, such as:
 Score 69%, covered score 69%.
 ```
 
+These positions are examples. Copy the `--apply` command from your own report.
+
 The exit code is 0 with no gap, 1 with a gap, and 2 when the run could not start or stopped early
-([Exit codes](reference.md#exit-codes), [Stop reasons](reference.md#stop-reasons)). When a test fails with no planted
-bug, the run stops with exit 2 and shows that test's output: make the suite pass first. `-r FILE` writes an EDN report
-and `--html FILE` a page ([Reports](reference.md#reports)). Test output stays hidden; `--show-test-output` shows it.
+([Exit codes](reference.md#exit-codes), [Stop reasons](reference.md#stop-reasons)). When the tests also fail without
+recording, the run stops with exit 2 and shows their output: make the suite pass first
+([Recording retry](reference.md#recording-retry)). `-r FILE` writes an EDN report and `--html FILE` a page
+([Reports](reference.md#reports)). Test output stays hidden; `--show-test-output` shows it.
 
 ### Keep the tests isolated
 
@@ -108,12 +112,13 @@ without recording. Then every planted bug runs every test, which can take much l
 
 ### Timeouts and stuck tests
 
-A test run may take 1.5 times its time with no planted bug, plus 2 s. A run past that limit runs again at three times
-the limit, unless `--timeout` is given. The baseline may take 10 minutes; `--baseline-timeout MS` gives it more. A loop
-in a planted bug is a timeout: not a gap and not scored. The run goes on in a new JVM, up to 5 per target. When a
-timeout's tests ended, the console suggests a value: "Its tests ran past 2400 ms. --timeout 7200 gives them more time."
-Raise `--timeout` only for slow tests. Rerun with that value and `--fresh` to tell a slow test from a loop. See
-[Timeouts](reference.md#timeouts) and [Stuck mutants](reference.md#stuck-mutants).
+A planted bug's tests may take 1.5 times their time with no planted bug, plus 2 s. A run past that limit retries if its
+threads end within half a second, unless `--timeout` was given. The retry gets three times the last checked stage's
+limit. The baseline may take 10 minutes. `--baseline-timeout MS` gives it more. A loop in a planted bug is a timeout:
+not a gap and not scored. The run goes on in a new JVM when work remains, up to 5 per target. When a timeout's tests
+ended, the console suggests a value: "Its tests ran past 2400 ms. --timeout 7200 gives them more time." Raise
+`--timeout` only for slow tests. Rerun with that value, `--baseline-timeout 600000` and `--fresh` to tell a slow test
+from a loop. See [Timeouts](reference.md#timeouts) and [Stuck mutants](reference.md#stuck-mutants).
 
 ### When a test changes a file
 
@@ -131,7 +136,7 @@ For a baseline that takes minutes, `--jobs N` records it in up to N worker JVMs.
   write in the project folder. Each worker gets its slot in `MUTACIO_WORKER` (or the property `mutacio.worker`); use it
   to pick a port or folder.
 - Starting workers takes time, so `--jobs` can slow down a short baseline. `-a` or `--timeout` keeps it serial.
-- To compare times, give `--fresh` to both runs, or the second can reuse the first's baseline and look faster.
+- To compare times, give `--fresh` to both runs, or the second can reuse outcomes, skip the baseline and look faster.
 
 See [Baseline jobs](reference.md#baseline-jobs).
 
@@ -141,7 +146,7 @@ A failed worker stops the setup with exit 2, and no planted bug runs.
 
 1. Read `.mutate-cache/workers/N.log` for the slot `N` the error names. Lines with `[mutacio worker N]` show startup,
    loading, jobs and tests; other lines are test output. A failed test shows its output, and a timeout names the first
-   stack frame of your code.
+   stack frame of your code, when available.
 2. Look for shared state, fixed ports or paths, and tests that depend on order. For a worker that does not exit, look
    for a shutdown hook or background work left running.
 3. Run the same command with `--jobs 1` to run those tests in one worker, or without `--jobs`.
@@ -151,9 +156,9 @@ the folder taken after its parent dies, until it ends.
 
 ## Read the report
 
-The `--html` page leads with the functions that have test gaps. Each gap shows the line now and with the planted bug, a
-likely reason, such as "Likely: no test checks both sides of this condition.", the closest test to extend, the tests
-that ran, and the `--apply` command.
+The `--html` page leads with functions that have test gaps. Survivor cards show the original and changed lines, a likely
+reason, tests that ran, and `--apply` commands. A closest test appears when one caught another bug in the function.
+No-coverage cards show an explanation and line range, with no `--apply` command.
 
 A gap means the tests cannot tell the planted bug from your code. Decide by what the code is for:
 
@@ -166,12 +171,13 @@ A gap means the tests cannot tell the planted bug from your code. Decide by what
 Test the behavior, not the planted bug: a test written only to catch one swap breaks on every refactor. Several gaps in
 one function usually point to one missing case. The reason is a guess from the two operators, so it starts with
 "Likely". `first` to `last` unnoticed usually means each test has one item there. The page tags every such swap "May be
-harmless": it is harmless only when the collection can never hold more than one item.
+harmless". It is harmless, for example, when the collection can never hold more than one item.
 
 Each arity also gets a planted bug that replaces its whole body with `nil`. It finds a function with nothing to swap, or
 one whose result or side effects no test checks: "Likely: no test checks what this function returns or does."
 
-Below the gaps come tables by function and by test, with times, then the marked source and all the numbers.
+Below the gaps are counts by function and test, mutant times by function, a separate list of test namespace times, and
+the marked source.
 
 A planted bug caught only by another namespace's test, such as an end-to-end test, counts as caught. The console lists
 it under "Killed only by the tests of other namespaces", and the page under "Caught only by the tests of other
@@ -180,7 +186,8 @@ namespaces". Give it a test in the namespace's own test file.
 ## Watch a new test fail
 
 A test that closes a gap must fail with the planted bug in place. `--apply` writes one planted bug into the file and
-runs nothing. Run your test, watch it fail, then run `--restore`:
+runs nothing. Copy the command from your own report. The positions below are examples. Run your test, watch it fail,
+then run `--restore`:
 
 ```bash
 clojure -M:test:mutate cljs-patrol.groups.reagent --apply '87:4:and'
@@ -189,9 +196,10 @@ clojure -M:test:mutate cljs-patrol.groups.reagent --apply '87:4:and'
 #   clojure -M:test:mutate --restore
 ```
 
-The position names the operator, so an old position cannot write another planted bug. `--apply` keeps the file's text in
-`.mutate-applied.edn`, so it works on uncommitted code. `--restore` writes it back, but leaves alone a file that changed
-after the apply. See [Apply and restore](reference.md#apply-and-restore).
+`--apply` rejects a missing position or changed operator. Regenerate the report after editing the target: an old
+position can still match a different planted bug. It keeps the file's text in `.mutate-applied.edn`, so it works on
+uncommitted code. `--restore` writes it back, but leaves alone a file that changed after the apply. See
+[Apply and restore](reference.md#apply-and-restore).
 
 ## Run again
 
@@ -200,10 +208,10 @@ Each run caches its outcomes in `.mutate-cache/<target-ns>.edn` after each plant
 - **Resume.** A stopped or killed run goes on where it ended. A function whose tests loop with no planted bug stops
   every run at the same place, until you fix those tests.
 - **No change, no tests.** When every planted bug in scope is cached, no test runs.
-- **`--iterate`.** Any edit under `src/`, `test/`, `docs/`, `resources/`, `deps.edn` or `README.md` changes the cache
-  key, so a plain rerun runs every planted bug again. After you add tests or change code, `--iterate` keeps the caught,
-  timed-out and unviable outcomes of unchanged functions, says how many, and runs the rest. It trusts those are still
-  caught, so run once without it before a merge.
+- **`--iterate`.** An edit to a [hashed file](reference.md#cache-key) changes the cache key, so a plain rerun runs every
+  planted bug again. With the same test namespaces in the same order, `--iterate` keeps the caught, timed-out and
+  unviable outcomes of unchanged functions, says how many, and runs the rest. It trusts those are still caught, so run
+  once without it before a merge.
 - **`--fresh`.** Runs everything again, such as to retry a cached timeout. It still keeps the last run for the
   comparison.
 
@@ -229,6 +237,8 @@ clojure -M:test:mutate --src-dir lib --html pages     # every namespace under li
 clojure -M:test:mutate my.a/f my.a/g my.b/h -s HEAD   # my.a with -d f -d g, then my.b with -d h
 ```
 
+Folders passed to `--src-dir` or `--test-dir` must already be on the classpath.
+
 The targets run one after the other in one JVM with one baseline, each with its own cache file and report. The run ends
 with totals, and its exit code is the worst target's:
 
@@ -239,8 +249,9 @@ Totals of 2 targets:
 4 mutants: 3 killed, 1 survived, 0 no coverage, 0 unviable, 0 timed out.
 ```
 
-- **Reports.** `-r run.edn` writes one file. Another `-r` path, and `--html`, name a folder with a file per target. Keep
-  them in their own folder, such as `mutation/`. See
+- **Reports.** With at least two distinct target namespaces after discovery and skips, `-r run.edn` writes one file.
+  Other `-r` paths and `--html` name folders with a file per target. With one target namespace, each path names a file,
+  so `--html pages` writes a file named `pages`. Keep reports in their own folder, such as `mutation/`. See
   [Reports of several targets](reference.md#reports-of-several-targets).
 - **Keep targets apart.** `--jvm-per-target` runs each in its own JVM, slower. Run the same command with `--fresh` in
   both modes: an outcome that differs shows a target that changes a later one.
@@ -318,16 +329,17 @@ jobs:
           path: mutation/
           retention-days: 30
 
-      - name: Fail on a survivor or an early stop
+      - name: Fail on a test gap or an early stop
         if: steps.mutate.outputs.exit != '0'
         run: |
-          echo "The run ended with exit code ${{ steps.mutate.outputs.exit }}: 1 for a survivor, 2 for an early stop."
+          echo "The run ended with exit code ${{ steps.mutate.outputs.exit }}: 1 for a test gap, 2 for an early stop."
           exit 1
 ```
 
 - **What it checks:** every namespace under `src/` without `:mutate/skip`. CI keeps no cache, so all runs again.
 - **Where to look:** a failed run sends GitHub's mail. The log lists the survivors. The artifact `mutation-reports`
-  holds `run.edn`, with the times of each step ([Trace keys](reference.md#trace-keys)), and a page per target.
+  holds `run.edn`, with the times of each step ([Trace keys](reference.md#trace-keys)), and `pages/` with a page per
+  target. With one target namespace, `pages` is a file.
 - **A long run:** raise `timeout-minutes`.
 - **A quiet repository:** GitHub turns a schedule off after 60 days with no activity. Turn it on again on the Actions
   page.
@@ -342,16 +354,17 @@ runs and the score, and listed as ignored.
 (defn pick [xs] (first xs)) ; mutate: skip first: xs holds one item
 
 (defn both [x]
-  ; mutate: skip when: x is never nil here
-  (when x :one))
+  ; mutate: skip and: both operands are the same local value
+  (and x x))
 
 (defn ^{:mutate/skip "wraps a JDK call"} wrapped [x] (if x 1 2))
 ```
 
-A comment after code covers its line, and one on its own line covers the next line of code. Name a number by its text
-(`; mutate: skip 0: ...`) and a body mutant by `body`. `:mutate/skip` on a definition skips all of it. A comment that
-looks like a marker but is not one stops the run, and a marker that matches nothing gets a warning. Skip only what you
-have read and judged harmless: a skipped line is a line no test checks. See [Skip markers](reference.md#skip-markers).
+A comment after code skips every matching operator on its line. One on its own line applies to the next code line in the
+same form. Other operators still run. Name a number by its text (`; mutate: skip 0: ...`) and a body mutant by `body`.
+`:mutate/skip` on a definition skips all of it. A comment that looks like a marker but is not one stops the run, and a
+marker that matches nothing gets a warning. Skip only what you have read and judged harmless. See
+[Skip markers](reference.md#skip-markers).
 
 ## Why it works this way
 
@@ -362,22 +375,25 @@ Each choice has a record in [`docs/adr/`](adr/README.md). Test the behavior, not
 
 The page uses plain words for a reader new to mutation testing. The console and the EDN report use the usual words.
 
-| Page            | Console and EDN                 | Meaning                                                                                 |
-| --------------- | ------------------------------- | --------------------------------------------------------------------------------------- |
-| planted bug     | mutant                          | One small change to the code under test. The tests never change.                        |
-| body to nil     | body mutant (`:swap :body`)     | A function's body becomes `nil`, once per arity. `--apply` and skip markers say `body`. |
-| caught          | killed (`:killed`)              | A test failed, or the changed code threw while it loaded.                               |
-| not caught      | survived (`:survived`)          | Every test that ran passed.                                                             |
-| never run       | no coverage (`:no-coverage`)    | No test called the function, or `--trust-coverage` skipped its tests.                   |
-| test gap        | survivor or no coverage         | Not caught or never run: a real bug of that shape could hide there.                     |
-| may be harmless | (none)                          | An equivalent mutant: it may behave the same as the original in every case.             |
-| timed out       | timed out (`:timeout`)          | The tests ran past the limit. Not scored, unlike Stryker, which counts it as detected.  |
-| did not compile | unviable (`:unviable`)          | The changed code could not be read or compiled. Not scored.                             |
-| ignored         | ignored (`:ignored`)            | Left out by a skip marker. Not run, not scored.                                         |
-| score           | score                           | Caught / (caught + not caught + never run).                                             |
-| covered score   | covered score                   | Caught / (caught + not caught).                                                         |
-| reaches         | a definition's tests (`:tests`) | The tests its function ran, or only the one that caught it, since the run stops there.  |
-| caught by       | killed by (`:killed-by`)        | The first test that failed. A fixture failure names no test.                            |
-| closest test    | (none)                          | Of the tests a function ran, the one that caught most of its other planted bugs.        |
+| Page            | Console and EDN              | Meaning                                                                                 |
+| --------------- | ---------------------------- | --------------------------------------------------------------------------------------- |
+| planted bug     | mutant                       | One small change to the code under test. The tests never change.                        |
+| body to nil     | body mutant (`:swap :body`)  | A function's body becomes `nil`, once per arity. `--apply` and skip markers say `body`. |
+| caught          | killed (`:killed`)           | A test failed, or the changed code threw while it loaded.                               |
+| not caught      | survived (`:survived`)       | Every test that ran passed.                                                             |
+| never run       | no coverage (`:no-coverage`) | No test called the function, or `--trust-coverage` skipped its tests.                   |
+| test gap        | survivor or no coverage      | Not caught or never run: a real bug of that shape could hide there.                     |
+| may be harmless | (none)                       | An equivalent mutant: it may behave the same as the original in every case.             |
+| timed out       | timed out (`:timeout`)       | The tests ran past the limit. Not scored, unlike Stryker, which counts it as detected.  |
+| did not compile | unviable (`:unviable`)       | The changed code could not be read or compiled. Not scored.                             |
+| ignored         | ignored (`:ignored`)         | Left out by a skip marker. Not run, not scored.                                         |
+| score           | score                        | Caught / (caught + not caught + never run).                                             |
+| covered score   | covered score                | Caught / (caught + not caught).                                                         |
+| reaches         | (none)                       | The tests its function ran, or only the one that caught it, since the run stops there.  |
+| caught by       | killed by (`:killed-by`)     | The first test that failed. A fixture failure names no test.                            |
+| closest test    | (none)                       | Of the tests a function ran, the one that caught most of its other planted bugs.        |
 
 The "By test" table counts the planted bugs and gaps a test reaches, not the planted bugs it caught.
+
+A definition's EDN `:tests` is its planned test list or `:every`. Execution can stop earlier. A mutant with
+`:tests-run? false` skipped tests.
