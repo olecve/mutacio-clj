@@ -604,6 +604,105 @@
           :outcome :failed}
          more))
 
+(deftest outcome-cache-records-the-command-outside-its-key
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [options {:baseline-command "this-command"}
+            descriptor (cache/project-cache (io/file root "cache") root 'a '[a-test] options)
+            store (cache/open! descriptor)
+            file (:file descriptor)]
+        (cache/record! store (outcome "f/1" "p1") {} nil)
+        (is (= "this-command" (:baseline-command (read-cache file))))
+        (is (= (cache/project-key root '[a-test] {})
+               (cache/project-key root '[a-test] options)
+               (:key (read-cache file))))))))
+
+(deftest later-plain-run-reuses-outcomes-written-with-a-command-id
+  (fixtures/with-temp-dir
+    (fn [dir]
+      (let [file (cache/cache-file dir 'a)
+            store (open file {:make-key (key-of "s1")
+                              :baseline-command "this-command"})]
+        (cache/record! store (outcome "f/1" "p1") {} nil)
+        (is (= "this-command" (:baseline-command (read-cache file))))
+        (let [plain (open file {:make-key (key-of "s1")})
+              plan (cache/plan-run plain [(mutant "f/1")])]
+          (is (= :resume (:mode plain)))
+          (is (= {"f/1" {:outcome :failed
+                         :place "p1"}}
+                 (:reused plan)))
+          (is (empty? (:to-run plan))))))))
+
+(deftest finish-records-the-command-even-without-a-new-outcome
+  (with-old-cache
+    (fn [file]
+      (cache/finish! (open file {:make-key (key-of "s1")
+                                 :baseline-command "this-command"}) old-last-run {})
+      (is (= "this-command" (:baseline-command (read-cache file))))
+      (is (= old-results (:results (read-cache file)))))))
+
+(deftest fresh-resumes-outcomes-with-the-same-command-and-key
+  (with-old-cache
+    (fn [file]
+      (write-cache file (assoc (read-cache file) :baseline-command "this-command"))
+      (let [store (open file {:make-key (key-of "s1")
+                              :fresh true
+                              :baseline-command "this-command"})]
+        (is (= :resume (:mode store)))
+        (is (= old-results (:results @(:entry store))))
+        (is (= {"f" {:kind :every}} (cache/cached-plans store)))
+        (is (= "old note" (cache/run-note store nil ["f"])))))))
+
+(deftest fresh-keeps-nothing-from-the-same-command-with-another-key
+  (with-old-cache
+    (fn [file]
+      (write-cache file (assoc (read-cache file) :baseline-command "this-command"))
+      (let [store (open file {:make-key (key-of "s2")
+                              :fresh true
+                              :baseline-command "this-command"})]
+        (is (= :fresh (:mode store)))
+        (is (= {} (:results @(:entry store))))
+        (is (= {} (cache/cached-plans store)))
+        (is (nil? (cache/run-note store nil ["f"])))))))
+
+(deftest fresh-keeps-nothing-from-another-command
+  (with-old-cache
+    (fn [file]
+      (write-cache file (assoc (read-cache file) :baseline-command "older-command"))
+      (let [store (open file {:make-key (key-of "s1")
+                              :fresh true
+                              :baseline-command "this-command"})]
+        (is (= :fresh (:mode store)))
+        (is (= {} (:results @(:entry store))))))))
+
+(deftest fresh-keeps-nothing-from-a-cache-without-a-command-id
+  (with-old-cache
+    (fn [file]
+      (let [store (open file {:make-key (key-of "s1")
+                              :fresh true
+                              :baseline-command "this-command"})]
+        (is (= :fresh (:mode store)))
+        (is (= {} (:results @(:entry store))))))))
+
+(deftest fresh-without-a-command-id-keeps-nothing-from-a-command
+  (with-old-cache
+    (fn [file]
+      (write-cache file (assoc (read-cache file) :baseline-command "older-command"))
+      (let [store (open file {:make-key (key-of "s1")
+                              :fresh true})]
+        (is (= :fresh (:mode store)))
+        (is (= {} (:results @(:entry store))))))))
+
+(deftest forgetting-an-old-outcome-keeps-the-files-command-id
+  (with-old-cache
+    (fn [file]
+      (spit file (pr-str (assoc (read-cache file) :baseline-command "older-command")))
+      (let [store (open file {:make-key (key-of "s1")
+                              :fresh true
+                              :baseline-command "this-command"})]
+        (is (= :dropped (cache/forget! store (mutant "f/1" "p1"))))
+        (is (= "older-command" (:baseline-command (read-cache file))))))))
+
 (deftest record-keeps-the-writer-from-before-tests-replaced-its-var
   (with-old-cache
     (fn [file]

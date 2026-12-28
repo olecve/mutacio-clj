@@ -1303,8 +1303,10 @@
 (defn resume-target
   "Run `target` in children until it finishes, stops for another reason, or reaches [[max-target-restarts]].
 
-  Start from `summary` when this JVM already ran the target. Each replacement reuses the cache,
-  also after `--fresh`. The last child supplies outcomes; earlier attempts keep their times. `:prior-jvms` in
+  Start from `summary` when this JVM already ran the target. Keep `:fresh` and `:baseline-command`
+  for each replacement. [[cache/open!]] reuses outcomes only when the entry it reads has the same
+  command UUID and cache key. Without `:fresh`, cache reuse follows the usual rules.
+  The last child supplies outcomes; earlier attempts keep their times. `:prior-jvms` in
   `options` keeps shared setup already done for a target handed off before its mutations began."
   [jvm target test-nss options one-target? summary]
   (let [mutate-in-child (get-in options [::handoff-functions :mutate-in-child] mutate-in-child)
@@ -1335,7 +1337,7 @@
             (println (str "The mutant at " (:stuck-mutant summary) " is stuck. Its loop counts as caught."
                           " Going on in a new JVM with "
                           (counted (->> summary :unreached (map :mutants) (reduce + 0)) "mutant") " left."))
-            (recur (update (mutate-in-child jvm target test-nss (dissoc options :fresh) one-target?) :jvms (fn [entries] (mapv #(assoc % :start :stuck-mutant) entries)))
+            (recur (update (mutate-in-child jvm target test-nss options one-target?) :jvms (fn [entries] (mapv #(assoc % :start :stuck-mutant) entries)))
                    (conj restarts (:stuck-mutant summary))
                    jvms
                    (report/merge-run-times earlier summary)))

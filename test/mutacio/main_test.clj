@@ -3871,8 +3871,8 @@
               "resuming returns a result; the caller writes it")
           (is (= 1 (report/exit-code summary)))
           (is (= [[:jvm 'a '[a-test] options true]
-                  [:jvm 'a '[a-test] (dissoc options :fresh) true]
-                  [:jvm 'a '[a-test] (dissoc options :fresh) true]] @calls)))
+                  [:jvm 'a '[a-test] options true]
+                  [:jvm 'a '[a-test] options true]] @calls)))
         (reset! calls [])
         (reset! reports (conj (mapv #(assoc stuck :stuck-mutant (str %)) (range 6)) finished))
         (let [summary (mutate/resume-target :jvm 'a '[a-test] options true nil)]
@@ -3880,6 +3880,159 @@
           (is (= ["0" "1" "2" "3" "4"] (:restarts summary)))
           (is (= "5" (:stuck-mutant summary)))
           (is (= 2 (report/exit-code summary))))))))
+
+(defn- with-replacement-cache
+  "Run real cache planning and recording with a fake stuck mutant and fake child JVMs."
+  [{:keys [fresh write-mode in-parent? final-loop? finish?]} expected-exit f]
+  (fixtures/with-temp-dir
+    (fn [root]
+      (let [source "(ns a)\n(defn f [] :f)\n(defn g [] :g)\n"
+            file (doto (io/file root "source.clj") (spit source))
+            cache-dir (str (io/file root "cache"))
+            path #(cache/cache-file cache-dir %)
+            selected (:selected (mutate/prepare-source file source {}))
+            ids (mapv :id selected)
+            attempts (atom {})
+            children (atom [])
+            key (cache/run-key {:sources "same"
+                                :runner "same"
+                                :test-nss []})
+            record! cache/record!
+            options {:cache-dir cache-dir
+                     :fresh fresh
+                     :timeout 25
+                     :report (str (io/file root "run.edn"))
+                     :defs-by-target (when final-loop? {'a ["f"]})}]
+        (with-redefs [cache/project-key (fn [& _] key)
+                      mutate/source-file (constantly file)
+                      mutate/load-namespaces (constantly {})
+                      mutate/shared-baseline (fn [& _] {:ms 1})
+                      cache/record! (fn [store & args]
+                                      (apply record! (cond-> store
+                                                       (and (= :failed write-mode) (= 1 (count (get @attempts 'a))))
+                                                       (assoc :write-whole (fn [& _] (throw (IOException. "disk full")))))
+                                             args))
+                      run/run-all (fn [{:keys [target on-result]} mutants]
+                                    (swap! attempts update target (fnil conj []) (mapv :id mutants))
+                                    (let [stuck? (and (not finish?) (= 'a target) (= 1 (count (get @attempts target))))
+                                          results (if stuck?
+                                                    (when (not= :none write-mode)
+                                                      [(assoc (first mutants) :outcome :timeout :stuck? true :ms 1)])
+                                                    (mapv #(assoc % :outcome :failed :ms 1) mutants))]
+                                      (run! on-result results)
+                                      (cond-> {:results results}
+                                        stuck? (assoc :stopped "stuck"
+                                                      :stop-reason :stuck
+                                                      :stuck-mutant (first ids)
+                                                      :unreached [{:def "g"
+                                                                   :mutants (dec (count mutants))}]))))
+                      mutate/run-child (fn [jvm args report-file]
+                                         (let [target (symbol (first args))
+                                               fresh (boolean (some #{"--fresh"} args))
+                                               command (:baseline-command jvm)
+                                               child-options {:fresh fresh
+                                                              :timeout 25
+                                                              :defs (when (and final-loop? (= 'a target)) ["f"])
+                                                              :cache (cache/project-cache cache-dir root target [] {:baseline-command command})
+                                                              :baseline-result {:ms 1}
+                                                              :in-child? true}
+                                               _ (swap! children conj {:target target
+                                                                       :fresh fresh
+                                                                       :command command})
+                                               summary (mutate/mutate-source target file source [] child-options)]
+                                           (spit report-file (pr-str summary))
+                                           {:exit (report/exit-code summary)}))]
+          (doseq [target '[a b]]
+            (let [store (cache/open! (cache/project-cache cache-dir root target [] {:baseline-command "older-command"}))]
+              (doseq [mutant (if fresh selected (rest selected))]
+                (record! store (assoc mutant :outcome :passed) {} nil))))
+          (let [{:keys [result out]} (fixtures/capture-console
+                                      #(if in-parent?
+                                         (mutate/mutate '[a b] [] options)
+                                         (mutate/mutate-in-children {} '[a b] [] options)))
+                report (edn/read-string (slurp (:report options)))
+                caches (mapv #(edn/read-string (slurp (path %))) '[a b])]
+            (is (= expected-exit result) out)
+            (f {:ids ids
+                :attempts @attempts
+                :children @children
+                :report report
+                :caches caches})))))))
+
+(deftest fresh-replacement-runs-mutants-when-the-stuck-jvm-wrote-no-cache
+  (with-replacement-cache {:fresh true
+                           :write-mode :none}
+    0
+    (fn [{:keys [ids attempts children report]}]
+      (is (= [ids ids] (get attempts 'a)))
+      (is (= [ids] (get attempts 'b)))
+      (is (= [true true true] (mapv :fresh children)))
+      (is (= [:killed :killed] (mapv :outcome (-> report :targets first :mutants)))))))
+
+(deftest fresh-replacement-runs-mutants-when-every-cache-write-failed
+  (with-replacement-cache {:fresh true
+                           :write-mode :failed}
+    0
+    (fn [{:keys [ids attempts children report]}]
+      (is (= [ids ids] (get attempts 'a)))
+      (is (= [true true true] (mapv :fresh children)))
+      (is (= [:killed :killed] (mapv :outcome (-> report :targets first :mutants)))))))
+
+(deftest fresh-replacement-reuses-only-outcomes-this-command-wrote
+  (with-replacement-cache {:fresh true
+                           :write-mode :success}
+    0
+    (fn [{:keys [ids attempts children report caches]}]
+      (is (= [ids (subvec ids 1)] (get attempts 'a)))
+      (is (= [ids] (get attempts 'b)))
+      (is (= [true true true] (mapv :fresh children)))
+      (is (= [:timeout :killed] (mapv :outcome (-> report :targets first :mutants))))
+      (let [commands (mapv :command children)]
+        (is (string? (first commands)))
+        (is (not= "older-command" (first commands)))
+        (is (apply = (concat commands (map :baseline-command caches))))))))
+
+(deftest plain-replacement-still-reuses-earlier-commands-outcomes
+  (with-replacement-cache {:write-mode :none} 1
+    (fn [{:keys [ids attempts children report]}]
+      (is (= [[(first ids)] [(first ids)]] (get attempts 'a)))
+      (is (= [false false false] (mapv :fresh children)))
+      (is (= [:killed :survived] (mapv :outcome (-> report :targets first :mutants)))))))
+
+(deftest fresh-parent-handoff-keeps-fresh-after-a-missing-cache-write
+  (with-replacement-cache {:fresh true
+                           :write-mode :none
+                           :in-parent? true}
+    0
+    (fn [{:keys [ids attempts children]}]
+      (is (= [ids ids] (get attempts 'a)))
+      (is (= [ids] (get attempts 'b)))
+      (is (= [true true] (mapv :fresh children))))))
+
+(deftest fresh-in-process-run-runs-earlier-commands-outcomes-again
+  (with-replacement-cache {:fresh true
+                           :write-mode :success
+                           :in-parent? true
+                           :finish? true}
+    0
+    (fn [{:keys [ids attempts children]}]
+      (is (= [ids] (get attempts 'a)))
+      (is (= [ids] (get attempts 'b)))
+      (is (empty? children)))))
+
+(deftest fresh-parent-handoff-after-a-final-loop-reuses-only-that-target
+  (with-replacement-cache {:fresh true
+                           :write-mode :success
+                           :in-parent? true
+                           :final-loop? true}
+    0
+    (fn [{:keys [ids attempts children caches report]}]
+      (is (= [[(first ids)] []] (get attempts 'a)))
+      (is (= [ids] (get attempts 'b)))
+      (is (= [true true] (mapv :fresh children)))
+      (is (= [:timeout] (mapv :outcome (-> report :targets first :mutants))))
+      (is (string? (:command (first children))))
+      (is (apply = (concat (map :command children) (map :baseline-command caches)))))))
 
 ;; Tests that loop with no mutation loop again in a new JVM, so a new JVM would only repeat the stop.
 (deftest a-stuck-plan-starts-no-new-jvm
